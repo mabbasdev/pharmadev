@@ -1,0 +1,22 @@
+{
+  "name": "PharmaDev — Pharmaceutical Distribution ERP",
+  "short_name": "PharmaDev",
+  "description": "Pharmaceutical distribution software for inventory, purchasing, sales, and reporting",
+  "start_url": "/login",
+  "display": "standalone",
+  "background_color": "#F6F7F6",
+  "theme_color": "#003032",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/img/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/img/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
