@@ -1,0 +1,30 @@
+export type LookupKind = "category" | "brand" | "unit" | "supplier";
+
+export interface CatalogLookup {
+  kind: LookupKind;
+  id: string;
+  name: string;
+}
+
+export interface CatalogMedicine {
+  id: string;
+  sku: string;
+  name: string;
+  generic_name: string;
+  formula: string | null;
+  barcode: string | null;
+  category_id: string;
+  brand_id: string;
+  base_unit_id: string;
+  category: string;
+  brand: string;
+  base_unit: string;
+  requires_prescription: boolean;
+  status: "active" | "inactive";
+  selling_price: string;
+  purchase_price: string | null;
+  old_purchase_price: string | null;
+  latest_purchase_price: string | null;
+  latest_supplier: string | null;
+  currency: string;
+}

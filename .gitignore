@@ -2,3 +2,9 @@ node_modules
 pharmadev.zip
 
 .next
+.env.local
+
+connection_test.txt
+
+.zip 
+.txt
