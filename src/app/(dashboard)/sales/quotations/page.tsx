@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Eye, Download, ChevronLeft, ChevronRight } from "lucide-react";
+import { Plus, Eye, Download, ChevronLeft, ChevronRight } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,7 +23,7 @@ interface Quotation {
   items: number;
 }
 
-const demoQuotations: Quotation[] = [
+const quotationsData: Quotation[] = [
   { id: "1", quoteNumber: "QUO-001", customerName: "City Hospital", date: "2024-12-15", validUntil: "2024-12-30", grandTotal: 4520.00, status: "pending", items: 15 },
   { id: "2", quoteNumber: "QUO-002", customerName: "Wellness Clinic", date: "2024-12-14", validUntil: "2024-12-29", grandTotal: 1890.50, status: "accepted", items: 8 },
   { id: "3", quoteNumber: "QUO-003", customerName: "Care Pharmacy Chain", date: "2024-12-13", validUntil: "2024-12-28", grandTotal: 12350.00, status: "pending", items: 25 },
@@ -37,6 +39,7 @@ const statusColors: Record<string, string> = {
 };
 
 export default function QuotationsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [openAdd, setOpenAdd] = useState(false);
 
@@ -46,7 +49,7 @@ export default function QuotationsPage() {
     setOpenAdd(false);
   };
 
-  const filtered = demoQuotations.filter((q) =>
+  const filtered = quotationsData.filter((q) =>
     q.quoteNumber.toLowerCase().includes(search.toLowerCase()) || q.customerName.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -62,8 +65,7 @@ export default function QuotationsPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search quotations..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+          <SearchInput placeholder="Search quotations..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

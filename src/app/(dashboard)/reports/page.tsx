@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
+import { moduleLanding } from "@/lib/features/landing";
 
-export default function ReportsPage() {
-  redirect("/reports/sales");
+export default async function ReportsPage() {
+  redirect(await moduleLanding("/reports", "/reports/sales"));
 }

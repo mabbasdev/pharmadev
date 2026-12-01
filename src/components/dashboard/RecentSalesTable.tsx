@@ -1,6 +1,7 @@
 "use client";
 
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+import { cn, formatDate } from "@/lib/utils";
 import ActionMenu from "@/components/ui/action-menu";
 import { Eye } from "lucide-react";
 import { useState } from "react";
@@ -23,6 +24,7 @@ interface RecentSalesTableProps {
 }
 
 export default function RecentSalesTable({ sales }: RecentSalesTableProps) {
+  const formatCurrency = useCurrencyFormatter();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [viewItem, setViewItem] = useState<Sale | null>(null);
 

@@ -1,9 +1,10 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Book, HelpCircle, MessageSquare, Phone, Mail, ExternalLink, ChevronRight, ChevronDown, FileText, Video, Download } from "lucide-react";
+import { Book, HelpCircle, MessageSquare, Phone, Mail, ExternalLink, ChevronRight, ChevronDown, FileText, Video, Download } from "lucide-react";
 
 const faqCategories = [
   {
@@ -58,8 +59,7 @@ export default function HelpPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search help articles and FAQs..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-3 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+          <SearchInput placeholder="Search help articles and FAQs..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

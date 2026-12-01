@@ -1,5 +1,6 @@
 import {
   LayoutDashboard,
+  History,
   Pill,
   Tags,
   Building2,
@@ -64,6 +65,7 @@ export const navigation: NavItem[] = [
     icon: Pill,
     children: [
       { title: "Medicines", href: "/inventory/medicines", icon: Pill },
+      { title: "Medicine History", href: "/inventory/medicine-history", icon: History },
       { title: "Categories", href: "/inventory/categories", icon: Tags },
       { title: "Brands", href: "/inventory/brands", icon: Building2 },
       { title: "Units", href: "/inventory/units", icon: Boxes },

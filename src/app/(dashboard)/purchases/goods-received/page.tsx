@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Plus, Search, Download, Eye, ChevronLeft, ChevronRight, MoreHorizontal, Package, Check, Clock, Truck } from "lucide-react";
+import { Plus, Download, Eye, ChevronLeft, ChevronRight, MoreHorizontal, Package, Check, Clock, Truck } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,7 +26,7 @@ interface GoodsReceivedNote {
   notes: string;
 }
 
-const demoGRN: GoodsReceivedNote[] = [
+const gRNData: GoodsReceivedNote[] = [
   { id: "1", grnNumber: "GRN-2024-001", purchaseNumber: "PUR-2024-001", supplierName: "PharmaCorp Distribution", itemsReceived: 12, totalItems: 12, totalAmount: 8500.00, receivedBy: "Sarah Wilson", status: "complete", receivedDate: "2024-12-15", notes: "All items verified and shelved" },
   { id: "2", grnNumber: "GRN-2024-002", purchaseNumber: "PUR-2024-002", supplierName: "GlobalMed Supply", itemsReceived: 5, totalItems: 8, totalAmount: 5200.50, receivedBy: "Mike Johnson", status: "partial", receivedDate: "2024-12-14", notes: "3 items pending delivery" },
   { id: "3", grnNumber: "GRN-2024-003", purchaseNumber: "PUR-2024-005", supplierName: "PharmaCorp Distribution", itemsReceived: 10, totalItems: 10, totalAmount: 7800.00, receivedBy: "Sarah Wilson", status: "complete", receivedDate: "2024-12-11", notes: "Bulk delivery - verified against PO" },
@@ -46,6 +48,7 @@ const statusIcons: Record<string, typeof Check> = {
 };
 
 export default function GoodsReceivedPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -58,7 +61,7 @@ export default function GoodsReceivedPage() {
     setOpenAdd(false);
   };
 
-  const filtered = demoGRN.filter((g) => {
+  const filtered = gRNData.filter((g) => {
     const matchSearch =
       g.grnNumber.toLowerCase().includes(search.toLowerCase()) ||
       g.supplierName.toLowerCase().includes(search.toLowerCase()) ||
@@ -87,19 +90,19 @@ export default function GoodsReceivedPage() {
         <div className="bg-card rounded-xl border border-border p-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-success/10 flex items-center justify-center"><Check className="h-5 w-5 text-success" /></div>
-            <div><p className="text-xs font-medium text-muted-foreground">Completed</p><p className="text-2xl font-bold text-foreground">{demoGRN.filter((g) => g.status === "complete").length}</p></div>
+            <div><p className="text-xs font-medium text-muted-foreground">Completed</p><p className="text-2xl font-bold text-foreground">{gRNData.filter((g) => g.status === "complete").length}</p></div>
           </div>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-warning/10 flex items-center justify-center"><Package className="h-5 w-5 text-warning" /></div>
-            <div><p className="text-xs font-medium text-muted-foreground">Partial</p><p className="text-2xl font-bold text-foreground">{demoGRN.filter((g) => g.status === "partial").length}</p></div>
+            <div><p className="text-xs font-medium text-muted-foreground">Partial</p><p className="text-2xl font-bold text-foreground">{gRNData.filter((g) => g.status === "partial").length}</p></div>
           </div>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-info/10 flex items-center justify-center"><Clock className="h-5 w-5 text-info" /></div>
-            <div><p className="text-xs font-medium text-muted-foreground">Pending</p><p className="text-2xl font-bold text-foreground">{demoGRN.filter((g) => g.status === "pending").length}</p></div>
+            <div><p className="text-xs font-medium text-muted-foreground">Pending</p><p className="text-2xl font-bold text-foreground">{gRNData.filter((g) => g.status === "pending").length}</p></div>
           </div>
         </div>
       </div>
@@ -107,8 +110,7 @@ export default function GoodsReceivedPage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search GRN, PO, or supplier..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search GRN, PO, or supplier..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Status</option>

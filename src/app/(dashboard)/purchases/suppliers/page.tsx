@@ -1,13 +1,14 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import ActionMenu from "@/components/ui/action-menu";
-import { Search, Plus, Eye, Edit, Trash2, Truck } from "lucide-react";
+import { Plus, Eye, Edit, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
 
 interface Supplier {
@@ -22,7 +23,7 @@ interface Supplier {
   status: string;
 }
 
-const demoSuppliers: Supplier[] = [
+const suppliersData: Supplier[] = [
   { id: "1", name: "PharmaCorp Distribution", company: "PharmaCorp International", contactPerson: "Ahmad Hassan", phone: "+1-555-0101", email: "ahmad@pharmacorp.com", city: "New York", balance: 2500.00, status: "active" },
   { id: "2", name: "GlobalMed Supply", company: "GlobalMed Inc.", contactPerson: "Lisa Chen", phone: "+1-555-0102", email: "lisa@globalmed.com", city: "Los Angeles", balance: 1200.50, status: "active" },
   { id: "3", name: "HealthFirst Pharmacy", company: "HealthFirst Labs", contactPerson: "Mark Johnson", phone: "+1-555-0103", email: "mark@healthfirst.com", city: "Chicago", balance: 0, status: "active" },
@@ -32,6 +33,7 @@ const demoSuppliers: Supplier[] = [
 ];
 
 export default function SuppliersPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openAdd, setOpenAdd] = useState(false);
@@ -39,7 +41,7 @@ export default function SuppliersPage() {
   const [editItem, setEditItem] = useState<Supplier | null>(null);
   const [deleteItem, setDeleteItem] = useState<Supplier | null>(null);
 
-  const filtered = demoSuppliers.filter((s) =>
+  const filtered = suppliersData.filter((s) =>
     s.name.toLowerCase().includes(search.toLowerCase()) || s.contactPerson.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -55,8 +57,7 @@ export default function SuppliersPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search suppliers..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+          <SearchInput placeholder="Search suppliers..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

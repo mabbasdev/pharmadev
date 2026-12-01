@@ -1,5 +1,6 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
 import { cn, formatDate, getExpiryStatus } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ const summaryCards = [
 ];
 
 export default function ExpiryReportsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [dateFrom, setDateFrom] = useState("2024-07-01");
   const [dateTo, setDateTo] = useState("2025-06-30");
 
@@ -90,7 +92,7 @@ export default function ExpiryReportsPage() {
                     <td className="px-5 py-3.5 hidden md:table-cell"><span className="text-sm font-mono text-muted-foreground">{item.batchNumber}</span></td>
                     <td className="px-5 py-3.5"><span className="text-sm text-foreground">{formatDate(item.expiryDate)}</span></td>
                     <td className="px-5 py-3.5 text-center"><span className="text-sm font-semibold text-foreground">{item.quantity}</span></td>
-                    <td className="px-5 py-3.5 text-right hidden sm:table-cell"><span className="text-sm text-foreground">${item.value.toFixed(2)}</span></td>
+                    <td className="px-5 py-3.5 text-right hidden sm:table-cell"><span className="text-sm text-foreground">{formatCurrency(item.value)}</span></td>
                     <td className="px-5 py-3.5 text-center"><span className={cn("inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium", status.color)}>{status.label}</span></td>
                   </tr>
                 );

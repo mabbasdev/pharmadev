@@ -1,5 +1,6 @@
 "use client";
 
+import { useFeatureAccess } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,7 @@ interface Notification {
   read: boolean;
 }
 
-const demoNotifications: Notification[] = [
+const notificationsData: Notification[] = [
   { id: "1", type: "expiry", title: "Expiry Alert", message: "Amoxicillin 250mg (BAT-2024-006) expires in 7 days", time: "2024-12-15 08:00", read: false },
   { id: "2", type: "low-stock", title: "Low Stock Alert", message: "Losartan 50mg is running low (8 units remaining)", time: "2024-12-15 07:30", read: false },
   { id: "3", type: "sale", title: "Sale Completed", message: "Invoice PH2401-0001 completed - $151.25", time: "2024-12-15 08:45", read: false },
@@ -43,11 +44,18 @@ const typeColors: Record<string, string> = {
   system: "bg-primary/10 text-primary",
 };
 
+const sourceRoutes: Record<string, string> = {
+  expiry: "/inventory/expiry", "low-stock": "/inventory/stock", sale: "/sales/all", purchase: "/purchases/all",
+};
+
 export default function NotificationsPage() {
-  const [notifications, setNotifications] = useState(demoNotifications);
+  const access = useFeatureAccess();
+  const canRead = (type: string) => !sourceRoutes[type] || access(sourceRoutes[type]) === "available";
+  const [notifications, setNotifications] = useState(notificationsData);
   const [filter, setFilter] = useState("all");
 
-  const filtered = notifications.filter((n) => {
+  const visible = notifications.filter((n) => canRead(n.type));
+  const filtered = visible.filter((n) => {
     if (filter === "all") return true;
     if (filter === "unread") return !n.read;
     return n.type === filter;
@@ -65,7 +73,7 @@ export default function NotificationsPage() {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
   };
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const unreadCount = visible.filter((n) => !n.read).length;
 
   return (
     <div className="space-y-6">
@@ -81,7 +89,7 @@ export default function NotificationsPage() {
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {["all", "unread", "expiry", "low-stock", "sale", "purchase", "system"].map((f) => (
+        {["all", "unread", "expiry", "low-stock", "sale", "purchase", "system"].filter(canRead).map((f) => (
           <button key={f} onClick={() => setFilter(f)} className={cn("px-3 py-1.5 text-xs font-medium rounded-full transition-colors capitalize", filter === f ? "bg-accent text-accent-foreground" : "bg-muted text-muted-foreground hover:bg-muted/80")}>
             {f === "all" ? "All" : f.replace("-", " ")}
           </button>

@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Plus, Search, Download, Eye, ChevronLeft, ChevronRight, Lock, Unlock, ArrowUpCircle, ArrowDownCircle, DollarSign, Clock } from "lucide-react";
+import { Plus, Download, Eye, ChevronLeft, ChevronRight, Lock, Unlock, ArrowUpCircle, ArrowDownCircle, DollarSign, Clock } from "lucide-react";
 
 interface CashRegisterEntry {
   id: string;
@@ -24,7 +26,7 @@ const registerInfo = {
   status: "open",
 };
 
-const demoEntries: CashRegisterEntry[] = [
+const entriesData: CashRegisterEntry[] = [
   { id: "1", type: "opening", amount: 500.00, description: "Opening balance", performedBy: "Sarah Wilson", date: "2024-12-15 08:00 AM", balance: 500.00 },
   { id: "2", type: "sale", amount: 151.25, description: "Sale - PH2401-0001", performedBy: "Sarah Wilson", date: "2024-12-15 08:45 AM", balance: 651.25 },
   { id: "3", type: "sale", amount: 93.50, description: "Sale - PH2401-0002", performedBy: "Sarah Wilson", date: "2024-12-15 09:30 AM", balance: 744.75 },
@@ -46,11 +48,12 @@ const typeConfig: Record<string, { color: string; icon: typeof ArrowUpCircle }> 
 };
 
 export default function CashRegisterPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
 
-  const filtered = demoEntries.filter((e) =>
+  const filtered = entriesData.filter((e) =>
     e.description.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -98,8 +101,7 @@ export default function CashRegisterPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search entries..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+          <SearchInput placeholder="Search entries..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
         </div>
       </div>
 

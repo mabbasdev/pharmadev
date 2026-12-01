@@ -1,5 +1,6 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -7,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Plus, Search, Edit, Trash2, Shield, Users, Eye } from "lucide-react";
+import { Plus, Edit, Trash2, Shield, Users, Eye } from "lucide-react";
 import { toast } from "sonner";
 import ActionMenu from "@/components/ui/action-menu";
 
@@ -20,7 +21,7 @@ interface Role {
   color: string;
 }
 
-const demoRoles: Role[] = [
+const rolesData: Role[] = [
   { id: "1", name: "Administrator", description: "Full system access with all permissions", memberCount: 1, permissions: ["all"], color: "bg-destructive/10 text-destructive" },
   { id: "2", name: "Pharmacist", description: "Manage prescriptions, inventory, and sales", memberCount: 3, permissions: ["inventory", "sales", "prescriptions", "customers", "reports"], color: "bg-success/10 text-success" },
   { id: "3", name: "Cashier", description: "Process sales and handle payments", memberCount: 2, permissions: ["sales", "customers", "pos"], color: "bg-info/10 text-info" },
@@ -36,7 +37,7 @@ export default function RolesPage() {
   const [editItem, setEditItem] = useState<Role | null>(null);
   const [deleteItem, setDeleteItem] = useState<Role | null>(null);
 
-  const filtered = demoRoles.filter((r) =>
+  const filtered = rolesData.filter((r) =>
     r.name.toLowerCase().includes(search.toLowerCase()) || r.description.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -52,8 +53,7 @@ export default function RolesPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search roles..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+          <SearchInput placeholder="Search roles..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

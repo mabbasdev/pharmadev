@@ -1,7 +1,7 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Download, TrendingUp, TrendingDown, DollarSign, Percent } from "lucide-react";
 
@@ -31,6 +31,7 @@ const totalNetProfit = monthlyPL.reduce((s, m) => s + m.netProfit, 0);
 const maxRevenue = Math.max(...monthlyPL.map((m) => m.revenue));
 
 export default function ProfitLossPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [dateFrom, setDateFrom] = useState("2024-07-01");
   const [dateTo, setDateTo] = useState("2024-12-31");
 

@@ -1,7 +1,8 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
-import { Plus, Search, Edit, Trash2, Boxes } from "lucide-react";
+import { Plus, Edit, Trash2, Boxes } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -10,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import ActionMenu from "@/components/ui/action-menu";
 
-const demoUnits = [
+const unitsData = [
   { id: "1", name: "Tablets", shortName: "tab", description: "Solid oral dosage form", medicineCount: 120 },
   { id: "2", name: "Capsules", shortName: "cap", description: "Solid oral dosage in capsules", medicineCount: 85 },
   { id: "3", name: "ml", shortName: "ml", description: "Milliliters for liquid medicines", medicineCount: 65 },
@@ -25,10 +26,10 @@ export default function UnitsPage() {
   const [search, setSearch] = useState("");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openAdd, setOpenAdd] = useState(false);
-  const [editItem, setEditItem] = useState<typeof demoUnits[0] | null>(null);
-  const [deleteItem, setDeleteItem] = useState<typeof demoUnits[0] | null>(null);
+  const [editItem, setEditItem] = useState<typeof unitsData[0] | null>(null);
+  const [deleteItem, setDeleteItem] = useState<typeof unitsData[0] | null>(null);
 
-  const filtered = demoUnits.filter((u) =>
+  const filtered = unitsData.filter((u) =>
     u.name.toLowerCase().includes(search.toLowerCase()) || u.shortName.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -50,8 +51,7 @@ export default function UnitsPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search units..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+          <SearchInput placeholder="Search units..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

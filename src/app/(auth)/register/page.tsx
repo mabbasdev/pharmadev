@@ -1,10 +1,14 @@
 "use client";
 
+import { useFeatureAccess } from "@/components/providers/ProjectSettings";
+import FeatureLink from "@/components/ui/feature-link";
+
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Eye, EyeOff, Pill, Lock, Mail, ArrowRight, User, Phone, Building2 } from "lucide-react";
 
 export default function RegisterPage() {
+  const access = useFeatureAccess();
   const [formData, setFormData] = useState({
     fullName: "",
     email: "",
@@ -26,7 +30,7 @@ export default function RegisterPage() {
     e.preventDefault();
     setIsLoading(true);
     setTimeout(() => {
-      window.location.href = "/login";
+      window.location.href = access("/login") === "hidden" ? "/dashboard" : "/login";
     }, 1500);
   };
 
@@ -212,9 +216,9 @@ export default function RegisterPage() {
         <div className="mt-6 pt-6 border-t border-gray-100 text-center">
           <p className="text-sm text-gray-500">
             Already have an account?{" "}
-            <a href="/login" className="font-medium text-[#003032] hover:underline">
+            <FeatureLink href="/login" className="font-medium text-[#003032] hover:underline">
               Sign in
-            </a>
+            </FeatureLink>
           </p>
         </div>
       </div>

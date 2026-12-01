@@ -1,3 +1,6 @@
+import { ProjectSettings } from "@/components/providers/ProjectSettings";
+import { readProjectSettings } from "@/lib/features/settings";
+import { defaultCurrency } from "@/lib/settings/currencies";
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
@@ -89,11 +92,12 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const project = await readProjectSettings().catch(() => null);
   return (
     <html lang="en" className={`${plusJakarta.variable} h-full`} suppressHydrationWarning>
       <head>
@@ -101,7 +105,9 @@ export default function RootLayout({
       </head>
       <body className="min-h-full">
         <ThemeProvider>
-          {children}
+          <ProjectSettings currency={project?.currency ?? defaultCurrency} policies={project?.policies ?? {}}>
+            {children}
+          </ProjectSettings>
         </ThemeProvider>
         <Toaster position="top-right" richColors closeButton />
       </body>

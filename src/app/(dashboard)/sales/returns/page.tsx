@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, Eye, ChevronLeft, ChevronRight } from "lucide-react";
+import { Download, Eye, ChevronLeft, ChevronRight } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 
 interface Return {
@@ -19,7 +21,7 @@ interface Return {
   approvalStatus: string;
 }
 
-const demoReturns: Return[] = [
+const returnsData: Return[] = [
   { id: "1", returnNumber: "RET-001", originalInvoice: "PH2401-0003", customerName: "Robert Wilson", medicineName: "Amoxicillin 500mg", returnQty: 2, refundAmount: 25.98, returnDate: "2024-12-14", reason: "Adverse reaction", approvalStatus: "approved" },
   { id: "2", returnNumber: "RET-002", originalInvoice: "PH2401-0006", customerName: "Sarah Johnson", medicineName: "Cetirizine 10mg", returnQty: 1, refundAmount: 7.99, returnDate: "2024-12-13", reason: "Wrong product", approvalStatus: "approved" },
   { id: "3", returnNumber: "RET-003", originalInvoice: "PH2401-0008", customerName: "Jennifer White", medicineName: "Omeprazole 20mg", returnQty: 1, refundAmount: 18.50, returnDate: "2024-12-12", reason: "Changed mind", approvalStatus: "pending" },
@@ -33,10 +35,11 @@ const statusColors: Record<string, string> = {
 };
 
 export default function SalesReturnsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [viewItem, setViewItem] = useState<Return | null>(null);
 
-  const filtered = demoReturns.filter((r) =>
+  const filtered = returnsData.filter((r) =>
     r.returnNumber.toLowerCase().includes(search.toLowerCase()) || r.customerName.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -52,8 +55,7 @@ export default function SalesReturnsPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search returns..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+          <SearchInput placeholder="Search returns..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, ChevronLeft, ChevronRight, Eye, ArrowUpCircle, ArrowDownCircle, Filter } from "lucide-react";
+import { Download, ChevronLeft, ChevronRight, Eye, ArrowUpCircle, ArrowDownCircle, Filter } from "lucide-react";
 
 interface Transaction {
   id: string;
@@ -17,7 +19,7 @@ interface Transaction {
   date: string;
 }
 
-const demoTransactions: Transaction[] = [
+const transactionsData: Transaction[] = [
   { id: "1", transactionNumber: "TXN-2024-001", type: "income", category: "Sales", description: "POS Sale - Invoice PH2401-0001", amount: 151.25, paymentMethod: "Cash", reference: "PH2401-0001", date: "2024-12-15" },
   { id: "2", transactionNumber: "TXN-2024-002", type: "income", category: "Sales", description: "POS Sale - Invoice PH2401-0002", amount: 93.50, paymentMethod: "Card", reference: "PH2401-0002", date: "2024-12-15" },
   { id: "3", transactionNumber: "TXN-2024-003", type: "expense", category: "Supplies", description: "Packaging materials purchase", amount: -150.00, paymentMethod: "Cash", reference: "EXP-2024-005", date: "2024-12-15" },
@@ -31,12 +33,13 @@ const demoTransactions: Transaction[] = [
 ];
 
 export default function FinancialTransactionsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
 
-  const filtered = demoTransactions.filter((t) => {
+  const filtered = transactionsData.filter((t) => {
     const matchSearch =
       t.transactionNumber.toLowerCase().includes(search.toLowerCase()) ||
       t.description.toLowerCase().includes(search.toLowerCase()) ||
@@ -79,8 +82,7 @@ export default function FinancialTransactionsPage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search transactions..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search transactions..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Types</option>

@@ -1,14 +1,15 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import ActionMenu from "@/components/ui/action-menu";
-import { Search, Plus, Eye, Edit, Trash2, Users } from "lucide-react";
+import { Plus, Eye, Edit, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
 interface Customer {
@@ -23,7 +24,7 @@ interface Customer {
   status: string;
 }
 
-const demoCustomers: Customer[] = [
+const customersData: Customer[] = [
   { id: "1", name: "John Smith", customerId: "CUS-001", phone: "+1-555-1001", email: "john@email.com", group: "Regular", totalPurchases: 2450.00, balance: 0, status: "active" },
   { id: "2", name: "Emily Davis", customerId: "CUS-002", phone: "+1-555-1002", email: "emily@email.com", group: "Premium", totalPurchases: 5680.00, balance: 120.00, status: "active" },
   { id: "3", name: "Robert Wilson", customerId: "CUS-003", phone: "+1-555-1003", email: "robert@email.com", group: "Regular", totalPurchases: 1890.00, balance: 231.00, status: "active" },
@@ -35,6 +36,7 @@ const demoCustomers: Customer[] = [
 ];
 
 export default function CustomersPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openAdd, setOpenAdd] = useState(false);
@@ -42,7 +44,7 @@ export default function CustomersPage() {
   const [editItem, setEditItem] = useState<Customer | null>(null);
   const [deleteItem, setDeleteItem] = useState<Customer | null>(null);
 
-  const filtered = demoCustomers.filter((c) =>
+  const filtered = customersData.filter((c) =>
     c.name.toLowerCase().includes(search.toLowerCase()) || c.customerId.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -58,8 +60,7 @@ export default function CustomersPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search customers..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+          <SearchInput placeholder="Search customers..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

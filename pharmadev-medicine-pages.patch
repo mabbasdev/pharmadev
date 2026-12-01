@@ -1,0 +1,2079 @@
+diff --git a/.env.example b/.env.example
+index a4b043e..5068cd9 100644
+--- a/.env.example
++++ b/.env.example
+@@ -3,4 +3,7 @@ DATABASE_URL=
+ 
+ # Next.js sets NODE_ENV automatically.
+ # npm run dev uses development. npm run build and npm start use production.
+-# Manage feature switches in the development Feature Manager at /superAdmin.
+\ No newline at end of file
++# Manage feature switches in the development Feature Manager at /superAdmin.
++
++# Server-only ImageKit key. Set it in .env.local to enable uploads.
++IMAGEKIT_PRIVATE_KEY=
+diff --git a/db/README.md b/db/README.md
+index 53f9e7b..55715de 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -34,3 +34,16 @@ Medicine A starts with a $10 reference cost from Company A. Use **Actions → Re
+ | Future display settings | Store enabled columns per user or distributor and image availability as a distributor-level feature setting. Keep optional media, pack conversions and alternate barcodes in related tables when needed |
+ 
+ The stock column displays a dash until inspected receipts and warehouse stock movements are wired.
++
++## Medicine pages and ImageKit
++
++Apply `migrations/004_medicine_and_profile_images.sql` once on the same branch, after migration 003. It adds image metadata and an archive timestamp. **Delete** removes a medicine from the catalog while preserving its record, images, and purchase history.
++
++Set `IMAGEKIT_PRIVATE_KEY` in `.env.local` and restart the development server to enable uploads. The key stays on the server. The Medicine Image feature switch under `/superAdmin` controls gallery and thumbnail visibility. Records without uploaded images use the shared local placeholder when images are enabled.
++
++Each medicine supports one primary image and four secondary images. The upload service accepts JPEG, PNG, and WebP up to 4 MB per file. Upload paths use stable identifiers.
++
++- Medicines: `/pharmadev/distributors/{distributorId}/medicines/{medicineId}/primary` and `/pharmadev/distributors/{distributorId}/medicines/{medicineId}/secondary/{number}`
++- Profile photos: `/pharmadev/distributors/{distributorId}/profiles/{profileId}/avatar`
++
++In local development, a profile photo is associated with an HTTP-only browser cookie until user accounts are implemented. ImageKit delivery URLs are public. Replacing or removing an image updates its app attachment. Previously uploaded assets remain in ImageKit.
+diff --git a/db/migrations/004_medicine_and_profile_images.sql b/db/migrations/004_medicine_and_profile_images.sql
+new file mode 100644
+index 0000000..0a9c3e9
+--- /dev/null
++++ b/db/migrations/004_medicine_and_profile_images.sql
+@@ -0,0 +1,23 @@
++BEGIN;
++
++ALTER TABLE medicines ADD COLUMN archived_at timestamptz;
++
++CREATE TABLE medicine_images (
++    distributor_id uuid NOT NULL,
++    medicine_id uuid NOT NULL,
++    slot smallint NOT NULL CHECK (slot BETWEEN 1 AND 5),
++    imagekit_file_id text NOT NULL,
++    url text NOT NULL,
++    PRIMARY KEY (distributor_id, medicine_id, slot),
++    FOREIGN KEY (distributor_id, medicine_id) REFERENCES medicines (distributor_id, id)
++);
++
++CREATE TABLE profile_images (
++    distributor_id uuid NOT NULL REFERENCES distributors (id),
++    profile_id uuid NOT NULL,
++    imagekit_file_id text NOT NULL,
++    url text NOT NULL,
++    PRIMARY KEY (distributor_id, profile_id)
++);
++
++COMMIT;
+diff --git a/next.config.ts b/next.config.ts
+index e9ffa30..8458892 100644
+--- a/next.config.ts
++++ b/next.config.ts
+@@ -1,7 +1,7 @@
+ import type { NextConfig } from "next";
+ 
+ const nextConfig: NextConfig = {
+-  /* config options here */
++  experimental: { serverActions: { bodySizeLimit: "22mb" } },
+ };
+ 
+ export default nextConfig;
+diff --git a/src/app/(dashboard)/inventory/medicines/[id]/edit/page.tsx b/src/app/(dashboard)/inventory/medicines/[id]/edit/page.tsx
+new file mode 100644
+index 0000000..19df39b
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/[id]/edit/page.tsx
+@@ -0,0 +1,12 @@
++import { imageKitConfigured } from "@/lib/media/imagekit";
++import MedicineEditor from "../../medicine-editor";
++import { loadMedicinePage } from "../../page-data";
++
++export const dynamic = "force-dynamic";
++export const metadata = { title: "Edit Medicine" };
++
++export default async function EditMedicinePage({ params }: { params: Promise<{ id: string }> }) {
++  const { id } = await params;
++  const { currency, options, images, medicine } = await loadMedicinePage(id);
++  return <MedicineEditor medicine={medicine} currency={currency} options={options} images={images} uploadsEnabled={imageKitConfigured()} />;
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/[id]/page.tsx b/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
+new file mode 100644
+index 0000000..d0e6e51
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
+@@ -0,0 +1,40 @@
++import Link from "next/link";
++import { notFound } from "next/navigation";
++import { ArrowLeft, Pencil } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { DeleteMedicineButton } from "../delete-medicine";
++import { MedicineDetails, MedicineGallery } from "../medicine-details";
++import { loadMedicinePage } from "../page-data";
++import { RecordCost } from "../record-cost";
++import { catalogPath } from "../routes";
++
++export const dynamic = "force-dynamic";
++export const metadata = { title: "Medicine Details" };
++
++export default async function MedicineDetailPage({ params }: { params: Promise<{ id: string }> }) {
++  const { id } = await params;
++  const { medicine, images, imagesEnabled, options, currency } = await loadMedicinePage(id);
++  if (!medicine) notFound();
++
++  return (
++    <div className="mx-auto max-w-5xl space-y-5 text-foreground">
++      <Button asChild variant="ghost" className="px-0"><Link href={catalogPath}><ArrowLeft /> Back to medicines</Link></Button>
++      <header className="flex flex-wrap items-start justify-between gap-4">
++        <div className="min-w-0">
++          <h1 className="break-words text-2xl font-bold">{medicine.name}</h1>
++          <p className="mt-1 text-sm text-muted-foreground">{medicine.sku}</p>
++        </div>
++        <div className="flex flex-wrap gap-2">
++          <Button asChild><Link href={`${catalogPath}/${id}/edit`}><Pencil /> Edit Medicine</Link></Button>
++          <DeleteMedicineButton medicine={{ id, name: medicine.name }} />
++        </div>
++      </header>
++      <section className="rounded-2xl border border-border bg-card p-4 sm:p-6">
++        <h2 className="mb-4 font-semibold">Medicine details</h2>
++        <MedicineDetails medicine={medicine} />
++      </section>
++      {imagesEnabled && <MedicineGallery images={images} name={medicine.name} />}
++      <RecordCost id={id} options={options} currency={currency} />
++    </div>
++  );
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/actions.ts b/src/app/(dashboard)/inventory/medicines/actions.ts
+index 16e4ca8..f3e61a8 100644
+--- a/src/app/(dashboard)/inventory/medicines/actions.ts
++++ b/src/app/(dashboard)/inventory/medicines/actions.ts
+@@ -1,5 +1,7 @@
+ "use server";
+ 
++import { randomUUID } from "node:crypto";
++import { discardUploads, currentDistributorId, ImageUploadError, uploadImage, validateImage } from "@/lib/media/imagekit";
+ import { revalidatePath } from "next/cache";
+ import { z } from "zod";
+ import { developmentConnection, isDevelopment } from "@/lib/db/development";
+@@ -39,30 +41,114 @@ export async function saveMedicine(form: FormData) {
+   const result = medicineInput.safeParse(Object.fromEntries(form));
+   if (!result.success) return "Check the required fields, SKU, barcode and selling price.";
+   const m = result.data;
++  const id = m.id || randomUUID();
++  const uploads: { slot: number; fileId: string; url: string }[] = [];
++  let committing = false;
++
+   try {
+     const settings = await readCatalogFeatures();
+     if (!settings.medicine_catalog) return "The Medicines catalog is disabled for this distributor.";
+     const { sql, distributor } = developmentConnection();
+-    const rows = m.id
+-      ? await sql`
++    if (m.id) {
++      const rows = await sql`SELECT m.id FROM medicines m JOIN distributors d ON d.id = m.distributor_id
++        WHERE m.id = ${id} AND d.code = ${distributor} AND m.archived_at IS NULL`;
++      if (!rows.length) return "This medicine could not be found.";
++    }
++
++    const slots = [1, 2, 3, 4, 5];
++    const changes = await Promise.all(slots.map(async (slot) => {
++      const file = form.get(`image-${slot}`);
++      return {
++        slot,
++        remove: form.get(`remove-image-${slot}`) === "on",
++        replacement: file instanceof File && file.size ? { file, extension: await validateImage(file) } : null,
++      };
++    }));
++    const replacements = changes.filter(({ replacement }) => replacement !== null);
++    if (replacements.length) {
++      const distributorId = await currentDistributorId();
++      const results = await Promise.allSettled(replacements.map(async ({ slot, replacement }) => {
++        if (!replacement) return;
++        const folder = `/pharmadev/distributors/${distributorId}/medicines/${id}/${slot === 1 ? "primary" : `secondary/${slot - 1}`}`;
++        const asset = await uploadImage(replacement.file, replacement.extension, folder);
++        uploads.push({ slot, ...asset });
++      }));
++      const failure = results.find((item) => item.status === "rejected");
++      if (failure) throw failure.reason;
++    }
++
++    const save = m.id
++      ? sql`
+           UPDATE medicines m SET sku = ${m.sku}, name = ${m.name}, generic_name = ${m.genericName},
+             formula = ${m.formula || null}, barcode = ${m.barcode || null}, category_id = ${m.categoryId},
+             brand_id = ${m.brandId}, base_unit_id = ${m.unitId}, selling_price = ${m.sellingPrice},
+             status = ${m.status}, requires_prescription = ${m.requiresPrescription === "yes"}, updated_at = now()
+-          FROM distributors d WHERE m.id = ${m.id} AND d.id = m.distributor_id AND d.code = ${distributor}
++          FROM distributors d WHERE m.id = ${id} AND d.id = m.distributor_id AND d.code = ${distributor}
++            AND m.archived_at IS NULL
+           RETURNING m.id
+         `
+-      : await sql`
+-          INSERT INTO medicines (distributor_id, sku, name, generic_name, formula, barcode, category_id,
++      : sql`
++          INSERT INTO medicines (id, distributor_id, sku, name, generic_name, formula, barcode, category_id,
+                                  brand_id, base_unit_id, selling_price, status, requires_prescription)
+-          SELECT d.id, ${m.sku}, ${m.name}, ${m.genericName}, ${m.formula || null}, ${m.barcode || null},
++          SELECT ${id}, d.id, ${m.sku}, ${m.name}, ${m.genericName}, ${m.formula || null}, ${m.barcode || null},
+                  ${m.categoryId}, ${m.brandId}, ${m.unitId}, ${m.sellingPrice}, ${m.status},
+                  ${m.requiresPrescription === "yes"}
+           FROM distributors d WHERE d.code = ${distributor}
+           RETURNING id
+         `;
+-    if (!rows.length) return "The distributor or medicine could not be found.";
++    const removals = changes.filter(({ remove, replacement }) => remove && !replacement).map(({ slot }) => slot);
++
++    committing = true;
++    const [rows] = await sql.transaction([
++      save,
++      ...(removals.length ? [sql`
++        DELETE FROM medicine_images i USING medicines m, distributors d
++        WHERE m.id = ${id} AND m.distributor_id = d.id AND d.code = ${distributor} AND m.archived_at IS NULL
++          AND i.distributor_id = d.id AND i.medicine_id = m.id AND i.slot = ANY(${removals}::smallint[])
++      `] : []),
++      ...(uploads.length ? [sql`
++        INSERT INTO medicine_images (distributor_id, medicine_id, slot, imagekit_file_id, url)
++        SELECT d.id, m.id, a.slot, a."fileId", a.url FROM medicines m
++        JOIN distributors d ON d.id = m.distributor_id
++        CROSS JOIN jsonb_to_recordset(${JSON.stringify(uploads)}::jsonb) AS a(slot smallint, "fileId" text, url text)
++        WHERE m.id = ${id} AND d.code = ${distributor} AND m.archived_at IS NULL
++        ON CONFLICT (distributor_id, medicine_id, slot) DO UPDATE
++          SET imagekit_file_id = EXCLUDED.imagekit_file_id, url = EXCLUDED.url
++      `] : []),
++    ]);
++    if (!rows.length) {
++      await discardUploads(uploads.map(({ fileId }) => fileId));
++      return "The distributor or medicine could not be found.";
++    }
++    revalidatePath("/inventory/medicines");
++    revalidatePath(`/inventory/medicines/${id}`);
++    revalidatePath(`/inventory/medicines/${id}/edit`);
++    return { id };
++  } catch (error) {
++    // Only discard files when the write was skipped or PostgreSQL rejected it.
++    if (!committing || (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" && /^[0-9A-Z]{5}$/.test(error.code) && !error.code.startsWith("08"))) {
++      await discardUploads(uploads.map(({ fileId }) => fileId));
++    }
++    return error instanceof ImageUploadError ? error.message : databaseError(error);
++  }
++}
++
++export async function deleteMedicine(id: string) {
++  if (!isDevelopment() || !z.uuid().safeParse(id).success) return "The medicine is unavailable.";
++  try {
++    const settings = await readCatalogFeatures();
++    if (!settings.medicine_catalog) return "The Medicines catalog is disabled for this distributor.";
++    const { sql, distributor } = developmentConnection();
++    const rows = await sql`
++      UPDATE medicines m SET archived_at = now()
++      FROM distributors d WHERE m.id = ${id} AND m.distributor_id = d.id
++        AND d.code = ${distributor} AND m.archived_at IS NULL
++      RETURNING m.id
++    `;
++    if (!rows.length) return "The medicine could not be found.";
+     revalidatePath("/inventory/medicines");
++    revalidatePath(`/inventory/medicines/${id}`);
++    revalidatePath(`/inventory/medicines/${id}/edit`);
+     return null;
+   } catch (error) {
+     return databaseError(error);
+@@ -83,11 +169,12 @@ export async function recordPurchaseCost(form: FormData) {
+       INSERT INTO medicine_purchase_costs (distributor_id, medicine_id, supplier_id, amount, updates_reference)
+       SELECT m.distributor_id, m.id, ${supplierId}, ${amount}, ${updateReference === "on"}
+       FROM medicines m JOIN distributors d ON d.id = m.distributor_id
+-      WHERE d.code = ${distributor} AND m.id = ${medicineId}
++      WHERE d.code = ${distributor} AND m.id = ${medicineId} AND m.archived_at IS NULL
+       RETURNING id
+     `;
+     if (!rows.length) return "This medicine could not be found.";
+     revalidatePath("/inventory/medicines");
++    revalidatePath(`/inventory/medicines/${medicineId}`);
+     return null;
+   } catch (error) {
+     return databaseError(error);
+diff --git a/src/app/(dashboard)/inventory/medicines/catalog-fields.tsx b/src/app/(dashboard)/inventory/medicines/catalog-fields.tsx
+new file mode 100644
+index 0000000..fec128c
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/catalog-fields.tsx
+@@ -0,0 +1,69 @@
++"use client";
++
++import type { ReactNode } from "react";
++import { Tag, Tags } from "lucide-react";
++import { Label } from "@/components/ui/label";
++import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
++import { cn } from "@/lib/utils";
++import type { CatalogLookup, LookupKind } from "@/lib/inventory/catalog-types";
++import motion from "./catalog-motion.module.css";
++
++export const textFields = [
++  { name: "name", label: "Medicine name", column: "name", max: 160, required: true },
++  { name: "genericName", label: "Generic name", column: "generic_name", max: 160, required: true },
++  { name: "formula", label: "Formula / composition", column: "formula", max: 500, required: false },
++  { name: "sku", label: "SKU", column: "sku", max: 64, required: true },
++  { name: "barcode", label: "Barcode", column: "barcode", max: 32, required: false },
++] as const;
++
++export const inputTheme = "border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/30";
++
++export function CatalogSelect({ label, id, name, value, defaultValue, placeholder, onChange, items }: {
++  label: string;
++  id?: string;
++  name?: string;
++  value?: string;
++  defaultValue?: string;
++  placeholder?: string;
++  onChange?: (value: string) => void;
++  items: { value: string; label: string }[];
++}) {
++  const Icon = selectIcons[label as keyof typeof selectIcons];
++  return (
++    <Select name={name} value={value} defaultValue={defaultValue} onValueChange={onChange} required={Boolean(name)}>
++      <SelectTrigger id={id} aria-label={label}
++        className="group h-10 min-w-0 gap-2.5 rounded-xl border-border bg-background text-foreground ring-offset-background transition-colors hover:border-primary/40 hover:bg-muted/60 focus:border-primary focus:ring-primary/30 data-[state=open]:border-primary/50 data-[placeholder]:text-muted-foreground [&>svg]:shrink-0 [&>svg]:transition-transform motion-reduce:[&>svg]:transition-none [&[data-state=open]>svg]:rotate-180">
++        <span className="flex min-w-0 flex-1 items-center gap-2.5">
++          {Icon && <Icon aria-hidden className="size-4 shrink-0 text-primary" />}
++          <span className="min-w-0 truncate"><SelectValue placeholder={placeholder} /></span>
++        </span>
++      </SelectTrigger>
++      <SelectContent sideOffset={5} className={cn(motion.popup, popupSurface, "z-[60] max-h-[min(20rem,var(--radix-select-content-available-height))]")}>
++        {items.map((item) => (
++          <SelectItem key={item.value} value={item.value} className={cn(popupItem, "data-[state=checked]:font-semibold data-[state=checked]:text-primary")}>
++            {item.label}
++          </SelectItem>
++        ))}
++      </SelectContent>
++    </Select>
++  );
++}
++export const popupSurface = "rounded-xl border-border bg-card p-1.5 text-foreground shadow-xl shadow-black/15";
++export const popupItem = "min-h-9 rounded-lg transition-colors hover:bg-muted focus:bg-muted focus:text-foreground data-[highlighted]:bg-muted data-[highlighted]:text-foreground";
++const selectIcons = { "Filter by category": Tags, "Filter by brand": Tag };
++
++export function Field({ label, name, children }: { label: string; name: string; children: ReactNode }) {
++  return <div className="space-y-2"><Label className="text-foreground" htmlFor={name}>{label}</Label>{children}</div>;
++}
++
++export function LookupField({ kind, label, name, value, options }: {
++  kind: LookupKind; label: string; name: string; value?: string; options: CatalogLookup[];
++}) {
++  return (
++    <Field label={label} name={name}>
++      <CatalogSelect label={label} id={name} name={name} defaultValue={value}
++        placeholder={`Select ${label.toLowerCase()}`}
++        items={options.filter((option) => option.kind === kind).map(({ id, name }) => ({ value: id, label: name }))} />
++    </Field>
++  );
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/delete-medicine.tsx b/src/app/(dashboard)/inventory/medicines/delete-medicine.tsx
+new file mode 100644
+index 0000000..3075113
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/delete-medicine.tsx
+@@ -0,0 +1,61 @@
++"use client";
++
++import { useState, useTransition } from "react";
++import { useRouter } from "next/navigation";
++import { Trash2 } from "lucide-react";
++import { toast } from "sonner";
++import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
++import { Button } from "@/components/ui/button";
++import { deleteMedicine } from "./actions";
++import { catalogPath } from "./routes";
++
++export function DeleteMedicineDialog({ medicine, onClose, redirectToList = false }: {
++  medicine: { id: string; name: string } | null;
++  onClose: () => void;
++  redirectToList?: boolean;
++}) {
++  const [pending, startTransition] = useTransition();
++  const router = useRouter();
++
++  function confirm() {
++    if (!medicine) return;
++    startTransition(async () => {
++      try {
++        const error = await deleteMedicine(medicine.id);
++        if (error) { toast.error(error); return; }
++        toast.success("Medicine removed from the catalog.");
++        onClose();
++        if (redirectToList) router.replace(catalogPath);
++      } catch {
++        toast.error("Could not remove the medicine. Try again.");
++      }
++    });
++  }
++
++  return (
++    <AlertDialog open={medicine !== null} onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
++      <AlertDialogContent className="border-border bg-card text-foreground">
++        <AlertDialogHeader>
++          <AlertDialogTitle className="text-foreground">Delete medicine?</AlertDialogTitle>
++          <AlertDialogDescription className="text-muted-foreground">
++            Remove {medicine?.name} from the catalog and keep its purchase history.
++          </AlertDialogDescription>
++        </AlertDialogHeader>
++        <AlertDialogFooter>
++          <AlertDialogCancel className="border-border bg-card text-foreground hover:bg-muted" disabled={pending}>Cancel</AlertDialogCancel>
++          <Button variant="destructive" disabled={pending} onClick={confirm}>{pending ? "Deleting…" : "Delete medicine"}</Button>
++        </AlertDialogFooter>
++      </AlertDialogContent>
++    </AlertDialog>
++  );
++}
++
++export function DeleteMedicineButton({ medicine }: { medicine: { id: string; name: string } }) {
++  const [open, setOpen] = useState(false);
++  return (
++    <>
++      <Button variant="outline" className="text-destructive" onClick={() => setOpen(true)}><Trash2 /> Delete</Button>
++      <DeleteMedicineDialog medicine={open ? medicine : null} onClose={() => setOpen(false)} redirectToList />
++    </>
++  );
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-details.tsx b/src/app/(dashboard)/inventory/medicines/medicine-details.tsx
+new file mode 100644
+index 0000000..8b3b2c2
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/medicine-details.tsx
+@@ -0,0 +1,49 @@
++import Image from "next/image";
++import type { CatalogMedicine, MedicineImage } from "@/lib/inventory/catalog-types";
++
++export function MedicinePhoto({ src, size, alt = "" }: { src?: string | null; size: number; alt?: string }) {
++  return <Image unoptimized src={src || "/img/medicine-placeholder.png"} width={size} height={size} alt={alt} className="aspect-square shrink-0 rounded-lg border border-border bg-background object-cover" />;
++}
++
++export function MedicineGallery({ images, name }: { images: MedicineImage[]; name: string }) {
++  const items = images.length ? images : [{ slot: 1, url: "" }];
++  return (
++    <section aria-label="Medicine images" className="rounded-2xl border border-border bg-card p-4 sm:p-6">
++      <h2 className="mb-4 font-semibold">Medicine images</h2>
++      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
++        {items.map(({ slot, url }) => (
++          <figure key={slot} className="min-w-0 space-y-2">
++            <MedicinePhoto src={url} size={160} alt={url ? `${name}, ${slot === 1 ? "primary image" : `secondary image ${slot - 1}`}` : `${name} placeholder`} />
++            <figcaption className="text-xs text-muted-foreground">{slot === 1 ? "Primary image" : `Secondary image ${slot - 1}`}</figcaption>
++          </figure>
++        ))}
++      </div>
++    </section>
++  );
++}
++
++export function MedicineDetails({ medicine, quick = false }: { medicine: CatalogMedicine; quick?: boolean }) {
++  const format = new Intl.NumberFormat("en", { style: "currency", currency: medicine.currency, maximumFractionDigits: 4 });
++  const price = (value: string | null) => value === null ? "—" : format.format(Number(value));
++  const cells = [
++    ["Generic name", medicine.generic_name], ["Formula", medicine.formula], ["SKU", medicine.sku],
++    ["Category", medicine.category], ["Brand", medicine.brand], ["Selling price", price(medicine.selling_price)],
++    ["Status", medicine.status], ["Reference purchase price", price(medicine.purchase_price)],
++  ];
++  if (!quick) cells.push(
++    ["Barcode", medicine.barcode], ["Base unit", medicine.base_unit], ["Available stock", null], ["Prescription required", medicine.requires_prescription ? "Yes" : "No"],
++    ["Old purchase price", price(medicine.old_purchase_price)], ["Latest recorded cost", price(medicine.latest_purchase_price)],
++    ["Latest supplier", medicine.latest_supplier],
++  );
++
++  return (
++    <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
++      {cells.map(([label, value]) => (
++        <div key={label} className="min-w-0 rounded-xl border border-border bg-background p-3">
++          <dt className="text-xs text-muted-foreground">{label}</dt>
++          <dd className="mt-1 break-words font-medium">{label === "Status" ? <span className="capitalize">{value}</span> : value || "—"}</dd>
++        </div>
++      ))}
++    </dl>
++  );
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+new file mode 100644
+index 0000000..6a50175
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+@@ -0,0 +1,114 @@
++"use client";
++
++import { useState, useTransition, type FormEvent } from "react";
++import { useRouter } from "next/navigation";
++import Link from "next/link";
++import { ArrowLeft, Plus, Save } from "lucide-react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import type { CatalogLookup, CatalogMedicine, MedicineImage } from "@/lib/inventory/catalog-types";
++import { CatalogSelect, Field, inputTheme, LookupField, textFields } from "./catalog-fields";
++import { MedicinePhoto } from "./medicine-details";
++import { saveMedicine } from "./actions";
++import { catalogPath } from "./routes";
++
++export default function MedicineEditor({ medicine, options, currency, images, uploadsEnabled }: {
++  medicine?: CatalogMedicine;
++  options: CatalogLookup[];
++  currency: string;
++  images: MedicineImage[];
++  uploadsEnabled: boolean;
++}) {
++  const router = useRouter();
++  const [error, setError] = useState("");
++  const [pending, startTransition] = useTransition();
++  const back = medicine ? `${catalogPath}/${medicine.id}` : catalogPath;
++
++  function submit(event: FormEvent<HTMLFormElement>) {
++    event.preventDefault();
++    const form = new FormData(event.currentTarget);
++    for (let slot = 1; slot <= 5; slot += 1) {
++      const file = form.get(`image-${slot}`);
++      if (file instanceof File && file.size > 4 * 1024 * 1024) {
++        setError("Each image must be 4 MB or smaller.");
++        return;
++      }
++    }
++    setError("");
++    startTransition(async () => {
++      try {
++        const result = await saveMedicine(form);
++        if (typeof result === "string") { setError(result); return; }
++        toast.success(medicine ? "Medicine updated." : "Medicine added.");
++        router.push(`${catalogPath}/${result.id}`);
++      } catch {
++        setError("Could not save the medicine. Try again.");
++      }
++    });
++  }
++
++  return (
++    <div className="mx-auto max-w-4xl space-y-5">
++      <Button asChild variant="ghost" className="px-0"><Link href={back}><ArrowLeft /> {medicine ? "Back to medicine" : "Back to medicines"}</Link></Button>
++      <header>
++        <h1 className="text-2xl font-bold text-foreground">{medicine ? "Edit Medicine" : "Add Medicine"}</h1>
++        {medicine && <p className="mt-1 text-sm text-muted-foreground">{medicine.name} · {medicine.sku}</p>}
++      </header>
++      <form onSubmit={submit} className="space-y-5">
++        <input type="hidden" name="id" value={medicine?.id ?? ""} />
++        <fieldset disabled={pending} className="grid min-w-0 gap-4 rounded-2xl border border-border bg-card p-4 sm:grid-cols-2 sm:p-6">
++          <legend className="px-2 text-sm font-semibold text-foreground">Product details</legend>
++          {textFields.map(({ name, label, column, max, required }) => (
++            <Field key={name} label={label} name={name}>
++              <Input className={inputTheme} id={name} name={name} maxLength={max} required={required} defaultValue={medicine?.[column] ?? ""} />
++            </Field>
++          ))}
++        </fieldset>
++        <fieldset disabled={pending} className="grid min-w-0 gap-4 rounded-2xl border border-border bg-card p-4 sm:grid-cols-2 sm:p-6">
++          <legend className="px-2 text-sm font-semibold text-foreground">Classification and pricing</legend>
++          <LookupField kind="category" label="Category" name="categoryId" value={medicine?.category_id} options={options} />
++          <LookupField kind="brand" label="Brand" name="brandId" value={medicine?.brand_id} options={options} />
++          <LookupField kind="unit" label="Base unit" name="unitId" value={medicine?.base_unit_id} options={options} />
++          <Field label={`Selling price (${currency})`} name="sellingPrice">
++            <Input className={inputTheme} id="sellingPrice" name="sellingPrice" inputMode="decimal" required defaultValue={medicine?.selling_price ?? ""} />
++          </Field>
++          <Field label="Prescription required" name="requiresPrescription">
++            <CatalogSelect label="Prescription required" id="requiresPrescription" name="requiresPrescription"
++              defaultValue={medicine?.requires_prescription ? "yes" : "no"} items={[{ value: "no", label: "No" }, { value: "yes", label: "Yes" }]} />
++          </Field>
++          <Field label="Status" name="status">
++            <CatalogSelect label="Status" id="status" name="status" defaultValue={medicine?.status ?? "active"}
++              items={[{ value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }]} />
++          </Field>
++        </fieldset>
++        <fieldset disabled={pending} className="min-w-0 rounded-2xl border border-border bg-card p-4 sm:p-6">
++          <legend className="px-2 text-sm font-semibold text-foreground">Medicine images</legend>
++          <p className="mb-4 text-sm text-muted-foreground">
++            {uploadsEnabled ? "JPEG, PNG, or WebP, up to 4 MB per image." : "Set IMAGEKIT_PRIVATE_KEY in .env.local to enable uploads. You can still save the medicine."}
++          </p>
++          <div className="grid gap-4 sm:grid-cols-2">
++            {[1, 2, 3, 4, 5].map((slot) => {
++              const image = images.find((item) => item.slot === slot);
++              const label = slot === 1 ? "Primary image" : `Secondary image ${slot - 1}`;
++              return (
++                <div key={slot} className="min-w-0 space-y-3 rounded-xl border border-border p-3">
++                  {(image || slot === 1) && <MedicinePhoto src={image?.url} alt={image ? label : "Default medicine image"} size={72} />}
++                  <Field label={label} name={`image-${slot}`}>
++                    <Input className={inputTheme} id={`image-${slot}`} name={`image-${slot}`} type="file" accept="image/jpeg,image/png,image/webp" disabled={!uploadsEnabled} />
++                  </Field>
++                  {image && <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" name={`remove-image-${slot}`} /> Remove current image</label>}
++                </div>
++              );
++            })}
++          </div>
++        </fieldset>
++        {error && <p role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
++        <div className="flex flex-wrap justify-end gap-2">
++          <Button asChild variant="outline"><Link href={back}>Cancel</Link></Button>
++          <Button type="submit" disabled={pending}>{medicine ? <Save /> : <Plus />}{pending ? "Saving…" : "Save Medicine"}</Button>
++        </div>
++      </form>
++    </div>
++  );
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+index cc776d6..85f2952 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+@@ -1,96 +1,30 @@
+ "use client";
+ 
+-import Image from "next/image";
+-import { useOptimistic, useState, useTransition, type FormEvent, type ReactNode } from "react";
+-import { ArrowLeft, ChevronLeft, ChevronRight, Coins, Columns3, Eye, MoreHorizontal, Package, Pencil, Pill, Plus, Search, Tag, Tags } from "lucide-react";
++import Link from "next/link";
++import { useOptimistic, useState, useTransition, type ReactNode } from "react";
++import { ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Search, Trash2, ScanEye } from "lucide-react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+ import { Input } from "@/components/ui/input";
+-import { Label } from "@/components/ui/label";
+ import { cn } from "@/lib/utils";
+-import type { CatalogLookup, CatalogMedicine, LookupKind } from "@/lib/inventory/catalog-types";
++import type { CatalogLookup, CatalogMedicine } from "@/lib/inventory/catalog-types";
+ import { selectableColumns, type CatalogColumnKey } from "@/lib/inventory/catalog-columns";
+-import { recordPurchaseCost, saveMedicine } from "./actions";
+ import { saveCatalogColumns } from "./preferences-action";
++import { CatalogSelect, inputTheme, popupItem, popupSurface } from "./catalog-fields";
++import { MedicinePhoto, MedicineDetails } from "./medicine-details";
++import { DeleteMedicineDialog } from "./delete-medicine";
++import { catalogPath } from "./routes";
+ import motion from "./catalog-motion.module.css";
+ 
+-type CatalogPanel =
+-  | { kind: "add" }
+-  | { kind: "edit" | "view" | "cost"; medicine: CatalogMedicine };
+-
+-const textFields = [
+-  { name: "name", label: "Medicine name", column: "name", max: 160, required: true },
+-  { name: "genericName", label: "Generic name", column: "generic_name", max: 160, required: true },
+-  { name: "formula", label: "Formula / composition", column: "formula", max: 500, required: false },
+-  { name: "sku", label: "SKU", column: "sku", max: 64, required: true },
+-  { name: "barcode", label: "Barcode", column: "barcode", max: 32, required: false },
+-] as const;
+-
+ const allOptions = "all";
+-const inputTheme = "border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/30";
++const pageSize = 10;
+ 
+ function normalizeSearch(value: string) {
+   return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+ }
+ 
+-function CatalogSelect({ label, id, name, value, defaultValue, placeholder, onChange, items }: {
+-  label: string;
+-  id?: string;
+-  name?: string;
+-  value?: string;
+-  defaultValue?: string;
+-  placeholder?: string;
+-  onChange?: (value: string) => void;
+-  items: { value: string; label: string }[];
+-}) {
+-  const Icon = selectIcons[label as keyof typeof selectIcons];
+-  return (
+-    <Select name={name} value={value} defaultValue={defaultValue} onValueChange={onChange} required={Boolean(name)}>
+-      <SelectTrigger id={id} aria-label={label}
+-        className="group h-10 min-w-0 gap-2.5 rounded-xl border-border bg-background text-foreground ring-offset-background transition-colors hover:border-primary/40 hover:bg-muted/60 focus:border-primary focus:ring-primary/30 data-[state=open]:border-primary/50 data-[placeholder]:text-muted-foreground [&>svg]:shrink-0 [&>svg]:transition-transform motion-reduce:[&>svg]:transition-none [&[data-state=open]>svg]:rotate-180">
+-        <span className="flex min-w-0 flex-1 items-center gap-2.5">
+-          {Icon && <Icon aria-hidden className="size-4 shrink-0 text-primary" />}
+-          <span className="min-w-0 truncate"><SelectValue placeholder={placeholder} /></span>
+-        </span>
+-      </SelectTrigger>
+-      <SelectContent sideOffset={5} className={cn(motion.popup, popupSurface, "z-[60] max-h-[min(20rem,var(--radix-select-content-available-height))]")}>
+-        {items.map((item) => (
+-          <SelectItem key={item.value} value={item.value} className={cn(popupItem, "data-[state=checked]:font-semibold data-[state=checked]:text-primary")}>
+-            {item.label}
+-          </SelectItem>
+-        ))}
+-      </SelectContent>
+-    </Select>
+-  );
+-}
+-const pageSize = 10;
+-const popupSurface = "rounded-xl border-border bg-card p-1.5 text-foreground shadow-xl shadow-black/15";
+-const popupItem = "min-h-9 rounded-lg transition-colors hover:bg-muted focus:bg-muted focus:text-foreground data-[highlighted]:bg-muted data-[highlighted]:text-foreground";
+-const selectIcons = { "Filter by category": Tags, "Filter by brand": Tag };
+-
+-function Placeholder({ size }: { size: number }) {
+-  return <Image src="/img/medicine-placeholder.png" alt="" width={size} height={size} className="shrink-0 rounded-lg" unoptimized />;
+-}
+-
+-function Field({ label, name, children }: { label: string; name: string; children: ReactNode }) {
+-  return <div className="space-y-2"><Label className="text-foreground" htmlFor={name}>{label}</Label>{children}</div>;
+-}
+-
+-function LookupField({ kind, label, name, value, options }: {
+-  kind: LookupKind; label: string; name: string; value?: string; options: CatalogLookup[];
+-}) {
+-  return (
+-    <Field label={label} name={name}>
+-      <CatalogSelect label={label} id={name} name={name} defaultValue={value}
+-        placeholder={`Select ${label.toLowerCase()}`}
+-        items={options.filter((option) => option.kind === kind).map(({ id, name }) => ({ value: id, label: name }))} />
+-    </Field>
+-  );
+-}
+-
+ export default function MedicinesCatalog({ medicines, options, currency, imagesEnabled, savedHiddenColumns }: {
+   medicines: CatalogMedicine[];
+   options: CatalogLookup[];
+@@ -98,7 +32,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+   imagesEnabled: boolean;
+   savedHiddenColumns: CatalogColumnKey[];
+ }) {
+-  const [panel, setPanel] = useState<CatalogPanel | null>(null);
++  const [panel, setPanel] = useState<CatalogMedicine | null>(null);
+   const [panelOpen, setPanelOpen] = useState(false);
+   const [search, setSearch] = useState("");
+   const [category, setCategory] = useState(allOptions);
+@@ -106,8 +40,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+   const [page, setPage] = useState(1);
+   const [hiddenColumns, setHiddenColumns] = useOptimistic(savedHiddenColumns);
+   const [savingColumns, startColumnTransition] = useTransition();
+-  const [error, setError] = useState<string | null>(null);
+-  const [pending, startTransition] = useTransition();
++  const [deleting, setDeleting] = useState<CatalogMedicine | null>(null);
+   const formatter = new Intl.NumberFormat("en", { style: "currency", currency, maximumFractionDigits: 4 });
+   const price = (value: string | null) => value === null ? "—" : formatter.format(Number(value));
+   const columns = selectableColumns.filter((column) => !hiddenColumns.includes(column.key));
+@@ -124,34 +57,11 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+   const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize));
+   const current = Math.min(page, lastPage);
+   const visible = filtered.slice((current - 1) * pageSize, current * pageSize);
+-  const selected = panel && "medicine" in panel ? panel.medicine : undefined;
+-
+-  function showPanel(next: CatalogPanel) {
+-    setError(null);
+-    setPanel(next);
++  function quickView(medicine: CatalogMedicine) {
++    setPanel(medicine);
+     setPanelOpen(true);
+   }
+ 
+-  function submit(event: FormEvent<HTMLFormElement>) {
+-    event.preventDefault();
+-    const form = new FormData(event.currentTarget);
+-    const recordingCost = panel?.kind === "cost";
+-    setError(null);
+-    startTransition(async () => {
+-      try {
+-        const message = await (recordingCost ? recordPurchaseCost(form) : saveMedicine(form));
+-        if (message) {
+-          setError(message);
+-          return;
+-        }
+-        toast.success(recordingCost ? "Purchase cost recorded" : "Medicine saved");
+-        setPanelOpen(false);
+-      } catch {
+-        setError("The request failed. Check your connection and try again.");
+-      }
+-    });
+-  }
+-
+   function changeColumn(key: CatalogColumnKey, checked: boolean) {
+     const next = checked ? hiddenColumns.filter((column) => column !== key) : [...hiddenColumns, key];
+     startColumnTransition(async () => {
+@@ -188,7 +98,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+           <h1 className="text-2xl font-bold text-foreground">Medicines</h1>
+           <p className="mt-1 text-muted-foreground">Manage your medicine catalog.</p>
+         </div>
+-        <Button onClick={() => showPanel({ kind: "add" })}><Plus /> Add Medicine</Button>
++        <Button asChild><Link href={`${catalogPath}/new`}><Plus /> Add Medicine</Link></Button>
+       </header>
+ 
+       <div className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:flex sm:flex-wrap">
+@@ -241,8 +151,8 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+                 return (
+                   <tr key={medicine.id} className="transition-colors hover:bg-muted/30">
+                     <td className="px-4 py-3">
+-                      <button type="button" className="flex items-center gap-3 rounded-lg text-left transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary" onClick={() => showPanel({ kind: "view", medicine })}>
+-                        {imagesEnabled && <Placeholder size={40} />}
++                      <button type="button" className="flex items-center gap-3 rounded-lg text-left transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary" onClick={() => quickView(medicine)}>
++                        {imagesEnabled && <MedicinePhoto src={medicine.primary_image} size={40} />}
+                         <span>
+                           <span className="block font-medium">{medicine.name}</span>
+                           <span className="block text-xs text-muted-foreground">{medicine.generic_name} · {medicine.base_unit}</span>
+@@ -260,20 +170,18 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+                         </DropdownMenuTrigger>
+                         <DropdownMenuContent align="end" sideOffset={6} className={cn(motion.popup, popupSurface, "min-w-52")}>
+                           <DropdownMenuLabel className="mb-1 border-b border-border px-2.5 pb-2 text-xs font-semibold text-muted-foreground">Medicine actions</DropdownMenuLabel>
+-                          {([
+-                            { kind: "view", label: "View", Icon: Eye },
+-                            { kind: "edit", label: "Edit", Icon: Pencil },
+-                            { kind: "cost", label: "Record purchase cost", Icon: Coins },
+-                          ] as const).map(({ kind, label, Icon }) => (
+-                            <DropdownMenuItem key={kind}
+-                              className={cn(popupItem, "group cursor-pointer gap-2.5 px-2.5")}
+-                              onSelect={() => showPanel({ kind, medicine })}>
+-                              <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-primary transition-colors group-data-[highlighted]:bg-primary/10">
+-                                <Icon aria-hidden className="size-4" />
+-                              </span>
+-                              {label}
+-                            </DropdownMenuItem>
+-                          ))}
++                          <DropdownMenuItem className={cn(popupItem, "cursor-pointer gap-2")} onSelect={() => quickView(medicine)}>
++                            <ScanEye className="text-primary" /> Quick View
++                          </DropdownMenuItem>
++                          <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-2")}>
++                            <Link href={`${catalogPath}/${medicine.id}`}><Eye className="text-primary" /> View</Link>
++                          </DropdownMenuItem>
++                          <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-2")}>
++                            <Link href={`${catalogPath}/${medicine.id}/edit`}><Pencil className="text-primary" /> Edit</Link>
++                          </DropdownMenuItem>
++                          <DropdownMenuItem onSelect={() => setDeleting(medicine)} className="min-h-9 cursor-pointer gap-2 rounded-lg text-destructive focus:bg-destructive/10 focus:text-destructive">
++                            <Trash2 /> Delete
++                          </DropdownMenuItem>
+                         </DropdownMenuContent>
+                       </DropdownMenu>
+                     </td>
+@@ -294,115 +202,28 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+         <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground">Available stock will appear once warehouse receiving and inspection are connected.</p>
+       </section>
+ 
+-      <Sheet open={panelOpen} onOpenChange={(open) => { if (!pending) setPanelOpen(open); }}>
++      <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
+         {panel && (
+           <SheetContent side="right" overlayClassName={cn(motion.backdrop, "bg-black/55")}
+-            className={cn(motion.drawer, "flex h-dvh w-[calc(100%_-_1rem)] flex-col gap-0 overflow-hidden border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-xl md:max-w-2xl")}
+-            onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }}
+-            onPointerDownOutside={(event) => { if (pending) event.preventDefault(); }}>
++            className={cn(motion.drawer, "flex h-dvh w-[calc(100%_-_1rem)] flex-col gap-0 overflow-hidden border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-xl")}>
+             <SheetHeader className="shrink-0 flex-row items-center gap-3 space-y-0 border-b border-border px-5 py-5 pr-16 text-left sm:px-7 sm:pr-16">
+-              <span className="grid size-11 shrink-0 place-items-center rounded-2xl border border-primary/15 bg-primary/10 text-primary">
+-                    {panel.kind === "view" ? <Pill aria-hidden className="size-5" /> :
+-                      panel.kind === "cost" ? <Coins aria-hidden className="size-5" /> :
+-                      panel.kind === "edit" ? <Pencil aria-hidden className="size-5" /> : <Plus aria-hidden className="size-5" />}
+-                  </span>
+-                  <div className="min-w-0 space-y-0.5">
+-                    <SheetTitle className="text-xl font-bold tracking-tight text-foreground">{({ add: "Add Medicine", edit: "Edit Medicine", view: "Medicine Details", cost: "Record Purchase Cost" })[panel.kind]}</SheetTitle>
+-                    <SheetDescription className="break-words text-muted-foreground">{selected?.name ?? "Enter the product’s catalog details."}</SheetDescription>
+-                  </div>
+-                </SheetHeader>
+-
+-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+-                  <div key={panel.kind} className={cn(motion.panelBody, "px-5 py-6 sm:px-7")}>
+-                {panel.kind === "view" && selected && (
+-                  <>
+-                    <div className="mb-5 flex items-center gap-3 rounded-2xl border border-border bg-background p-4">
+-                      {imagesEnabled ? <Placeholder size={48} /> : <Package aria-hidden className="size-6 shrink-0 text-primary" />}
+-                      <div className="min-w-0">
+-                        <p className="break-words text-sm font-semibold">{selected.generic_name}</p>
+-                        <p className="break-words text-xs text-muted-foreground">{selected.sku} · {selected.base_unit}</p>
+-                      </div>
+-                      <span className="ml-auto shrink-0">{values(selected).status}</span>
+-                    </div>
+-                    <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+-                      {selectableColumns.filter(({ key }) => key !== "status").map(({ key, label }) => (
+-                        <div key={key} className="min-w-0 break-words rounded-xl border border-border bg-background p-3 [&>dd]:mt-1 [&>dt]:text-xs">
+-                          <dt className="text-muted-foreground">{label}</dt><dd>{values(selected)[key]}</dd>
+-                        </div>
+-                      ))}
+-                      <div className="rounded-xl border border-border bg-background p-3 [&>dd]:mt-1 [&>dt]:text-xs"><dt className="text-muted-foreground">Base unit</dt><dd>{selected.base_unit}</dd></div>
+-                      <div className="min-w-0 break-words rounded-xl border border-border bg-background p-3 [&>dd]:mt-1 [&>dt]:text-xs"><dt className="text-muted-foreground">Latest recorded cost</dt><dd>{price(selected.latest_purchase_price)}</dd></div>
+-                      <div className="min-w-0 break-words rounded-xl border border-border bg-background p-3 [&>dd]:mt-1 [&>dt]:text-xs"><dt className="text-muted-foreground">Latest supplier</dt><dd>{selected.latest_supplier ?? "—"}</dd></div>
+-                    </dl>
+-                  </>
+-                )}
+-
+-                {(panel.kind === "add" || panel.kind === "edit") && (
+-                  <form id="medicine-panel-form" onSubmit={submit} className="space-y-5">
+-                    <input type="hidden" name="id" value={selected?.id ?? ""} />
+-                    <fieldset className="grid min-w-0 gap-4 rounded-2xl border border-border bg-background/60 p-4 sm:grid-cols-2">
+-                      <legend className="px-2 text-sm font-semibold">Product details</legend>
+-                      {textFields.map(({ name, label, column, max, required }) => (
+-                        <Field key={name} label={label} name={name}>
+-                          <Input className={inputTheme} id={name} name={name} maxLength={max} required={required} defaultValue={selected?.[column] ?? ""} />
+-                        </Field>
+-                      ))}
+-                    </fieldset>
+-                    <fieldset className="grid min-w-0 gap-4 rounded-2xl border border-border bg-background/60 p-4 sm:grid-cols-2">
+-                      <legend className="px-2 text-sm font-semibold">Classification and pricing</legend>
+-                      <LookupField kind="category" label="Category" name="categoryId" value={selected?.category_id} options={options} />
+-                      <LookupField kind="brand" label="Brand" name="brandId" value={selected?.brand_id} options={options} />
+-                      <LookupField kind="unit" label="Base unit" name="unitId" value={selected?.base_unit_id} options={options} />
+-                      <Field label={`Selling price (${currency})`} name="sellingPrice"><Input className={inputTheme} id="sellingPrice" name="sellingPrice" inputMode="decimal" required defaultValue={selected?.selling_price ?? ""} /></Field>
+-                      <Field label="Prescription required" name="requiresPrescription">
+-                        <CatalogSelect label="Prescription required" id="requiresPrescription" name="requiresPrescription"
+-                          defaultValue={selected?.requires_prescription ? "yes" : "no"}
+-                          items={[{ value: "no", label: "No" }, { value: "yes", label: "Yes" }]} />
+-                      </Field>
+-                      <Field label="Status" name="status">
+-                        <CatalogSelect label="Status" id="status" name="status" defaultValue={selected?.status ?? "active"}
+-                          items={[{ value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }]} />
+-                      </Field>
+-                    </fieldset>
+-                    {error && <p role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+-                  </form>
+-                )}
+-
+-                {panel.kind === "cost" && selected && (
+-                  <form id="medicine-panel-form" onSubmit={submit} className="space-y-5">
+-                    <input type="hidden" name="medicineId" value={selected.id} />
+-                    <p className="rounded-xl border border-border bg-background p-4 text-sm text-muted-foreground">Reference price · {price(selected.purchase_price)} per {selected.base_unit.toLowerCase()}</p>
+-                    <LookupField kind="supplier" label="Supplier" name="supplierId" options={options} />
+-                    <Field label={`New unit cost (${currency})`} name="amount"><Input className={inputTheme} id="amount" name="amount" inputMode="decimal" required /></Field>
+-                    <label className="flex items-start gap-3 rounded-xl border border-border bg-background p-4 text-sm">
+-                      <input className="mt-1 accent-primary" type="checkbox" name="updateReference" />
+-                      <span>Use this cost as the new reference purchase price<span className="block text-muted-foreground">The previous reference moves to Old purchase price. Leave unchecked to keep both reference prices as they are.</span></span>
+-                    </label>
+-                    {error && <p role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+-                  </form>
+-                )}
++              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Pill aria-hidden className="size-5" /></span>
++              <div className="min-w-0">
++                <SheetTitle className="text-foreground">Quick View</SheetTitle>
++                <SheetDescription className="break-words text-muted-foreground">{panel.name}</SheetDescription>
+               </div>
++            </SheetHeader>
++            <div className={cn(motion.panelBody, "min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7")}>
++              {imagesEnabled && <div className="mb-4"><MedicinePhoto src={panel.primary_image} size={80} /></div>}
++              <MedicineDetails medicine={panel} quick />
+             </div>
+-
+-            <SheetFooter className="shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t border-border bg-card px-5 py-4 sm:space-x-0 sm:px-7">
+-              {panel.kind === "view" && selected ? (
+-                <>
+-                  <Button variant="outline" onClick={() => showPanel({ kind: "cost", medicine: selected })}><Coins /> Record Purchase Cost</Button>
+-                  <Button onClick={() => showPanel({ kind: "edit", medicine: selected })}><Pencil /> Edit Medicine</Button>
+-                </>
+-              ) : (
+-                <>
+-                  {selected && <Button variant="ghost" disabled={pending} className="mr-auto" onClick={() => showPanel({ kind: "view", medicine: selected })}><ArrowLeft /> Details</Button>}
+-                  <Button type="button" variant="outline" disabled={pending} onClick={() => setPanelOpen(false)}>Cancel</Button>
+-                  <Button type="submit" form="medicine-panel-form" disabled={pending}>
+-                    {pending ? "Saving…" : panel.kind === "cost" ? "Record Cost" : "Save Medicine"}
+-                  </Button>
+-                </>
+-              )}
++            <SheetFooter className="border-t border-border px-5 py-4 sm:px-7">
++              <Button asChild><Link href={`${catalogPath}/${panel.id}`} onClick={() => setPanelOpen(false)}>View full details <Eye /></Link></Button>
+             </SheetFooter>
+           </SheetContent>
+         )}
+       </Sheet>
++      <DeleteMedicineDialog medicine={deleting} onClose={() => setDeleting(null)} />
+     </div>
+   );
+ }
+diff --git a/src/app/(dashboard)/inventory/medicines/new/page.tsx b/src/app/(dashboard)/inventory/medicines/new/page.tsx
+new file mode 100644
+index 0000000..eb44452
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/new/page.tsx
+@@ -0,0 +1,11 @@
++import { imageKitConfigured } from "@/lib/media/imagekit";
++import MedicineEditor from "../medicine-editor";
++import { loadMedicinePage } from "../page-data";
++
++export const dynamic = "force-dynamic";
++export const metadata = { title: "Add Medicine" };
++
++export default async function AddMedicinePage() {
++  const { currency, options, images } = await loadMedicinePage();
++  return <MedicineEditor currency={currency} options={options} images={images} uploadsEnabled={imageKitConfigured()} />;
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/page-data.ts b/src/app/(dashboard)/inventory/medicines/page-data.ts
+new file mode 100644
+index 0000000..aa7b299
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/page-data.ts
+@@ -0,0 +1,20 @@
++import "server-only";
++
++import { notFound } from "next/navigation";
++import { z } from "zod";
++import { isDevelopment } from "@/lib/db/development";
++import { readCatalogFeatures } from "@/lib/features/settings";
++import { readCatalog, readMedicineImages } from "@/lib/inventory/catalog";
++
++export async function loadMedicinePage(id?: string) {
++  if (!isDevelopment() || (id !== undefined && !z.uuid().safeParse(id).success)) notFound();
++  const settings = await readCatalogFeatures();
++  if (!settings.medicine_catalog) notFound();
++  const [catalog, images] = await Promise.all([
++    readCatalog(id),
++    id ? readMedicineImages(id) : [],
++  ]);
++  if (id && !catalog.medicines.length) notFound();
++
++  return { ...catalog, medicine: id ? catalog.medicines[0] : undefined, images, imagesEnabled: settings.medicine_images };
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/record-cost.tsx b/src/app/(dashboard)/inventory/medicines/record-cost.tsx
+new file mode 100644
+index 0000000..f543a69
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/record-cost.tsx
+@@ -0,0 +1,48 @@
++"use client";
++
++import { useState, useTransition, type FormEvent } from "react";
++import { Coins } from "lucide-react";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import type { CatalogLookup } from "@/lib/inventory/catalog-types";
++import { Field, inputTheme, LookupField } from "./catalog-fields";
++import { recordPurchaseCost } from "./actions";
++
++export function RecordCost({ id, currency, options }: { id: string; currency: string; options: CatalogLookup[] }) {
++  const [pending, startTransition] = useTransition();
++  const [error, setError] = useState("");
++
++  function submit(event: FormEvent<HTMLFormElement>) {
++    event.preventDefault();
++    const target = event.currentTarget;
++    const data = new FormData(target);
++    setError("");
++    startTransition(async () => {
++      try {
++        const message = await recordPurchaseCost(data);
++        if (message) { setError(message); return; }
++        target.reset();
++        toast.success("Purchase cost recorded.");
++      } catch {
++        setError("Could not record the purchase cost.");
++      }
++    });
++  }
++
++  return (
++    <details className="rounded-2xl border border-border bg-card p-4 sm:p-6">
++      <summary className="cursor-pointer font-semibold">Record purchase cost</summary>
++      <form onSubmit={submit} className="mt-4 space-y-4">
++        <input type="hidden" name="medicineId" value={id} />
++        <div className="grid gap-4 sm:grid-cols-2">
++          <LookupField kind="supplier" label="Supplier" name="supplierId" options={options} />
++          <Field label={`New unit cost (${currency})`} name="amount"><Input className={inputTheme} id="amount" name="amount" inputMode="decimal" required /></Field>
++        </div>
++        <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="updateReference" /> Use this cost as the new reference purchase price</label>
++        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
++        <Button type="submit" disabled={pending}><Coins /> {pending ? "Recording…" : "Record Cost"}</Button>
++      </form>
++    </details>
++  );
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/routes.ts b/src/app/(dashboard)/inventory/medicines/routes.ts
+new file mode 100644
+index 0000000..f179c4f
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/routes.ts
+@@ -0,0 +1 @@
++export const catalogPath = "/inventory/medicines";
+diff --git a/src/app/(dashboard)/profile/image-actions.ts b/src/app/(dashboard)/profile/image-actions.ts
+new file mode 100644
+index 0000000..280282a
+--- /dev/null
++++ b/src/app/(dashboard)/profile/image-actions.ts
+@@ -0,0 +1,54 @@
++"use server";
++
++import { randomUUID } from "node:crypto";
++import { revalidatePath } from "next/cache";
++import { developmentConnection, isDevelopment } from "@/lib/db/development";
++import { currentDistributorId, discardUploads, ImageUploadError, uploadImage, validateImage } from "@/lib/media/imagekit";
++import { currentImageProfile, profileImageCookie } from "@/lib/media/profile-images";
++
++export async function saveProfileImage(form: FormData) {
++  if (!isDevelopment()) return { error: "Profile photo changes are available in local development." };
++  const file = form.get("image");
++  if (!(file instanceof File)) return { error: "Choose a profile image." };
++
++  let asset: Awaited<ReturnType<typeof uploadImage>> | undefined;
++  try {
++    const extension = await validateImage(file);
++    const { store, profileId } = await currentImageProfile();
++    const id = profileId ?? randomUUID();
++    const distributorId = await currentDistributorId();
++    const { sql } = developmentConnection();
++    asset = await uploadImage(file, extension, `/pharmadev/distributors/${distributorId}/profiles/${id}/avatar`);
++    await sql`
++      INSERT INTO profile_images (distributor_id, profile_id, imagekit_file_id, url)
++      VALUES (${distributorId}, ${id}, ${asset.fileId}, ${asset.url})
++      ON CONFLICT (distributor_id, profile_id) DO UPDATE
++        SET imagekit_file_id = EXCLUDED.imagekit_file_id, url = EXCLUDED.url
++    `;
++    if (!profileId) store.set(profileImageCookie, id, { httpOnly: true, sameSite: "lax", path: "/profile", maxAge: 60 * 60 * 24 * 365 });
++    revalidatePath("/profile");
++    return { url: asset.url };
++  } catch (error) {
++    if (asset && typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" && /^[0-9A-Z]{5}$/.test(error.code) && !error.code.startsWith("08")) {
++      await discardUploads([asset.fileId]);
++    }
++    return { error: error instanceof ImageUploadError ? error.message : "Could not save the profile photo." };
++  }
++}
++
++export async function removeProfileImage() {
++  if (!isDevelopment()) return "Profile photo changes are available in local development.";
++  try {
++    const { profileId } = await currentImageProfile();
++    if (!profileId) return null;
++    const { sql, distributor } = developmentConnection();
++    await sql`
++      DELETE FROM profile_images i USING distributors d
++      WHERE i.distributor_id = d.id AND d.code = ${distributor} AND i.profile_id = ${profileId}
++    `;
++    revalidatePath("/profile");
++    return null;
++  } catch {
++    return "Could not remove the profile photo.";
++  }
++}
+diff --git a/src/app/(dashboard)/profile/page.tsx b/src/app/(dashboard)/profile/page.tsx
+index bb860da..cdf59bc 100644
+--- a/src/app/(dashboard)/profile/page.tsx
++++ b/src/app/(dashboard)/profile/page.tsx
+@@ -1,369 +1,11 @@
+-"use client";
++import { isDevelopment } from "@/lib/db/development";
++import { imageKitConfigured } from "@/lib/media/imagekit";
++import { readProfileImage } from "@/lib/media/profile-images";
++import ProfileClient from "./profile-client";
+ 
+-import { useState, useRef } from "react";
+-import Image from "next/image";
+-import { Button } from "@/components/ui/button";
+-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+-import { toast } from "sonner";
+-import { useTheme } from "@/components/providers/ThemeProvider";
+-import {
+-  Save, Camera, Lock, Eye, EyeOff, Bell, Mail, Smartphone,
+-  Upload, X, RotateCcw, CheckCircle,
+-} from "lucide-react";
++export const dynamic = "force-dynamic";
+ 
+-export default function ProfilePage() {
+-  const { theme } = useTheme();
+-  const [name, setName] = useState("Sarah Wilson");
+-  const [email, setEmail] = useState("sarah@pharmadev.net");
+-  const [phone, setPhone] = useState("+1-555-2001");
+-  const [role, setRole] = useState("Pharmacist");
+-  const [department, setDepartment] = useState("Pharmacy");
+-  const [currentPassword, setCurrentPassword] = useState("");
+-  const [newPassword, setNewPassword] = useState("");
+-  const [confirmPassword, setConfirmPassword] = useState("");
+-  const [showCurrent, setShowCurrent] = useState(false);
+-  const [showNew, setShowNew] = useState(false);
+-  const [emailNotif, setEmailNotif] = useState(true);
+-  const [pushNotif, setPushNotif] = useState(true);
+-  const [smsNotif, setSmsNotif] = useState(false);
+-
+-  // Avatar state
+-  const [avatarSrc, setAvatarSrc] = useState<string>("/img/avatar/default.jpg");
+-  const [showUploadDialog, setShowUploadDialog] = useState(false);
+-  const [previewImage, setPreviewImage] = useState<string | null>(null);
+-  const [uploading, setUploading] = useState(false);
+-  const fileInputRef = useRef<HTMLInputElement>(null);
+-
+-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+-    const file = e.target.files?.[0];
+-    if (!file) return;
+-    if (!file.type.startsWith("image/")) {
+-      toast.error("Please select an image file");
+-      return;
+-    }
+-    if (file.size > 5 * 1024 * 1024) {
+-      toast.error("Image must be under 5MB");
+-      return;
+-    }
+-    const reader = new FileReader();
+-    reader.onload = (ev) => {
+-      setPreviewImage(ev.target?.result as string);
+-      setShowUploadDialog(true);
+-    };
+-    reader.readAsDataURL(file);
+-    e.target.value = "";
+-  };
+-
+-  const handleUploadConfirm = () => {
+-    if (!previewImage) return;
+-    setUploading(true);
+-    setTimeout(() => {
+-      setAvatarSrc(previewImage);
+-      setShowUploadDialog(false);
+-      setPreviewImage(null);
+-      setUploading(false);
+-      toast.success("Profile photo updated!");
+-    }, 600);
+-  };
+-
+-  const handleRemoveAvatar = () => {
+-    const defaultImg = theme === "dark" ? "/img/avatar/default-dark.jpg" : "/img/avatar/default.jpg";
+-    setAvatarSrc(defaultImg);
+-    toast.success("Photo removed — using default avatar");
+-  };
+-
+-  const initials = name.split(" ").map(n => n[0]).join("").toUpperCase().slice(0, 2);
+-
+-  return (
+-    <div className="space-y-4 sm:space-y-6">
+-      <div className="page-header">
+-        <div>
+-          <h1 className="page-title">My Profile</h1>
+-          <p className="page-subtitle">Manage your personal information and preferences</p>
+-        </div>
+-      </div>
+-
+-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+-        {/* Avatar Card */}
+-        <div className="bg-card rounded-xl border border-border p-6 text-center">
+-          <div className="relative w-28 h-28 mx-auto group">
+-            {/* Avatar Image */}
+-            <div className="w-28 h-28 rounded-full overflow-hidden border-4 border-border bg-muted flex items-center justify-center">
+-              {avatarSrc ? (
+-                <Image
+-                  src={avatarSrc}
+-                  alt={`${name}'s profile photo`}
+-                  width={112}
+-                  height={112}
+-                  className="w-full h-full object-cover"
+-                  priority
+-                />
+-              ) : (
+-                <span className="text-3xl font-bold text-primary">{initials}</span>
+-              )}
+-            </div>
+-
+-            {/* Camera overlay on hover */}
+-            <button
+-              onClick={() => fileInputRef.current?.click()}
+-              className="absolute inset-0 rounded-full bg-black/50 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity"
+-              aria-label="Change profile photo"
+-              type="button"
+-            >
+-              <Camera className="h-6 w-6 text-white mb-1" />
+-              <span className="text-[10px] font-medium text-white">Change</span>
+-            </button>
+-
+-            {/* Status dot */}
+-            <div className="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-success border-2 border-card flex items-center justify-center">
+-              <CheckCircle className="h-3 w-3 text-white" />
+-            </div>
+-          </div>
+-
+-          {/* Hidden file input */}
+-          <input
+-            ref={fileInputRef}
+-            type="file"
+-            accept="image/*"
+-            onChange={handleFileSelect}
+-            className="hidden"
+-            aria-label="Upload profile photo"
+-          />
+-
+-          <h2 className="text-lg font-semibold text-foreground mt-4">{name}</h2>
+-          <p className="text-sm text-muted-foreground">{role} &middot; {department}</p>
+-
+-          {/* Action buttons */}
+-          <div className="mt-4 flex flex-col gap-2">
+-            <Button variant="accent" size="sm" onClick={() => fileInputRef.current?.click()}>
+-              <Upload className="h-4 w-4 mr-1.5" /> Upload Photo
+-            </Button>
+-            {avatarSrc !== "/img/avatar/default.jpg" && avatarSrc !== "/img/avatar/default-dark.jpg" && (
+-              <Button variant="outline" size="sm" onClick={handleRemoveAvatar}>
+-                <X className="h-4 w-4 mr-1.5" /> Remove Photo
+-              </Button>
+-            )}
+-          </div>
+-
+-          <div className="mt-4 pt-4 border-t border-border space-y-2 text-left">
+-            <div className="flex justify-between text-sm">
+-              <span className="text-muted-foreground">Status</span>
+-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-success/10 text-success">Active</span>
+-            </div>
+-            <div className="flex justify-between text-sm">
+-              <span className="text-muted-foreground">Joined</span>
+-              <span className="text-foreground">Mar 15, 2022</span>
+-            </div>
+-            <div className="flex justify-between text-sm">
+-              <span className="text-muted-foreground">Last Active</span>
+-              <span className="text-foreground">Today</span>
+-            </div>
+-          </div>
+-        </div>
+-
+-        {/* Right column */}
+-        <div className="lg:col-span-2 space-y-4 sm:space-y-6">
+-          {/* Personal Info */}
+-          <div className="bg-card rounded-xl border border-border p-4 sm:p-6 space-y-4">
+-            <h2 className="font-semibold text-foreground text-lg">Personal Information</h2>
+-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+-              <div>
+-                <label htmlFor="profile-name" className="text-sm font-medium text-foreground mb-1.5 block">Full Name</label>
+-                <input
+-                  id="profile-name"
+-                  type="text"
+-                  value={name}
+-                  onChange={(e) => setName(e.target.value)}
+-                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
+-                />
+-              </div>
+-              <div>
+-                <label htmlFor="profile-email" className="text-sm font-medium text-foreground mb-1.5 block">Email</label>
+-                <input
+-                  id="profile-email"
+-                  type="email"
+-                  value={email}
+-                  onChange={(e) => setEmail(e.target.value)}
+-                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
+-                />
+-              </div>
+-              <div>
+-                <label htmlFor="profile-phone" className="text-sm font-medium text-foreground mb-1.5 block">Phone</label>
+-                <input
+-                  id="profile-phone"
+-                  type="tel"
+-                  value={phone}
+-                  onChange={(e) => setPhone(e.target.value)}
+-                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
+-                />
+-              </div>
+-              <div>
+-                <label htmlFor="profile-role" className="text-sm font-medium text-foreground mb-1.5 block">Role</label>
+-                <input
+-                  id="profile-role"
+-                  type="text"
+-                  value={role}
+-                  disabled
+-                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-muted text-sm text-muted-foreground"
+-                />
+-              </div>
+-            </div>
+-            <div className="flex justify-end">
+-              <Button variant="accent" onClick={() => toast.success("Profile updated!")}>
+-                <Save className="h-4 w-4 mr-2" /> Save Changes
+-              </Button>
+-            </div>
+-          </div>
+-
+-          {/* Change Password */}
+-          <div className="bg-card rounded-xl border border-border p-4 sm:p-6 space-y-4">
+-            <div className="flex items-center gap-2">
+-              <Lock className="h-5 w-5 text-primary" />
+-              <h2 className="font-semibold text-foreground text-lg">Change Password</h2>
+-            </div>
+-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+-              <div>
+-                <label htmlFor="current-pw" className="text-sm font-medium text-foreground mb-1.5 block">Current Password</label>
+-                <div className="relative">
+-                  <input
+-                    id="current-pw"
+-                    type={showCurrent ? "text" : "password"}
+-                    value={currentPassword}
+-                    onChange={(e) => setCurrentPassword(e.target.value)}
+-                    className="w-full px-3 py-2.5 pr-10 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30"
+-                    placeholder="Current password"
+-                  />
+-                  <button type="button" onClick={() => setShowCurrent(!showCurrent)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label={showCurrent ? "Hide current password" : "Show current password"}>
+-                    {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+-                  </button>
+-                </div>
+-              </div>
+-              <div>
+-                <label htmlFor="new-pw" className="text-sm font-medium text-foreground mb-1.5 block">New Password</label>
+-                <div className="relative">
+-                  <input
+-                    id="new-pw"
+-                    type={showNew ? "text" : "password"}
+-                    value={newPassword}
+-                    onChange={(e) => setNewPassword(e.target.value)}
+-                    className="w-full px-3 py-2.5 pr-10 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30"
+-                    placeholder="New password"
+-                  />
+-                  <button type="button" onClick={() => setShowNew(!showNew)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label={showNew ? "Hide new password" : "Show new password"}>
+-                    {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+-                  </button>
+-                </div>
+-              </div>
+-              <div>
+-                <label htmlFor="confirm-pw" className="text-sm font-medium text-foreground mb-1.5 block">Confirm Password</label>
+-                <input
+-                  id="confirm-pw"
+-                  type="password"
+-                  value={confirmPassword}
+-                  onChange={(e) => setConfirmPassword(e.target.value)}
+-                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30"
+-                  placeholder="Confirm password"
+-                />
+-              </div>
+-            </div>
+-            <div className="flex justify-end">
+-              <Button variant="accent" onClick={() => {
+-                if (!currentPassword || !newPassword) { toast.error("Please fill in password fields"); return; }
+-                if (newPassword !== confirmPassword) { toast.error("Passwords do not match"); return; }
+-                toast.success("Password updated!");
+-                setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
+-              }}>
+-                <Lock className="h-4 w-4 mr-2" /> Update Password
+-              </Button>
+-            </div>
+-          </div>
+-
+-          {/* Notification Preferences */}
+-          <div className="bg-card rounded-xl border border-border p-4 sm:p-6 space-y-4">
+-            <div className="flex items-center gap-2">
+-              <Bell className="h-5 w-5 text-primary" />
+-              <h2 className="font-semibold text-foreground text-lg">Notification Preferences</h2>
+-            </div>
+-            <div className="space-y-3">
+-              {[
+-                { label: "Email Notifications", desc: "Receive notifications via email", icon: Mail, enabled: emailNotif, setEnabled: setEmailNotif },
+-                { label: "Push Notifications", desc: "Receive browser push notifications", icon: Bell, enabled: pushNotif, setEnabled: setPushNotif },
+-                { label: "SMS Notifications", desc: "Receive text message alerts", icon: Smartphone, enabled: smsNotif, setEnabled: setSmsNotif },
+-              ].map((opt) => (
+-                <div key={opt.label} className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/30 transition-colors">
+-                  <div className="flex items-center gap-3">
+-                    <opt.icon className="h-4 w-4 text-muted-foreground" />
+-                    <div>
+-                      <p className="text-sm font-medium text-foreground">{opt.label}</p>
+-                      <p className="text-xs text-muted-foreground">{opt.desc}</p>
+-                    </div>
+-                  </div>
+-                  <button onClick={() => opt.setEnabled(!opt.enabled)} className="relative" aria-label={`Toggle ${opt.label}`}>
+-                    <div className={`w-11 h-6 rounded-full transition-colors ${opt.enabled ? "bg-primary" : "bg-border"}`} />
+-                    <div className={`absolute left-0.5 top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${opt.enabled ? "translate-x-5" : ""}`} />
+-                  </button>
+-                </div>
+-              ))}
+-            </div>
+-          </div>
+-        </div>
+-      </div>
+-
+-      {/* Upload Preview Dialog */}
+-      <Dialog open={showUploadDialog} onOpenChange={setShowUploadDialog}>
+-        <DialogContent className="dialog-responsive max-w-md">
+-          <DialogHeader>
+-            <DialogTitle className="flex items-center gap-2">
+-              <Camera className="h-5 w-5 text-primary" />
+-              Update Profile Photo
+-            </DialogTitle>
+-          </DialogHeader>
+-
+-          <div className="space-y-4">
+-            {/* Preview */}
+-            <div className="flex justify-center">
+-              <div className="relative w-40 h-40 rounded-full overflow-hidden border-4 border-border bg-muted">
+-                {previewImage && (
+-                  <Image
+-                    src={previewImage}
+-                    alt="Avatar preview"
+-                    width={160}
+-                    height={160}
+-                    className="w-full h-full object-cover"
+-                  />
+-                )}
+-              </div>
+-            </div>
+-
+-            <p className="text-center text-sm text-muted-foreground">
+-              Your new photo will be displayed on your profile and in the header.
+-            </p>
+-
+-            {/* Re-select */}
+-            <div className="flex justify-center">
+-              <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+-                <RotateCcw className="h-4 w-4 mr-1.5" /> Choose Different Photo
+-              </Button>
+-            </div>
+-          </div>
+-
+-          <DialogFooter>
+-            <Button variant="outline" onClick={() => { setShowUploadDialog(false); setPreviewImage(null); }}>Cancel</Button>
+-            <Button onClick={handleUploadConfirm} disabled={uploading}>
+-              {uploading ? (
+-                <>
+-                  <div className="w-4 h-4 border-2 border-accent-foreground/30 border-t-accent-foreground rounded-full animate-spin mr-1.5" />
+-                  Uploading...
+-                </>
+-              ) : (
+-                <>
+-                  <CheckCircle className="h-4 w-4 mr-1.5" /> Save Photo
+-                </>
+-              )}
+-            </Button>
+-          </DialogFooter>
+-        </DialogContent>
+-      </Dialog>
+-    </div>
+-  );
++export default async function ProfilePage() {
++  const photo = await readProfileImage().catch(() => null);
++  return <ProfileClient photo={photo} uploadsEnabled={isDevelopment() && imageKitConfigured()} />;
+ }
+diff --git a/src/app/(dashboard)/profile/profile-client.tsx b/src/app/(dashboard)/profile/profile-client.tsx
+new file mode 100644
+index 0000000..3aa6a6b
+--- /dev/null
++++ b/src/app/(dashboard)/profile/profile-client.tsx
+@@ -0,0 +1,393 @@
++"use client";
++
++import { useState, useRef } from "react";
++import Image from "next/image";
++import { Button } from "@/components/ui/button";
++import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
++import { toast } from "sonner";
++import { useTheme } from "@/components/providers/ThemeProvider";
++import {
++  Save, Camera, Lock, Eye, EyeOff, Bell, Mail, Smartphone,
++  Upload, X, RotateCcw, CheckCircle,
++} from "lucide-react";
++
++import { removeProfileImage, saveProfileImage } from "./image-actions";
++
++export default function ProfileClient({ photo, uploadsEnabled }: { photo: string | null; uploadsEnabled: boolean }) {
++  const { theme } = useTheme();
++  const [name, setName] = useState("Sarah Wilson");
++  const [email, setEmail] = useState("sarah@pharmadev.net");
++  const [phone, setPhone] = useState("+1-555-2001");
++  const role = "Pharmacist";
++  const department = "Pharmacy";
++  const [currentPassword, setCurrentPassword] = useState("");
++  const [newPassword, setNewPassword] = useState("");
++  const [confirmPassword, setConfirmPassword] = useState("");
++  const [showCurrent, setShowCurrent] = useState(false);
++  const [showNew, setShowNew] = useState(false);
++  const [emailNotif, setEmailNotif] = useState(true);
++  const [pushNotif, setPushNotif] = useState(true);
++  const [smsNotif, setSmsNotif] = useState(false);
++
++  // Avatar state
++  const avatarSrc = photo ?? (theme === "dark" ? "/img/avatar/default-dark.jpg" : "/img/avatar/default.jpg");
++  const selectedFile = useRef<File | null>(null);
++  const [showUploadDialog, setShowUploadDialog] = useState(false);
++  const [previewImage, setPreviewImage] = useState<string | null>(null);
++  const [uploading, setUploading] = useState(false);
++  const fileInputRef = useRef<HTMLInputElement>(null);
++
++  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
++    const file = e.target.files?.[0];
++    e.currentTarget.value = "";
++    if (!file || !uploadsEnabled) return;
++    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
++      toast.error("Choose a JPEG, PNG, or WebP image.");
++      return;
++    }
++    if (file.size > 4 * 1024 * 1024) {
++      toast.error("The image must be 4 MB or smaller.");
++      return;
++    }
++    selectedFile.current = file;
++    const reader = new FileReader();
++    reader.onload = (ev) => {
++      setPreviewImage(ev.target?.result as string);
++      setShowUploadDialog(true);
++    };
++    reader.readAsDataURL(file);
++
++  };
++
++  const handleUploadConfirm = async () => {
++    const file = selectedFile.current;
++    if (!file) return;
++    setUploading(true);
++    try {
++      const body = new FormData();
++      body.set("image", file);
++      const result = await saveProfileImage(body);
++      if ("error" in result) { toast.error(result.error); return; }
++      setShowUploadDialog(false);
++      setPreviewImage(null);
++      selectedFile.current = null;
++      toast.success("Profile photo updated.");
++    } catch {
++      toast.error("Could not upload the profile photo.");
++    } finally {
++      setUploading(false);
++    }
++  };
++
++  const handleRemoveAvatar = async () => {
++    setUploading(true);
++    try {
++      const error = await removeProfileImage();
++      if (error) { toast.error(error); return; }
++      toast.success("Photo removed.");
++    } catch {
++      toast.error("Could not remove the profile photo.");
++    } finally {
++      setUploading(false);
++    }
++  };
++
++  const initials = name.split(" ").map(n => n[0]).join("").toUpperCase().slice(0, 2);
++
++  return (
++    <div className="space-y-4 sm:space-y-6">
++      <div className="page-header">
++        <div>
++          <h1 className="page-title">My Profile</h1>
++          <p className="page-subtitle">Manage your personal information and preferences</p>
++        </div>
++      </div>
++
++      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
++        {/* Avatar Card */}
++        <div className="bg-card rounded-xl border border-border p-6 text-center">
++          <div className="relative w-28 h-28 mx-auto group">
++            {/* Avatar Image */}
++            <div className="w-28 h-28 rounded-full overflow-hidden border-4 border-border bg-muted flex items-center justify-center">
++              {avatarSrc ? (
++                <Image
++                  src={avatarSrc}
++                  unoptimized
++                  alt={`${name}'s profile photo`}
++                  width={112}
++                  height={112}
++                  className="w-full h-full object-cover"
++                  priority
++                />
++              ) : (
++                <span className="text-3xl font-bold text-primary">{initials}</span>
++              )}
++            </div>
++
++            {/* Camera overlay on hover */}
++            <button
++              onClick={() => fileInputRef.current?.click()}
++              className="absolute inset-0 rounded-full bg-black/50 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity"
++              aria-label="Change profile photo"
++              disabled={!uploadsEnabled || uploading}
++              type="button"
++            >
++              <Camera className="h-6 w-6 text-white mb-1" />
++              <span className="text-[10px] font-medium text-white">Change</span>
++            </button>
++
++            {/* Status dot */}
++            <div className="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-success border-2 border-card flex items-center justify-center">
++              <CheckCircle className="h-3 w-3 text-white" />
++            </div>
++          </div>
++
++          {/* Hidden file input */}
++          <input
++            ref={fileInputRef}
++            type="file"
++            accept="image/jpeg,image/png,image/webp"
++            onChange={handleFileSelect}
++            disabled={!uploadsEnabled || uploading}
++            className="hidden"
++            aria-label="Upload profile photo"
++          />
++
++          <h2 className="text-lg font-semibold text-foreground mt-4">{name}</h2>
++          <p className="text-sm text-muted-foreground">{role} &middot; {department}</p>
++
++          {/* Action buttons */}
++          <div className="mt-4 flex flex-col gap-2">
++            <Button variant="accent" size="sm" disabled={!uploadsEnabled || uploading} onClick={() => fileInputRef.current?.click()}>
++              <Upload className="h-4 w-4 mr-1.5" /> Upload Photo
++            </Button>
++            {!uploadsEnabled && <p className="text-xs text-muted-foreground">Set IMAGEKIT_PRIVATE_KEY in .env.local to upload a photo in development.</p>}
++            {photo && (
++              <Button variant="outline" size="sm" disabled={uploading} onClick={handleRemoveAvatar}>
++                <X className="h-4 w-4 mr-1.5" /> Remove Photo
++              </Button>
++            )}
++          </div>
++
++          <div className="mt-4 pt-4 border-t border-border space-y-2 text-left">
++            <div className="flex justify-between text-sm">
++              <span className="text-muted-foreground">Status</span>
++              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-success/10 text-success">Active</span>
++            </div>
++            <div className="flex justify-between text-sm">
++              <span className="text-muted-foreground">Joined</span>
++              <span className="text-foreground">Mar 15, 2022</span>
++            </div>
++            <div className="flex justify-between text-sm">
++              <span className="text-muted-foreground">Last Active</span>
++              <span className="text-foreground">Today</span>
++            </div>
++          </div>
++        </div>
++
++        {/* Right column */}
++        <div className="lg:col-span-2 space-y-4 sm:space-y-6">
++          {/* Personal Info */}
++          <div className="bg-card rounded-xl border border-border p-4 sm:p-6 space-y-4">
++            <h2 className="font-semibold text-foreground text-lg">Personal Information</h2>
++            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
++              <div>
++                <label htmlFor="profile-name" className="text-sm font-medium text-foreground mb-1.5 block">Full Name</label>
++                <input
++                  id="profile-name"
++                  type="text"
++                  value={name}
++                  onChange={(e) => setName(e.target.value)}
++                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
++                />
++              </div>
++              <div>
++                <label htmlFor="profile-email" className="text-sm font-medium text-foreground mb-1.5 block">Email</label>
++                <input
++                  id="profile-email"
++                  type="email"
++                  value={email}
++                  onChange={(e) => setEmail(e.target.value)}
++                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
++                />
++              </div>
++              <div>
++                <label htmlFor="profile-phone" className="text-sm font-medium text-foreground mb-1.5 block">Phone</label>
++                <input
++                  id="profile-phone"
++                  type="tel"
++                  value={phone}
++                  onChange={(e) => setPhone(e.target.value)}
++                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
++                />
++              </div>
++              <div>
++                <label htmlFor="profile-role" className="text-sm font-medium text-foreground mb-1.5 block">Role</label>
++                <input
++                  id="profile-role"
++                  type="text"
++                  value={role}
++                  disabled
++                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-muted text-sm text-muted-foreground"
++                />
++              </div>
++            </div>
++            <div className="flex justify-end">
++              <Button variant="accent" onClick={() => toast.success("Profile updated!")}>
++                <Save className="h-4 w-4 mr-2" /> Save Changes
++              </Button>
++            </div>
++          </div>
++
++          {/* Change Password */}
++          <div className="bg-card rounded-xl border border-border p-4 sm:p-6 space-y-4">
++            <div className="flex items-center gap-2">
++              <Lock className="h-5 w-5 text-primary" />
++              <h2 className="font-semibold text-foreground text-lg">Change Password</h2>
++            </div>
++            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
++              <div>
++                <label htmlFor="current-pw" className="text-sm font-medium text-foreground mb-1.5 block">Current Password</label>
++                <div className="relative">
++                  <input
++                    id="current-pw"
++                    type={showCurrent ? "text" : "password"}
++                    value={currentPassword}
++                    onChange={(e) => setCurrentPassword(e.target.value)}
++                    className="w-full px-3 py-2.5 pr-10 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30"
++                    placeholder="Current password"
++                  />
++                  <button type="button" onClick={() => setShowCurrent(!showCurrent)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label={showCurrent ? "Hide current password" : "Show current password"}>
++                    {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
++                  </button>
++                </div>
++              </div>
++              <div>
++                <label htmlFor="new-pw" className="text-sm font-medium text-foreground mb-1.5 block">New Password</label>
++                <div className="relative">
++                  <input
++                    id="new-pw"
++                    type={showNew ? "text" : "password"}
++                    value={newPassword}
++                    onChange={(e) => setNewPassword(e.target.value)}
++                    className="w-full px-3 py-2.5 pr-10 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30"
++                    placeholder="New password"
++                  />
++                  <button type="button" onClick={() => setShowNew(!showNew)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label={showNew ? "Hide new password" : "Show new password"}>
++                    {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
++                  </button>
++                </div>
++              </div>
++              <div>
++                <label htmlFor="confirm-pw" className="text-sm font-medium text-foreground mb-1.5 block">Confirm Password</label>
++                <input
++                  id="confirm-pw"
++                  type="password"
++                  value={confirmPassword}
++                  onChange={(e) => setConfirmPassword(e.target.value)}
++                  className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30"
++                  placeholder="Confirm password"
++                />
++              </div>
++            </div>
++            <div className="flex justify-end">
++              <Button variant="accent" onClick={() => {
++                if (!currentPassword || !newPassword) { toast.error("Please fill in password fields"); return; }
++                if (newPassword !== confirmPassword) { toast.error("Passwords do not match"); return; }
++                toast.success("Password updated!");
++                setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
++              }}>
++                <Lock className="h-4 w-4 mr-2" /> Update Password
++              </Button>
++            </div>
++          </div>
++
++          {/* Notification Preferences */}
++          <div className="bg-card rounded-xl border border-border p-4 sm:p-6 space-y-4">
++            <div className="flex items-center gap-2">
++              <Bell className="h-5 w-5 text-primary" />
++              <h2 className="font-semibold text-foreground text-lg">Notification Preferences</h2>
++            </div>
++            <div className="space-y-3">
++              {[
++                { label: "Email Notifications", desc: "Receive notifications via email", icon: Mail, enabled: emailNotif, setEnabled: setEmailNotif },
++                { label: "Push Notifications", desc: "Receive browser push notifications", icon: Bell, enabled: pushNotif, setEnabled: setPushNotif },
++                { label: "SMS Notifications", desc: "Receive text message alerts", icon: Smartphone, enabled: smsNotif, setEnabled: setSmsNotif },
++              ].map((opt) => (
++                <div key={opt.label} className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/30 transition-colors">
++                  <div className="flex items-center gap-3">
++                    <opt.icon className="h-4 w-4 text-muted-foreground" />
++                    <div>
++                      <p className="text-sm font-medium text-foreground">{opt.label}</p>
++                      <p className="text-xs text-muted-foreground">{opt.desc}</p>
++                    </div>
++                  </div>
++                  <button onClick={() => opt.setEnabled(!opt.enabled)} className="relative" aria-label={`Toggle ${opt.label}`}>
++                    <div className={`w-11 h-6 rounded-full transition-colors ${opt.enabled ? "bg-primary" : "bg-border"}`} />
++                    <div className={`absolute left-0.5 top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${opt.enabled ? "translate-x-5" : ""}`} />
++                  </button>
++                </div>
++              ))}
++            </div>
++          </div>
++        </div>
++      </div>
++
++      {/* Upload Preview Dialog */}
++      <Dialog open={showUploadDialog} onOpenChange={(open) => { if (!uploading) setShowUploadDialog(open); }}>
++        <DialogContent className="dialog-responsive max-w-md">
++          <DialogHeader>
++            <DialogTitle className="flex items-center gap-2">
++              <Camera className="h-5 w-5 text-primary" />
++              Update Profile Photo
++            </DialogTitle>
++          </DialogHeader>
++
++          <div className="space-y-4">
++            {/* Preview */}
++            <div className="flex justify-center">
++              <div className="relative w-40 h-40 rounded-full overflow-hidden border-4 border-border bg-muted">
++                {previewImage && (
++                  <Image
++                    src={previewImage}
++                    alt="Avatar preview"
++                    width={160}
++                    height={160}
++                    className="w-full h-full object-cover"
++                  />
++                )}
++              </div>
++            </div>
++
++            <p className="text-center text-sm text-muted-foreground">
++              Your new photo will be displayed on this profile.
++            </p>
++
++            {/* Re-select */}
++            <div className="flex justify-center">
++              <Button variant="outline" size="sm" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
++                <RotateCcw className="h-4 w-4 mr-1.5" /> Choose Different Photo
++              </Button>
++            </div>
++          </div>
++
++          <DialogFooter>
++            <Button variant="outline" disabled={uploading} onClick={() => { setShowUploadDialog(false); setPreviewImage(null); selectedFile.current = null; }}>Cancel</Button>
++            <Button onClick={handleUploadConfirm} disabled={uploading}>
++              {uploading ? (
++                <>
++                  <div className="w-4 h-4 border-2 border-accent-foreground/30 border-t-accent-foreground rounded-full animate-spin mr-1.5" />
++                  Uploading...
++                </>
++              ) : (
++                <>
++                  <CheckCircle className="h-4 w-4 mr-1.5" /> Save Photo
++                </>
++              )}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      </Dialog>
++    </div>
++  );
++}
+diff --git a/src/lib/features/definitions.ts b/src/lib/features/definitions.ts
+index 0971ebe..8e9bad2 100644
+--- a/src/lib/features/definitions.ts
++++ b/src/lib/features/definitions.ts
+@@ -5,7 +5,7 @@ export const features = {
+   },
+   medicine_images: {
+     label: "Medicine images",
+-    description: "Show placeholder images in the Medicines list and medicine details.",
++    description: "Show images in the Medicines list, Quick View, and medicine details.",
+   },
+ } as const;
+ 
+diff --git a/src/lib/inventory/catalog-types.ts b/src/lib/inventory/catalog-types.ts
+index de7ea74..027bf8b 100644
+--- a/src/lib/inventory/catalog-types.ts
++++ b/src/lib/inventory/catalog-types.ts
+@@ -27,4 +27,10 @@ export interface CatalogMedicine {
+   latest_purchase_price: string | null;
+   latest_supplier: string | null;
+   currency: string;
++  primary_image: string | null;
++}
++
++export interface MedicineImage {
++  slot: number;
++  url: string;
+ }
+diff --git a/src/lib/inventory/catalog.ts b/src/lib/inventory/catalog.ts
+index 4489b08..a63e515 100644
+--- a/src/lib/inventory/catalog.ts
++++ b/src/lib/inventory/catalog.ts
+@@ -1,9 +1,9 @@
+ import "server-only";
+ 
+ import { developmentConnection } from "@/lib/db/development";
+-import type { CatalogLookup, CatalogMedicine } from "./catalog-types";
++import type { CatalogLookup, CatalogMedicine, MedicineImage } from "./catalog-types";
+ 
+-export async function readCatalog() {
++export async function readCatalog(id?: string) {
+   const { sql, distributor } = developmentConnection();
+   const [distributors, rows, options] = await sql.transaction([
+     sql`SELECT currency FROM distributors WHERE code = ${distributor}`,
+@@ -11,9 +11,17 @@ export async function readCatalog() {
+       SELECT c.id, c.sku, c.name, c.generic_name, c.formula, c.barcode, c.category_id, c.brand_id,
+              c.base_unit_id, c.category, c.brand, c.base_unit, c.requires_prescription, c.status,
+              c.selling_price, c.purchase_price, c.old_purchase_price, c.latest_purchase_price,
+-             c.latest_supplier, c.currency
+-      FROM medicine_catalog c JOIN distributors d ON d.id = c.distributor_id
+-      WHERE d.code = ${distributor} ORDER BY c.name, c.sku
++             c.latest_supplier, c.currency, images.url AS primary_image
++      FROM medicine_catalog c
++      JOIN distributors d ON d.id = c.distributor_id
++      JOIN medicines m ON m.distributor_id = c.distributor_id AND m.id = c.id
++      LEFT JOIN LATERAL (
++        SELECT i.url FROM medicine_images i
++        WHERE i.distributor_id = c.distributor_id AND i.medicine_id = c.id ORDER BY slot LIMIT 1
++      ) images ON true
++      WHERE d.code = ${distributor} AND m.archived_at IS NULL
++        AND (${id ?? null}::uuid IS NULL OR c.id = ${id ?? null}::uuid)
++      ORDER BY c.name, c.sku
+     `,
+     sql`
+       WITH tenant AS (SELECT id FROM distributors WHERE code = ${distributor})
+@@ -28,3 +36,14 @@ export async function readCatalog() {
+   if (!distributors.length) throw new Error("The development distributor was not found.");
+   return { medicines: rows as CatalogMedicine[], options: options as CatalogLookup[], currency: distributors[0].currency as string };
+ }
++
++export async function readMedicineImages(id: string) {
++  const { sql, distributor } = developmentConnection();
++  return await sql`
++    SELECT i.slot, i.url FROM medicine_images i
++    JOIN distributors d ON d.id = i.distributor_id
++    JOIN medicines m ON m.distributor_id = i.distributor_id AND m.id = i.medicine_id
++    WHERE d.code = ${distributor} AND i.medicine_id = ${id} AND m.archived_at IS NULL
++    ORDER BY i.slot
++  ` as MedicineImage[];
++}
+diff --git a/src/lib/media/imagekit.ts b/src/lib/media/imagekit.ts
+new file mode 100644
+index 0000000..f0363df
+--- /dev/null
++++ b/src/lib/media/imagekit.ts
+@@ -0,0 +1,63 @@
++import "server-only";
++
++import { randomUUID } from "node:crypto";
++import { developmentConnection } from "@/lib/db/development";
++
++export const maxImageBytes = 4 * 1024 * 1024;
++
++export class ImageUploadError extends Error {}
++
++export function imageKitConfigured() {
++  return Boolean(process.env.IMAGEKIT_PRIVATE_KEY?.trim());
++}
++
++function authorization() {
++  const key = process.env.IMAGEKIT_PRIVATE_KEY?.trim();
++  if (!key) throw new ImageUploadError("Set IMAGEKIT_PRIVATE_KEY in .env.local to upload images.");
++  return `Basic ${Buffer.from(`${key}:`).toString("base64")}`;
++}
++
++export async function currentDistributorId() {
++  const { sql, distributor } = developmentConnection();
++  const [row] = await sql`SELECT id FROM distributors WHERE code = ${distributor}`;
++  if (!row) throw new Error("Development distributor not found.");
++  return row.id as string;
++}
++
++export async function validateImage(file: File) {
++  if (!file.size || file.size > maxImageBytes) throw new ImageUploadError("Each image must be 4 MB or smaller.");
++  const header = Buffer.from(await file.slice(0, 12).arrayBuffer());
++  if (file.type === "image/jpeg" && header.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) return "jpg";
++  if (file.type === "image/png" && header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "png";
++  if (file.type === "image/webp" && header.toString("ascii", 0, 4) === "RIFF" && header.toString("ascii", 8, 12) === "WEBP") return "webp";
++  throw new ImageUploadError("Choose a JPEG, PNG, or WebP image.");
++}
++
++export async function uploadImage(file: File, extension: string, folder: string) {
++  const body = new FormData();
++  body.set("file", file, `image.${extension}`);
++  body.set("fileName", `${randomUUID()}.${extension}`);
++  body.set("folder", folder);
++
++  try {
++    const response = await fetch("https://upload.imagekit.io/api/v1/files/upload", {
++      method: "POST", headers: { Authorization: authorization() }, body, signal: AbortSignal.timeout(20_000),
++    });
++    if (!response.ok) throw new Error("Upload rejected.");
++    const result = await response.json();
++    if (typeof result.fileId !== "string" || typeof result.url !== "string" || new URL(result.url).protocol !== "https:") {
++      throw new Error("Invalid upload response.");
++    }
++    return { fileId: result.fileId as string, url: result.url as string };
++  } catch (error) {
++    if (error instanceof ImageUploadError) throw error;
++    throw new ImageUploadError("ImageKit could not upload the image. Check the key or try again.");
++  }
++}
++
++export async function discardUploads(fileIds: string[]) {
++  await Promise.allSettled(fileIds.map((fileId) => fetch(
++    `https://api.imagekit.io/v1/files/${encodeURIComponent(fileId)}`,
++    { method: "DELETE", headers: { Authorization: authorization() }, signal: AbortSignal.timeout(8_000) },
++  )));
++}
+diff --git a/src/lib/media/profile-images.ts b/src/lib/media/profile-images.ts
+new file mode 100644
+index 0000000..6e26999
+--- /dev/null
++++ b/src/lib/media/profile-images.ts
+@@ -0,0 +1,25 @@
++import "server-only";
++
++import { cookies } from "next/headers";
++import { z } from "zod";
++import { developmentConnection, isDevelopment } from "@/lib/db/development";
++
++export const profileImageCookie = "pharmadev-profile-image";
++
++export async function currentImageProfile() {
++  const store = await cookies();
++  const parsed = z.uuid().safeParse(store.get(profileImageCookie)?.value);
++  return { store, profileId: parsed.success ? parsed.data : null };
++}
++
++export async function readProfileImage() {
++  if (!isDevelopment()) return null;
++  const { profileId } = await currentImageProfile();
++  if (!profileId) return null;
++  const { sql, distributor } = developmentConnection();
++  const [image] = await sql`
++    SELECT i.url FROM profile_images i JOIN distributors d ON d.id = i.distributor_id
++    WHERE d.code = ${distributor} AND i.profile_id = ${profileId}
++  `;
++  return image ? image.url as string : null;
++}

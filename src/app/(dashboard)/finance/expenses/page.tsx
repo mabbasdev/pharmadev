@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Plus, Search, Download, ChevronLeft, ChevronRight, Eye, Edit, Trash2 } from "lucide-react";
+import { Plus, Download, ChevronLeft, ChevronRight, Eye, Edit, Trash2 } from "lucide-react";
 import ActionMenu from "@/components/ui/action-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -23,7 +25,7 @@ interface Expense {
   receiptAttached: boolean;
 }
 
-const demoExpenses: Expense[] = [
+const expensesData: Expense[] = [
   { id: "1", expenseNumber: "EXP-2024-001", category: "Rent", description: "Monthly pharmacy rent - December", amount: 3500.00, paymentMethod: "Bank Transfer", recordedBy: "Admin", date: "2024-12-01", receiptAttached: true },
   { id: "2", expenseNumber: "EXP-2024-002", category: "Utilities", description: "Electricity bill - December", amount: 450.00, paymentMethod: "Online", recordedBy: "Sarah Wilson", date: "2024-12-05", receiptAttached: true },
   { id: "3", expenseNumber: "EXP-2024-003", category: "Salaries", description: "Staff salaries - December (half month)", amount: 4200.00, paymentMethod: "Bank Transfer", recordedBy: "Admin", date: "2024-12-15", receiptAttached: false },
@@ -38,6 +40,7 @@ const categories = ["All", "Rent", "Utilities", "Salaries", "Maintenance", "Supp
 const categoryColors: Record<string, string> = { Rent: "bg-primary/10 text-primary", Utilities: "bg-info/10 text-info", Salaries: "bg-success/10 text-success", Maintenance: "bg-warning/10 text-warning", Supplies: "bg-accent/20 text-accent-foreground", Insurance: "bg-destructive/10 text-destructive", Marketing: "bg-primary/10 text-primary" };
 
 export default function ExpensesPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All");
   const [currentPage, setCurrentPage] = useState(1);
@@ -49,7 +52,7 @@ export default function ExpensesPage() {
   const itemsPerPage = 8;
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => { e.preventDefault(); toast.success("Expense added successfully!"); setOpenAdd(false); };
-  const filtered = demoExpenses.filter((e) => { const matchSearch = e.expenseNumber.toLowerCase().includes(search.toLowerCase()) || e.description.toLowerCase().includes(search.toLowerCase()); const matchCategory = categoryFilter === "All" || e.category === categoryFilter; return matchSearch && matchCategory; });
+  const filtered = expensesData.filter((e) => { const matchSearch = e.expenseNumber.toLowerCase().includes(search.toLowerCase()) || e.description.toLowerCase().includes(search.toLowerCase()); const matchCategory = categoryFilter === "All" || e.category === categoryFilter; return matchSearch && matchCategory; });
   const totalPages = Math.ceil(filtered.length / itemsPerPage);
   const paginated = filtered.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
   const totalExpenses = filtered.reduce((sum, e) => sum + e.amount, 0);
@@ -62,12 +65,12 @@ export default function ExpensesPage() {
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Expenses</p><p className="text-2xl font-bold text-destructive mt-1">{formatCurrency(totalExpenses)}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">This Month</p><p className="text-2xl font-bold text-foreground mt-1">{demoExpenses.length}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Categories</p><p className="text-2xl font-bold text-foreground mt-1">{new Set(demoExpenses.map((e) => e.category)).size}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">This Month</p><p className="text-2xl font-bold text-foreground mt-1">{expensesData.length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Categories</p><p className="text-2xl font-bold text-foreground mt-1">{new Set(expensesData.map((e) => e.category)).size}</p></div>
       </div>
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" /><input type="text" placeholder="Search expenses..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" /></div>
+          <div className="relative flex-1"><SearchInput placeholder="Search expenses..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} /></div>
           <select value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">{categories.map((c) => (<option key={c} value={c}>{c}</option>))}</select>
         </div>
       </div>

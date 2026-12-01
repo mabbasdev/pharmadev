@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Pill, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Pill, SlidersHorizontal } from "lucide-react";
 import { notFound } from "next/navigation";
-import { catalogEnabled } from "@/lib/inventory/catalog";
-import { features, type FeatureKey } from "@/lib/features/definitions";
+import { isDevelopment } from "@/lib/db/development";
+import { featureGroups, featurePolicy, featureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
+import CurrencySettings from "./currency-settings";
 import FeatureToggle from "./feature-toggle";
 import ThemeToggle from "./theme-toggle";
 
@@ -16,7 +17,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function SuperAdminPage() {
-  if (!catalogEnabled()) notFound();
+  if (!isDevelopment()) notFound();
 
   const dashboard = await readFeatureSettings().catch(() => null);
 
@@ -42,21 +43,40 @@ export default async function SuperAdminPage() {
           </div>
           <ThemeToggle />
         </header>
+        {dashboard && <CurrencySettings currency={dashboard.currency} />}
         {dashboard ? (
-          <ul className="divide-y divide-border rounded-xl border border-border bg-card">
-            {(Object.keys(features) as FeatureKey[]).map((key) => (
-              <li key={key} className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-                <div>
-                  <h2 id={`${key}-label`} className="text-sm font-semibold">{features[key].label}</h2>
-                  <p id={`${key}-description`} className="mt-1 text-sm text-muted-foreground">{features[key].description}</p>
+          <section aria-label="Module access" className="space-y-3">
+            <p className="text-sm leading-relaxed text-muted-foreground">Hide removes a feature from navigation and blocks its URL. Disable leaves the entry visible and directs users to their administrator. Module settings apply to their subfeatures.</p>
+            {featureGroups.map(({ feature, children }) => (
+              <article key={feature.key} className="rounded-xl border border-border bg-card">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
+                  <h2 className="font-semibold">{feature.label}</h2>
+                  <FeatureToggle featureKey={feature.key} label={feature.label} policy={featurePolicy(feature.key, dashboard.policies)}
+                    state={featureState(feature.key, dashboard.policies)} />
                 </div>
-                <FeatureToggle featureKey={key} enabled={dashboard.settings[key]} />
-              </li>
+                {children.length > 0 && (
+                  <details className="group border-t border-border">
+                    <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-medium text-primary hover:bg-muted/50 sm:px-5">
+                      Subfeatures <ChevronDown aria-hidden className="size-4 transition-transform group-open:rotate-180" />
+                    </summary>
+                    <ul className="divide-y divide-border border-t border-border">
+                      {children.map((child) => (
+                        <li key={child.key} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
+                          <div><h3 className="text-sm font-medium">{child.label}</h3>
+                            {child.description && <p className="mt-0.5 text-xs text-muted-foreground">{child.description}</p>}</div>
+                          <FeatureToggle featureKey={child.key} label={child.label} policy={featurePolicy(child.key, dashboard.policies)}
+                            state={featureState(child.key, dashboard.policies)} />
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </article>
             ))}
-          </ul>
+          </section>
         ) : (
           <p role="alert" className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
-            Could not load feature settings. Check the configured distributor and database connection, and apply migration 002 if it is still pending.
+            Could not load feature settings. Check the configured distributor and database connection, and apply migration 007 if it is still pending.
           </p>
         )}
       </main>

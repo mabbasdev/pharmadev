@@ -1,13 +1,14 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { Plus, Search, Download, ChevronLeft, ChevronRight, Eye, Edit, Trash2, ArrowRight } from "lucide-react";
+import { Plus, Download, ChevronLeft, ChevronRight, Eye, Edit, Trash2, ArrowRight } from "lucide-react";
 import ActionMenu from "@/components/ui/action-menu";
 
 interface Transfer {
@@ -23,7 +24,7 @@ interface Transfer {
   date: string;
 }
 
-const demoTransfers: Transfer[] = [
+const transfersData: Transfer[] = [
   { id: "1", transferNumber: "TRF-2024-001", medicineName: "Amoxicillin 500mg", batchNumber: "BAT-2024-001", fromBranch: "Main Pharmacy", toBranch: "Downtown Branch", quantity: 50, status: "completed", requestedBy: "Sarah Wilson", date: "2024-12-15" },
   { id: "2", transferNumber: "TRF-2024-002", medicineName: "Paracetamol 500mg", batchNumber: "BAT-2024-002", fromBranch: "Downtown Branch", toBranch: "Main Pharmacy", quantity: 30, status: "in-transit", requestedBy: "Mike Johnson", date: "2024-12-14" },
   { id: "3", transferNumber: "TRF-2024-003", medicineName: "Metformin 500mg", batchNumber: "BAT-2024-004", fromBranch: "Main Pharmacy", toBranch: "Airport Branch", quantity: 25, status: "pending", requestedBy: "Sarah Wilson", date: "2024-12-13" },
@@ -49,7 +50,7 @@ export default function TransfersPage() {
   const [deleteItem, setDeleteItem] = useState<Transfer | null>(null);
   const itemsPerPage = 8;
 
-  const filtered = demoTransfers.filter((t) => {
+  const filtered = transfersData.filter((t) => {
     const matchSearch =
       t.medicineName.toLowerCase().includes(search.toLowerCase()) ||
       t.transferNumber.toLowerCase().includes(search.toLowerCase());
@@ -82,8 +83,7 @@ export default function TransfersPage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search transfers..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search transfers..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30">
             <option value="all">All Status</option>

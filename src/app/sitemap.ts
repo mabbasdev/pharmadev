@@ -1,8 +1,10 @@
+import { routeFeatureState } from "@/lib/features/definitions";
+import { readProjectSettings } from "@/lib/features/settings";
 import type { MetadataRoute } from "next";
 
 const BASE_URL = "https://pharmadev.net";
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
 
   const staticPages = [
@@ -76,5 +78,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.6,
   }));
 
-  return [...staticPages, ...dashboardSitemap];
+  const project = await readProjectSettings().catch(() => null);
+  return [...staticPages, ...dashboardSitemap].filter(({ url }) => routeFeatureState(new URL(url).pathname, project?.policies ?? {}) === "available");
 }

@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, Eye, ChevronLeft, ChevronRight, Filter } from "lucide-react";
+import { Download, Eye, ChevronLeft, ChevronRight, Filter } from "lucide-react";
 
 interface Transaction {
   id: string;
@@ -17,7 +19,7 @@ interface Transaction {
   description: string;
 }
 
-const demoTransactions: Transaction[] = [
+const transactionsData: Transaction[] = [
   { id: "1", transactionNumber: "TXN-2024-001", customerName: "John Smith", type: "purchase", amount: 151.25, paymentMethod: "Cash", reference: "PH2401-0001", date: "2024-12-15", description: "Medicine purchase" },
   { id: "2", transactionNumber: "TXN-2024-002", customerName: "Emily Davis", type: "payment", amount: 120.00, paymentMethod: "Card", reference: "PAY-2024-001", date: "2024-12-15", description: "Outstanding balance payment" },
   { id: "3", transactionNumber: "TXN-2024-003", customerName: "Robert Wilson", type: "purchase", amount: 231.00, paymentMethod: "Cash", reference: "PH2401-0003", date: "2024-12-14", description: "Medicine purchase" },
@@ -38,12 +40,13 @@ const typeColors: Record<string, string> = {
 };
 
 export default function CustomerTransactionsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
 
-  const filtered = demoTransactions.filter((t) => {
+  const filtered = transactionsData.filter((t) => {
     const matchSearch =
       t.customerName.toLowerCase().includes(search.toLowerCase()) ||
       t.transactionNumber.toLowerCase().includes(search.toLowerCase()) ||
@@ -78,19 +81,18 @@ export default function CustomerTransactionsPage() {
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <p className="text-xs font-medium text-muted-foreground">Purchases</p>
-          <p className="text-2xl font-bold text-info mt-1">{demoTransactions.filter((t) => t.type === "purchase").length}</p>
+          <p className="text-2xl font-bold text-info mt-1">{transactionsData.filter((t) => t.type === "purchase").length}</p>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <p className="text-xs font-medium text-muted-foreground">Payments</p>
-          <p className="text-2xl font-bold text-success mt-1">{demoTransactions.filter((t) => t.type === "payment").length}</p>
+          <p className="text-2xl font-bold text-success mt-1">{transactionsData.filter((t) => t.type === "payment").length}</p>
         </div>
       </div>
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search by customer, transaction #, or reference..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search by customer, transaction #, or reference..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Types</option>

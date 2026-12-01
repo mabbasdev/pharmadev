@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -34,13 +36,13 @@
   --accent: #C9F15A;
   --accent-foreground: #003032;
   --muted: #F1F3F2;
-  --muted-foreground: #7A8998;
+  --muted-foreground: #536572;
   --border: #E8ECEB;
   --card: #FFFFFF;
   --card-foreground: #172B2C;
-  --destructive: #EF4444;
-  --success: #2DBE68;
-  --warning: #F59E0B;
+  --destructive: #B92A37;
+  --success: #177241;
+  --warning: #8C570B;
   --info: #3B82F6;
   --sidebar: #003032;
   --sidebar-foreground: #CBD5E1;
@@ -91,6 +93,10 @@
   }
   button, [role="button"], a {
     @apply cursor-pointer;
+  }
+  :is(input, textarea, select, [role="combobox"]):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
   }
   /* Responsive images */
   img, video, svg {

@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Plus, Search, Download, Eye, ChevronLeft, ChevronRight, Edit, Trash2 } from "lucide-react";
+import { Plus, Download, Eye, ChevronLeft, ChevronRight, Edit, Trash2 } from "lucide-react";
 import ActionMenu from "@/components/ui/action-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -24,7 +26,7 @@ interface PurchaseReturn {
   date: string;
 }
 
-const demoReturns: PurchaseReturn[] = [
+const returnsData: PurchaseReturn[] = [
   { id: "1", returnNumber: "PR-2024-001", purchaseNumber: "PUR-2024-001", supplierName: "PharmaCorp Distribution", medicineName: "Amoxicillin 250mg", quantity: 20, reason: "Damaged packaging", refundAmount: 170.00, status: "approved", date: "2024-12-14" },
   { id: "2", returnNumber: "PR-2024-002", purchaseNumber: "PUR-2024-002", supplierName: "GlobalMed Supply", medicineName: "Paracetamol Syrup", quantity: 15, reason: "Wrong batch received", refundAmount: 75.00, status: "pending", date: "2024-12-13" },
   { id: "3", returnNumber: "PR-2024-003", purchaseNumber: "PUR-2024-003", supplierName: "HealthFirst Pharmacy", medicineName: "Ibuprofen 400mg", quantity: 30, reason: "Expired on delivery", refundAmount: 120.00, status: "approved", date: "2024-12-12" },
@@ -40,6 +42,7 @@ const statusColors: Record<string, string> = {
 };
 
 export default function PurchaseReturnsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -56,7 +59,7 @@ export default function PurchaseReturnsPage() {
     setOpenAdd(false);
   };
 
-  const filtered = demoReturns.filter((r) => {
+  const filtered = returnsData.filter((r) => {
     const matchSearch =
       r.returnNumber.toLowerCase().includes(search.toLowerCase()) ||
       r.medicineName.toLowerCase().includes(search.toLowerCase()) ||
@@ -83,16 +86,15 @@ export default function PurchaseReturnsPage() {
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Returns</p><p className="text-2xl font-bold text-foreground mt-1">{demoReturns.length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Returns</p><p className="text-2xl font-bold text-foreground mt-1">{returnsData.length}</p></div>
         <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Refunds</p><p className="text-2xl font-bold text-success mt-1">{formatCurrency(totalRefunds)}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Pending Approval</p><p className="text-2xl font-bold text-warning mt-1">{demoReturns.filter((r) => r.status === "pending").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Pending Approval</p><p className="text-2xl font-bold text-warning mt-1">{returnsData.filter((r) => r.status === "pending").length}</p></div>
       </div>
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search returns..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search returns..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Status</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="completed">Completed</option><option value="rejected">Rejected</option>

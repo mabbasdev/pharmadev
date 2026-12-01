@@ -1,7 +1,7 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Download, Users, UserPlus, DollarSign, TrendingUp } from "lucide-react";
 
@@ -30,6 +30,7 @@ const monthlyNewCustomers = [
 const maxCount = Math.max(...monthlyNewCustomers.map((m) => m.count));
 
 export default function CustomerReportsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [dateFrom, setDateFrom] = useState("2024-07-01");
   const [dateTo, setDateTo] = useState("2024-12-31");
   const totalCustomers = 392;

@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureLink from "@/components/ui/feature-link";
+
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Pill, Lock, Eye, EyeOff, CheckCircle, ArrowLeft } from "lucide-react";
@@ -55,11 +57,11 @@ export default function ResetPasswordPage() {
               Your password has been updated. You can now sign in with your new password.
             </p>
             <div className="pt-4">
-              <a href="/login">
+              <FeatureLink href="/login">
                 <Button variant="accent" size="lg">
                   Sign In
                 </Button>
-              </a>
+              </FeatureLink>
             </div>
           </div>
         ) : (
@@ -128,10 +130,10 @@ export default function ResetPasswordPage() {
             </Button>
 
             <div className="text-center pt-2">
-              <a href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-gray-500 hover:text-[#003032]">
+              <FeatureLink href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-gray-500 hover:text-[#003032]">
                 <ArrowLeft className="h-4 w-4" />
                 Back to login
-              </a>
+              </FeatureLink>
             </div>
           </form>
         )}

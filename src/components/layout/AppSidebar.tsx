@@ -1,7 +1,10 @@
 "use client";
 
+import { availableNavigation, routeFeatureState } from "@/lib/features/definitions";
+
+import { useProjectSettings } from "@/components/providers/ProjectSettings";
 import { useState, useEffect } from "react";
-import Link from "next/link";
+import Link from "@/components/ui/feature-link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -50,7 +53,7 @@ function SidebarNavItem({ item, openMenu, setOpenMenu }: SidebarNavItemProps) {
                 href={child.href}
                 className={cn(
                   "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-all duration-200",
-                  pathname === child.href
+                  (pathname === child.href || pathname.startsWith(child.href + "/"))
                     ? "bg-accent/15 text-accent font-medium"
                     : "text-sidebar-foreground/60 hover:bg-white/5 hover:text-sidebar-foreground"
                 )}
@@ -82,6 +85,7 @@ function SidebarNavItem({ item, openMenu, setOpenMenu }: SidebarNavItemProps) {
 }
 
 export default function AppSidebar() {
+  const { policies } = useProjectSettings();
   const pathname = usePathname();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
 
@@ -118,7 +122,7 @@ export default function AppSidebar() {
 
       {/* Navigation */}
       <nav className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1 scrollbar-thin">
-        {navigation.map((item) => (
+        {availableNavigation(navigation, policies).map((item) => (
           <SidebarNavItem
             key={item.href}
             item={item}
@@ -142,7 +146,7 @@ export default function AppSidebar() {
               Pharmacy Owner
             </p>
           </div>
-          <button
+          {routeFeatureState("/login", policies) !== "hidden" && <button
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -152,7 +156,7 @@ export default function AppSidebar() {
             title="Sign Out"
           >
             <LogOut className="h-4 w-4" />
-          </button>
+          </button>}
         </Link>
       </div>
     </aside>

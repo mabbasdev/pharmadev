@@ -1,12 +1,13 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatDate, formatCurrency } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { ArrowLeft, Printer, Download, FileText, User, Stethoscope, Calendar, Pill, CheckCircle, Clock, Receipt, FileSpreadsheet } from "lucide-react";
-import Link from "next/link";
+import Link from "@/components/ui/feature-link";
 
 interface PrescriptionMedicine {
   id: string;
@@ -41,7 +42,7 @@ const prescriptionDetails = {
   notes: "Take medicines after food. Avoid dairy products with antibiotics. Follow up in 2 weeks.",
 };
 
-function generatePrescriptionPrintHTML(rx: typeof prescriptionDetails, medicines: PrescriptionMedicine[], style: "modern" | "thermal"): string {
+function generatePrescriptionPrintHTML(rx: typeof prescriptionDetails, medicines: PrescriptionMedicine[], style: "modern" | "thermal", formatCurrency: (amount: number) => string): string {
   const totalAmount = medicines.reduce((sum, m) => sum + m.price * m.quantity, 0);
   const dispensedCount = medicines.filter(m => m.dispensed).length;
 
@@ -202,7 +203,7 @@ function generatePrescriptionPrintHTML(rx: typeof prescriptionDetails, medicines
       <div class="totals-row"><span class="label">Dispensed</span><span class="value" style="color:#16a34a">${dispensedCount}</span></div>
       <div class="totals-row"><span class="label">Pending</span><span class="value" style="color:#ca8a04">${medicines.length - dispensedCount}</span></div>
       <div class="totals-divider"></div>
-      <div class="totals-row grand"><span class="label">Total Amount</span><span class="value">$${totalAmount.toFixed(2)}</span></div>
+      <div class="totals-row grand"><span class="label">Total Amount</span><span class="value">${formatCurrency(totalAmount)}</span></div>
     </div>
   </div>
 
@@ -296,7 +297,7 @@ function generatePrescriptionPrintHTML(rx: typeof prescriptionDetails, medicines
   <div class="center bold" style="font-size:10px;">NOTES</div>
   <div style="font-size:9px;color:#333;margin:4px 0;line-height:1.4;">${rx.notes}</div>
   <div class="divider-double"></div>
-  <div class="total-row grand"><span>TOTAL:</span><span>$${totalAmount.toFixed(2)}</span></div>
+  <div class="total-row grand"><span>TOTAL:</span><span>${formatCurrency(totalAmount)}</span></div>
   <div class="divider-double"></div>
   <div class="center" style="margin-top:16px;">
     <div style="width:140px;border-bottom:1px solid #000;margin:0 auto 4px;padding-bottom:30px;"></div>
@@ -311,6 +312,7 @@ function generatePrescriptionPrintHTML(rx: typeof prescriptionDetails, medicines
 }
 
 export default function PrescriptionDetailsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const rx = prescriptionDetails;
   const [medicines, setMedicines] = useState(initialMedicines);
   const [showPrintOptions, setShowPrintOptions] = useState(false);
@@ -324,7 +326,7 @@ export default function PrescriptionDetailsPage() {
 
   const handlePrint = (style: "modern" | "thermal") => {
     setShowPrintDialog(false);
-    const html = generatePrescriptionPrintHTML(rx, medicines, style);
+    const html = generatePrescriptionPrintHTML(rx, medicines, style, formatCurrency);
     const width = style === "modern" ? 700 : 340;
     const printWindow = window.open("", "_blank", `width=${width},height=900`);
     if (printWindow) {
@@ -395,7 +397,7 @@ export default function PrescriptionDetailsPage() {
             <div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0"><span style="color:#64748b">Dispensed</span><span style="font-weight:600;color:#16a34a">${dispensedCount}</span></div>
             <div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0"><span style="color:#64748b">Pending</span><span style="font-weight:600;color:#ca8a04">${medicines.length - dispensedCount}</span></div>
             <div style="height:1px;background:#e2e8f0;margin:6px 0"></div>
-            <div style="display:flex;justify-content:space-between;padding:3px 0"><span style="font-weight:700;color:#003032;font-size:13px">Total Amount</span><span style="font-weight:800;color:#003032;font-size:16px">$${totalAmount.toFixed(2)}</span></div>
+            <div style="display:flex;justify-content:space-between;padding:3px 0"><span style="font-weight:700;color:#003032;font-size:13px">Total Amount</span><span style="font-weight:800;color:#003032;font-size:16px">${formatCurrency(totalAmount)}</span></div>
           </div>
         </div>
         <div style="display:flex;justify-content:space-between;margin-bottom:20px;padding-top:16px;border-top:2px solid #e2e8f0">
@@ -439,7 +441,7 @@ export default function PrescriptionDetailsPage() {
         <div style="text-align:center;font-weight:bold;font-size:10px">NOTES</div>
         <div style="font-size:9px;color:#333;margin:4px 0;line-height:1.4">${rx.notes}</div>
         <div style="border-top:2px solid #000;margin:8px 0"></div>
-        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:bold;border-top:2px solid #000;padding-top:4px;margin-top:4px"><span>TOTAL:</span><span>$${totalAmount.toFixed(2)}</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:bold;border-top:2px solid #000;padding-top:4px;margin-top:4px"><span>TOTAL:</span><span>${formatCurrency(totalAmount)}</span></div>
         <div style="border-top:2px solid #000;margin:8px 0"></div>
         <div style="text-align:center;margin-top:16px">
           <div style="width:140px;border-bottom:1px solid #000;margin:0 auto 4px;padding-bottom:30px"></div>

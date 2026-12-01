@@ -1,7 +1,7 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Download, Calendar, TrendingDown, Package, DollarSign, Truck } from "lucide-react";
 
@@ -32,6 +32,7 @@ const categoryPurchases = [
 ];
 
 export default function PurchaseReportsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [dateFrom, setDateFrom] = useState("2024-07-01");
   const [dateTo, setDateTo] = useState("2024-12-31");
   const maxAmount = Math.max(...monthlyPurchases.map((d) => d.amount));

@@ -1,5 +1,7 @@
 "use client";
 
+import FeatureLink from "@/components/ui/feature-link";
+
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Eye, EyeOff, Pill, Lock, Mail, ArrowRight } from "lucide-react";
@@ -81,9 +83,9 @@ export default function LoginPage() {
               />
               <span className="text-sm text-gray-600">Remember me</span>
             </label>
-            <a href="/forgot-password" className="text-sm text-[#003032] font-medium hover:underline">
+            <FeatureLink href="/forgot-password" className="text-sm text-[#003032] font-medium hover:underline">
               Forgot password?
-            </a>
+            </FeatureLink>
           </div>
 
           <Button
@@ -107,12 +109,9 @@ export default function LoginPage() {
         <div className="mt-6 pt-6 border-t border-gray-100 text-center space-y-3">
           <p className="text-sm text-gray-500">
             Don&apos;t have an account?{" "}
-            <a href="/register" className="font-medium text-[#003032] hover:underline">
+            <FeatureLink href="/register" className="font-medium text-[#003032] hover:underline">
               Create one
-            </a>
-          </p>
-          <p className="text-xs text-gray-400">
-            Demo: <span className="font-medium text-gray-500">admin@pharmadev.net</span> / <span className="font-medium text-gray-500">password</span>
+            </FeatureLink>
           </p>
         </div>
       </div>

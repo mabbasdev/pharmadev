@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, Eye, ChevronLeft, ChevronRight, Edit, Trash2 } from "lucide-react";
+import { Download, Eye, ChevronLeft, ChevronRight, Edit, Trash2 } from "lucide-react";
 import ActionMenu from "@/components/ui/action-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -24,7 +26,7 @@ interface Purchase {
   receiveStatus: string;
 }
 
-const demoPurchases: Purchase[] = [
+const purchasesData: Purchase[] = [
   { id: "1", purchaseNumber: "PUR-2024-001", supplierName: "PharmaCorp Distribution", invoiceNumber: "INV-PC-2024-001", date: "2024-12-15", items: 12, subtotal: 7727.27, tax: 772.73, total: 8500.00, paymentStatus: "paid", receiveStatus: "received" },
   { id: "2", purchaseNumber: "PUR-2024-002", supplierName: "GlobalMed Supply", invoiceNumber: "INV-GM-2024-002", date: "2024-12-14", items: 8, subtotal: 4727.73, tax: 472.77, total: 5200.50, paymentStatus: "partial", receiveStatus: "partial" },
   { id: "3", purchaseNumber: "PUR-2024-003", supplierName: "HealthFirst Pharmacy", invoiceNumber: "INV-HF-2024-003", date: "2024-12-13", items: 15, subtotal: 11181.82, tax: 1118.18, total: 12300.00, paymentStatus: "unpaid", receiveStatus: "pending" },
@@ -47,6 +49,7 @@ const receiveColors: Record<string, string> = {
 };
 
 export default function AllPurchasesPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -56,7 +59,7 @@ export default function AllPurchasesPage() {
   const [deleteItem, setDeleteItem] = useState<Purchase | null>(null);
   const itemsPerPage = 8;
 
-  const filtered = demoPurchases.filter((p) => {
+  const filtered = purchasesData.filter((p) => {
     const matchSearch =
       p.purchaseNumber.toLowerCase().includes(search.toLowerCase()) ||
       p.supplierName.toLowerCase().includes(search.toLowerCase()) ||
@@ -83,15 +86,14 @@ export default function AllPurchasesPage() {
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Purchases</p><p className="text-2xl font-bold text-foreground mt-1">{formatCurrency(totalAmount)}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Paid</p><p className="text-2xl font-bold text-success mt-1">{demoPurchases.filter((p) => p.paymentStatus === "paid").length}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Unpaid</p><p className="text-2xl font-bold text-destructive mt-1">{demoPurchases.filter((p) => p.paymentStatus === "unpaid").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Paid</p><p className="text-2xl font-bold text-success mt-1">{purchasesData.filter((p) => p.paymentStatus === "paid").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Unpaid</p><p className="text-2xl font-bold text-destructive mt-1">{purchasesData.filter((p) => p.paymentStatus === "unpaid").length}</p></div>
       </div>
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search by purchase #, supplier, or invoice..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search by purchase #, supplier, or invoice..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Status</option><option value="paid">Paid</option><option value="partial">Partial</option><option value="unpaid">Unpaid</option>

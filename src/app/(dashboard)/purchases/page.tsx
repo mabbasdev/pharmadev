@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
+import { moduleLanding } from "@/lib/features/landing";
 
-export default function PurchasesPage() {
-  redirect("/purchases/orders");
+export default async function PurchasesPage() {
+  redirect(await moduleLanding("/purchases", "/purchases/orders"));
 }

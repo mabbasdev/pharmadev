@@ -1,7 +1,8 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Download, Calendar, TrendingUp, ShoppingCart, DollarSign, BarChart3 } from "lucide-react";
 
@@ -29,6 +30,7 @@ const topCashiers = [
 ];
 
 export default function SalesReportsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [dateFrom, setDateFrom] = useState("2024-07-01");
   const [dateTo, setDateTo] = useState("2024-12-31");
 

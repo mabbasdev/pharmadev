@@ -1,8 +1,10 @@
 "use client";
 
+import { useFeatureAccess } from "@/components/providers/ProjectSettings";
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
 import { usePathname } from "next/navigation";
-import Link from "next/link";
+import Link from "@/components/ui/feature-link";
 import Image from "next/image";
 import {
   Menu,
@@ -90,6 +92,11 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
+  const access = useFeatureAccess();
+  const notifications = access("/notifications");
+  const profile = access("/profile");
+  const userMenuVisible = ["/profile", "/settings/general", "/settings/payment", "/help", "/login"].some((path) => access(path) !== "hidden");
+
   const segments = pathname.split("/").filter(Boolean);
   const breadcrumbs = segments.map((segment, index) => ({
     label: breadcrumbMap[segment] || segment,
@@ -138,13 +145,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
 
       {/* Search */}
       <div className="relative hidden sm:block flex-1 max-w-md">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-        <input
-          type="search"
-          placeholder="Search medicines, sales..."
-          aria-label="Search medicines, sales, and more"
-          className="pl-9 pr-4 py-2 w-full rounded-lg border border-border bg-muted/50 text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
-        />
+        <SearchInput placeholder="Search PharmaDev…" aria-label="Search PharmaDev" />
       </div>
 
       {/* Mobile search */}
@@ -167,14 +168,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
           />
           <div className="fixed top-0 left-0 right-0 z-50 p-4 bg-card border-b border-border sm:hidden" role="dialog" aria-label="Search">
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              <input
-                type="search"
-                placeholder="Search medicines, sales..."
-                aria-label="Search medicines, sales, and more"
-                autoFocus
-                className="w-full pl-9 pr-10 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
-              />
+              <SearchInput placeholder="Search PharmaDev…" aria-label="Search PharmaDev" autoFocus />
               <button
                 onClick={() => setSearchOpen(false)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
@@ -201,9 +195,12 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
         )}
       </button>
 
-      {/* Notifications */}
-      <div className="relative">
+      {notifications === "disabled" && (
+        <Link href="/notifications" aria-label="Notifications" className="rounded-lg p-2 text-muted-foreground hover:bg-muted"><Bell className="size-5" /></Link>
+      )}
+      {notifications === "available" && <div className="relative">
         <button
+          aria-label="Notifications"
           onClick={() => setNotificationsOpen(!notificationsOpen)}
           className="relative p-2 rounded-lg hover:bg-muted transition-colors"
         >
@@ -227,33 +224,39 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
                 </button>
               </div>
               <div className="max-h-80 overflow-y-auto">
-                <div className="p-4 border-b border-border bg-accent/5">
-                  <p className="text-sm font-medium text-foreground">
-                    Low Stock Alert
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Amoxicillin 500mg is running low (12 units remaining)
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-2">2 min ago</p>
-                </div>
-                <div className="p-4 border-b border-border">
-                  <p className="text-sm font-medium text-foreground">
-                    Expiry Warning
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    5 batches expiring within 30 days
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-2">1 hour ago</p>
-                </div>
-                <div className="p-4">
-                  <p className="text-sm font-medium text-foreground">
-                    New Purchase Order
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    PO-2024-0012 approved by admin
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-2">3 hours ago</p>
-                </div>
+                {access("/inventory/stock") === "available" && (
+                  <div className="p-4 border-b border-border bg-accent/5">
+                    <p className="text-sm font-medium text-foreground">
+                      Low Stock Alert
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Amoxicillin 500mg is running low (12 units remaining)
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-2">2 min ago</p>
+                  </div>
+                )}
+                {access("/inventory/expiry") === "available" && (
+                  <div className="p-4 border-b border-border">
+                    <p className="text-sm font-medium text-foreground">
+                      Expiry Warning
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      5 batches expiring within 30 days
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-2">1 hour ago</p>
+                  </div>
+                )}
+                {access("/purchases/orders") === "available" && (
+                  <div className="p-4">
+                    <p className="text-sm font-medium text-foreground">
+                      New Purchase Order
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      PO-2024-0012 approved by admin
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-2">3 hours ago</p>
+                  </div>
+                )}
               </div>
               <Link
                 href="/notifications"
@@ -264,23 +267,22 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
             </div>
           </>
         )}
-      </div>
+      </div>}
 
-      {/* User */}
-      <div className="relative">
+      {userMenuVisible && <div className="relative">
         <button
           onClick={() => setUserMenuOpen(!userMenuOpen)}
           className="hidden md:flex items-center gap-2 pl-3 border-l border-border hover:bg-muted/50 rounded-lg py-1.5 pr-2 transition-colors"
         >
-          <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
+          {profile !== "hidden" ? <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
             <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={32} height={32} className="w-full h-full object-cover" />
-          </div>
-          <div className="hidden lg:block text-left">
+          </div> : <Settings aria-hidden className="size-5 text-muted-foreground" />}
+          {profile !== "hidden" && <div className="hidden lg:block text-left">
             <p className="text-sm font-medium text-foreground leading-tight">
               Sarah Mitchell
             </p>
             <p className="text-xs text-muted-foreground">Owner</p>
-          </div>
+          </div>}
           <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform duration-200", userMenuOpen && "rotate-180")} />
         </button>
 
@@ -288,12 +290,12 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
         <button
           onClick={() => setUserMenuOpen(!userMenuOpen)}
           className="md:hidden p-1 rounded-full overflow-hidden hover:bg-muted transition-colors"
-          aria-label="User menu"
+          aria-label="Account and settings"
           type="button"
         >
-          <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center">
+          {profile !== "hidden" ? <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center">
             <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={32} height={32} className="w-full h-full object-cover" />
-          </div>
+          </div> : <Settings aria-hidden className="size-5 text-muted-foreground" />}
         </button>
 
         {userMenuOpen && (
@@ -301,7 +303,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
             <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
             <div className="absolute right-0 top-full mt-2 w-64 bg-card rounded-xl border border-border shadow-lg z-50 overflow-hidden">
               {/* User info */}
-              <div className="p-4 border-b border-border bg-muted/30">
+              {profile !== "hidden" && <div className="p-4 border-b border-border bg-muted/30">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
                     <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={40} height={40} className="w-full h-full object-cover" />
@@ -312,7 +314,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
                     <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-accent/15 text-accent-foreground mt-1">Owner</span>
                   </div>
                 </div>
-              </div>
+              </div>}
 
               {/* Menu items */}
               <div className="py-2">
@@ -364,7 +366,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
             </div>
           </>
         )}
-      </div>
+      </div>}
     </header>
   );
 }

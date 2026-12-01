@@ -1,9 +1,10 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
 import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, Eye, ChevronLeft, ChevronRight, Clock, FileText } from "lucide-react";
+import { Download, Eye, ChevronLeft, ChevronRight, Clock, FileText } from "lucide-react";
 
 interface HistoryEntry {
   id: string;
@@ -16,7 +17,7 @@ interface HistoryEntry {
   timestamp: string;
 }
 
-const demoHistory: HistoryEntry[] = [
+const historyData: HistoryEntry[] = [
   { id: "1", action: "created", prescriptionNumber: "RX-2024-008", patientName: "Jennifer White", performedBy: "System", details: "New prescription received from Dr. Emily Ross", date: "2024-12-15", timestamp: "10:30 AM" },
   { id: "2", action: "dispensed", prescriptionNumber: "RX-2024-001", patientName: "John Smith", performedBy: "Sarah Wilson", details: "All medicines dispensed - Amoxicillin, Omeprazole, Paracetamol", date: "2024-12-15", timestamp: "11:15 AM" },
   { id: "3", action: "created", prescriptionNumber: "RX-2024-002", patientName: "Emily Davis", performedBy: "System", details: "New prescription received from Dr. Michael Park", date: "2024-12-14", timestamp: "09:45 AM" },
@@ -44,7 +45,7 @@ export default function PrescriptionHistoryPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
 
-  const filtered = demoHistory.filter((h) => {
+  const filtered = historyData.filter((h) => {
     const matchSearch =
       h.prescriptionNumber.toLowerCase().includes(search.toLowerCase()) ||
       h.patientName.toLowerCase().includes(search.toLowerCase()) ||
@@ -69,8 +70,7 @@ export default function PrescriptionHistoryPage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search history..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search history..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={actionFilter} onChange={(e) => { setActionFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Actions</option>

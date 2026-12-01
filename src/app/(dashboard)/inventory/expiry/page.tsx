@@ -1,10 +1,12 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatDate, getExpiryStatus, formatCurrency } from "@/lib/utils";
+import { cn, formatDate, getExpiryStatus } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Search, Download, AlertTriangle, Clock, Ban, Calendar, Package, Tag, Hash, ShoppingCart, ArrowRight } from "lucide-react";
+import { Download, AlertTriangle, Clock, Ban, Calendar, Package, Tag, Hash, ShoppingCart, ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 import ActionMenu from "@/components/ui/action-menu";
 import { Eye, Trash2 } from "lucide-react";
@@ -23,7 +25,7 @@ interface ExpiryItem {
   storageLocation?: string;
 }
 
-const demoExpiryItems: ExpiryItem[] = [
+const expiryItemsData: ExpiryItem[] = [
   { id: "1", medicineName: "Amoxicillin 250mg", batchNumber: "BAT-2024-006", expiryDate: "2024-12-22", quantity: 45, category: "Antibiotics", purchasePrice: 5.50, sellingPrice: 8.99, supplier: "PharmaCorp Distribution", receivedDate: "2024-06-15", storageLocation: "Shelf A-12" },
   { id: "2", medicineName: "Paracetamol Syrup", batchNumber: "BAT-2023-020", expiryDate: "2024-12-28", quantity: 30, category: "Analgesics", purchasePrice: 3.20, sellingPrice: 5.99, supplier: "HealthFirst Pharmacy", receivedDate: "2023-12-20", storageLocation: "Shelf B-05" },
   { id: "3", medicineName: "Ibuprofen 400mg", batchNumber: "BAT-2023-015", expiryDate: "2024-06-10", quantity: 0, category: "Analgesics", purchasePrice: 4.00, sellingPrice: 6.99, supplier: "GlobalMed Supply", receivedDate: "2023-06-10", storageLocation: "Shelf A-08" },
@@ -43,12 +45,13 @@ const expiryCategories = [
 ];
 
 export default function ExpiryPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [activeCategory, setActiveCategory] = useState("all");
   const [viewItem, setViewItem] = useState<ExpiryItem | null>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
 
-  const filtered = demoExpiryItems.filter((item) => {
+  const filtered = expiryItemsData.filter((item) => {
     const matchSearch = item.medicineName.toLowerCase().includes(search.toLowerCase()) ||
       item.batchNumber.toLowerCase().includes(search.toLowerCase());
     const expiryStatus = getExpiryStatus(item.expiryDate);
@@ -102,8 +105,7 @@ export default function ExpiryPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search by medicine name or batch number..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+          <SearchInput placeholder="Search by medicine name or batch number..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

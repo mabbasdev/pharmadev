@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
+import { moduleLanding } from "@/lib/features/landing";
 
-export default function SettingsPage() {
-  redirect("/settings/general");
+export default async function SettingsPage() {
+  redirect(await moduleLanding("/settings", "/settings/general"));
 }

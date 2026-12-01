@@ -1,5 +1,8 @@
+"use client";
+
+import { useCurrencyFormatter, useMedicineImages } from "@/components/providers/ProjectSettings";
 import Image from "next/image";
-import { cn, formatCurrency } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 interface Medicine {
   id: string;
@@ -18,6 +21,8 @@ interface TopSellingMedicinesProps {
 export default function TopSellingMedicines({
   medicines,
 }: TopSellingMedicinesProps) {
+  const formatCurrency = useCurrencyFormatter();
+  const imagesEnabled = useMedicineImages();
   return (
     <div className="bg-card rounded-xl border border-border overflow-hidden">
       <div className="px-5 py-4 border-b border-border">
@@ -35,7 +40,7 @@ export default function TopSellingMedicines({
             <span className="text-xs font-medium text-muted-foreground w-5 shrink-0">
               #{index + 1}
             </span>
-            <div className="w-10 h-10 rounded-lg bg-muted/50 flex items-center justify-center shrink-0 overflow-hidden">
+            {imagesEnabled && <div className="w-10 h-10 rounded-lg bg-muted/50 flex items-center justify-center shrink-0 overflow-hidden">
               <Image
                 src={med.image}
                 alt={med.name}
@@ -43,7 +48,7 @@ export default function TopSellingMedicines({
                 height={40}
                 className="w-full h-full object-contain"
               />
-            </div>
+            </div>}
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-foreground truncate">
                 {med.name}

@@ -2,35 +2,40 @@
 
 import { useState, useTransition } from "react";
 import { Switch } from "@/components/ui/switch";
-import type { FeatureKey } from "@/lib/features/definitions";
-import { setFeatureEnabled } from "./actions";
+import { setFeaturePolicy } from "./actions";
+import type { FeaturePolicy, FeatureState } from "@/lib/features/definitions";
 
-export default function FeatureToggle({ featureKey, enabled }: { featureKey: FeatureKey; enabled: boolean }) {
+export default function FeatureToggle({ featureKey, label, policy, state }: {
+  featureKey: string; label: string; policy: FeaturePolicy; state: FeatureState;
+}) {
   const [pending, startTransition] = useTransition();
-  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [message, setMessage] = useState("");
 
-  function update(next: boolean) {
-    setMessage(null);
+  function save(field: "hidden" | "enabled", value: boolean) {
+    setMessage("");
     startTransition(async () => {
       try {
-        const error = await setFeatureEnabled(featureKey, next);
-        setMessage(error ? { text: error, error: true } : { text: "Saved", error: false });
+        setMessage(await setFeaturePolicy(featureKey, field, value) ?? "");
       } catch {
-        setMessage({ text: "The request failed. Try again.", error: true });
+        setMessage("Could not save this setting. Try again.");
       }
     });
   }
 
   return (
-    <div className="space-y-1 sm:text-right">
-      <div className="flex items-center gap-3 sm:justify-end">
-        <span id={`${featureKey}-status`} className="text-sm text-muted-foreground">
-          {pending ? "Saving…" : enabled ? "Enabled" : "Disabled"}
-        </span>
-        <Switch checked={enabled} disabled={pending} onCheckedChange={update}
-          aria-labelledby={`${featureKey}-label`} aria-describedby={`${featureKey}-description ${featureKey}-status`} />
+    <div className="min-w-0 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:justify-end">
+        <span aria-live="polite" className="text-xs capitalize text-muted-foreground">{pending ? "Saving…" : state}</span>
+        <label className="inline-flex min-h-8 items-center gap-2 text-sm">
+          <span>Hide</span>
+          <Switch aria-label={`Hide ${label}`} checked={policy.hidden} disabled={pending} onCheckedChange={(value) => save("hidden", value)} />
+        </label>
+        <label className="inline-flex min-h-8 items-center gap-2 text-sm">
+          <span>Disable</span>
+          <Switch aria-label={`Disable ${label}`} checked={!policy.enabled} disabled={pending} onCheckedChange={(value) => save("enabled", !value)} />
+        </label>
       </div>
-      {message && <p role={message.error ? "alert" : "status"} className={`text-xs ${message.error ? "text-destructive" : "text-muted-foreground"}`}>{message.text}</p>}
+      {message && <p role="alert" className="text-xs text-destructive sm:text-right">{message}</p>}
     </div>
   );
 }

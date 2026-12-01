@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, ChevronLeft, ChevronRight, TrendingUp, DollarSign, ShoppingCart, CreditCard } from "lucide-react";
+import { Download, ChevronLeft, ChevronRight, TrendingUp, DollarSign, ShoppingCart, CreditCard } from "lucide-react";
 
 interface IncomeEntry {
   id: string;
@@ -16,7 +18,7 @@ interface IncomeEntry {
   reference: string;
 }
 
-const demoIncome: IncomeEntry[] = [
+const incomeData: IncomeEntry[] = [
   { id: "1", incomeNumber: "INC-2024-001", source: "Sales", description: "Daily POS sales revenue", amount: 4280.00, paymentMethod: "Mixed", date: "2024-12-15", reference: "POS-DAILY-1215" },
   { id: "2", incomeNumber: "INC-2024-002", source: "Sales", description: "Online order deliveries", amount: 1850.00, paymentMethod: "Online", date: "2024-12-15", reference: "ONL-1215" },
   { id: "3", incomeNumber: "INC-2024-003", source: "Services", description: "Health consultation fees", amount: 350.00, paymentMethod: "Cash", date: "2024-12-15", reference: "SVC-1215-001" },
@@ -37,12 +39,13 @@ const sourceColors: Record<string, string> = {
 const sources = ["All", "Sales", "Services", "Refunds", "Other"];
 
 export default function IncomePage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("All");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
 
-  const filtered = demoIncome.filter((i) => {
+  const filtered = incomeData.filter((i) => {
     const matchSearch =
       i.incomeNumber.toLowerCase().includes(search.toLowerCase()) ||
       i.description.toLowerCase().includes(search.toLowerCase());
@@ -74,19 +77,19 @@ export default function IncomePage() {
         <div className="bg-card rounded-xl border border-border p-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-info/10 flex items-center justify-center"><ShoppingCart className="h-5 w-5 text-info" /></div>
-            <div><p className="text-xs font-medium text-muted-foreground">Sales</p><p className="text-xl font-bold text-foreground">{formatCurrency(demoIncome.filter((i) => i.source === "Sales").reduce((s, i) => s + i.amount, 0))}</p></div>
+            <div><p className="text-xs font-medium text-muted-foreground">Sales</p><p className="text-xl font-bold text-foreground">{formatCurrency(incomeData.filter((i) => i.source === "Sales").reduce((s, i) => s + i.amount, 0))}</p></div>
           </div>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center"><CreditCard className="h-5 w-5 text-primary" /></div>
-            <div><p className="text-xs font-medium text-muted-foreground">Services</p><p className="text-xl font-bold text-foreground">{formatCurrency(demoIncome.filter((i) => i.source === "Services").reduce((s, i) => s + i.amount, 0))}</p></div>
+            <div><p className="text-xs font-medium text-muted-foreground">Services</p><p className="text-xl font-bold text-foreground">{formatCurrency(incomeData.filter((i) => i.source === "Services").reduce((s, i) => s + i.amount, 0))}</p></div>
           </div>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-warning/10 flex items-center justify-center"><TrendingUp className="h-5 w-5 text-warning" /></div>
-            <div><p className="text-xs font-medium text-muted-foreground">Other</p><p className="text-xl font-bold text-foreground">{formatCurrency(demoIncome.filter((i) => i.source === "Other" || i.source === "Refunds").reduce((s, i) => s + i.amount, 0))}</p></div>
+            <div><p className="text-xs font-medium text-muted-foreground">Other</p><p className="text-xl font-bold text-foreground">{formatCurrency(incomeData.filter((i) => i.source === "Other" || i.source === "Refunds").reduce((s, i) => s + i.amount, 0))}</p></div>
           </div>
         </div>
       </div>
@@ -94,8 +97,7 @@ export default function IncomePage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search income..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search income..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={sourceFilter} onChange={(e) => { setSourceFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             {sources.map((s) => (<option key={s} value={s}>{s}</option>))}

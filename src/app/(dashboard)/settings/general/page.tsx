@@ -1,5 +1,6 @@
 "use client";
 
+import { useProjectSettings } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Save } from "lucide-react";
@@ -13,7 +14,7 @@ export default function GeneralSettingsPage() {
   const [state, setState] = useState("NY");
   const [zip, setZip] = useState("10001");
   const [timezone, setTimezone] = useState("America/New_York");
-  const [currency, setCurrency] = useState("USD");
+  const { currency } = useProjectSettings();
   const [language, setLanguage] = useState("en");
 
   return (
@@ -76,11 +77,7 @@ export default function GeneralSettingsPage() {
           </div>
           <div>
             <label className="text-sm font-medium text-foreground mb-1.5 block">Currency</label>
-            <select value={currency} onChange={(e) => setCurrency(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30">
-              <option value="USD">USD - US Dollar</option>
-              <option value="EUR">EUR - Euro</option>
-              <option value="GBP">GBP - British Pound</option>
-            </select>
+            <p className="rounded-lg border border-border bg-background px-3 py-2.5 text-sm">{currency} · Managed in Super Admin</p>
           </div>
           <div>
             <label className="text-sm font-medium text-foreground mb-1.5 block">Language</label>

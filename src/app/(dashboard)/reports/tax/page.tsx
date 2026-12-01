@@ -1,7 +1,7 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Download, Receipt, DollarSign, FileText } from "lucide-react";
 
@@ -19,6 +19,7 @@ const totalPurchaseTax = monthlyTax.reduce((s, m) => s + m.purchaseTax, 0);
 const totalNetTax = monthlyTax.reduce((s, m) => s + m.netTax, 0);
 
 export default function TaxReportsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [dateFrom, setDateFrom] = useState("2024-07-01");
   const [dateTo, setDateTo] = useState("2024-12-31");
 

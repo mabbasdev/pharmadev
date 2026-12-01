@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Eye, Download, ChevronLeft, ChevronRight, Edit, Trash2, CheckCircle, Truck, PackageCheck, Printer, XCircle, Copy } from "lucide-react";
+import { Plus, Eye, Download, ChevronLeft, ChevronRight, Edit, Trash2, CheckCircle, Truck, PackageCheck, Printer, XCircle, Copy } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,7 +26,7 @@ interface PurchaseOrder {
   notes?: string;
 }
 
-const demoOrders: PurchaseOrder[] = [
+const ordersData: PurchaseOrder[] = [
   { id: "1", orderNumber: "PO-2024-001", supplierName: "PharmaCorp Distribution", orderDate: "2024-12-10", expectedDelivery: "2024-12-20", totalAmount: 8500.00, paymentStatus: "paid", orderStatus: "received", items: 12, notes: "Urgent restock for antibiotics" },
   { id: "2", orderNumber: "PO-2024-002", supplierName: "GlobalMed Supply", orderDate: "2024-12-12", expectedDelivery: "2024-12-22", totalAmount: 5200.50, paymentStatus: "partial", orderStatus: "in-transit", items: 8, notes: "" },
   { id: "3", orderNumber: "PO-2024-003", supplierName: "HealthFirst Pharmacy", orderDate: "2024-12-13", expectedDelivery: "2024-12-25", totalAmount: 12300.00, paymentStatus: "unpaid", orderStatus: "approved", items: 15, notes: "Monthly bulk order" },
@@ -83,7 +85,8 @@ const statusFlow: Record<string, string> = {
 };
 
 export default function PurchaseOrdersPage() {
-  const [orders, setOrders] = useState<PurchaseOrder[]>(demoOrders);
+  const formatCurrency = useCurrencyFormatter();
+  const [orders, setOrders] = useState<PurchaseOrder[]>(ordersData);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
@@ -219,8 +222,7 @@ export default function PurchaseOrdersPage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search orders..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+            <SearchInput placeholder="Search orders..." value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
           <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Status</option>

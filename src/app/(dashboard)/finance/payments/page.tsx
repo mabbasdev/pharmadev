@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Plus, Search, Download, ChevronLeft, ChevronRight, Eye, CreditCard, Banknote, Smartphone } from "lucide-react";
+import { Plus, Download, ChevronLeft, ChevronRight, Eye, CreditCard, Banknote, Smartphone } from "lucide-react";
 import ActionMenu from "@/components/ui/action-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -24,7 +26,7 @@ interface Payment {
   notes: string;
 }
 
-const demoPayments: Payment[] = [
+const paymentsData: Payment[] = [
   { id: "1", paymentNumber: "PAY-2024-001", customerName: "John Smith", invoiceNumber: "PH2401-0001", amount: 151.25, method: "Cash", reference: "CASH-001", status: "completed", date: "2024-12-15", notes: "Full payment received" },
   { id: "2", paymentNumber: "PAY-2024-002", customerName: "Emily Davis", invoiceNumber: "PH2401-0002", amount: 93.50, method: "Card", reference: "CARD-4521", status: "completed", date: "2024-12-15", notes: "Visa card ending 4521" },
   { id: "3", paymentNumber: "PAY-2024-003", customerName: "Robert Wilson", invoiceNumber: "PH2401-0003", amount: 100.00, method: "Cash", reference: "CASH-003", status: "partial", date: "2024-12-14", notes: "Partial payment of $100 of $231.00" },
@@ -38,6 +40,7 @@ const statusColors: Record<string, string> = { completed: "bg-success/10 text-su
 const methodIcons: Record<string, typeof Banknote> = { Cash: Banknote, Card: CreditCard, Mobile: Smartphone, "Bank Transfer": CreditCard };
 
 export default function PaymentsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -47,7 +50,7 @@ export default function PaymentsPage() {
   const itemsPerPage = 8;
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => { e.preventDefault(); toast.success("Payment recorded successfully!"); setOpenAdd(false); };
-  const filtered = demoPayments.filter((p) => { const matchSearch = p.paymentNumber.toLowerCase().includes(search.toLowerCase()) || p.customerName.toLowerCase().includes(search.toLowerCase()) || p.invoiceNumber.toLowerCase().includes(search.toLowerCase()); const matchStatus = statusFilter === "all" || p.status === statusFilter; return matchSearch && matchStatus; });
+  const filtered = paymentsData.filter((p) => { const matchSearch = p.paymentNumber.toLowerCase().includes(search.toLowerCase()) || p.customerName.toLowerCase().includes(search.toLowerCase()) || p.invoiceNumber.toLowerCase().includes(search.toLowerCase()); const matchStatus = statusFilter === "all" || p.status === statusFilter; return matchSearch && matchStatus; });
   const totalPages = Math.ceil(filtered.length / itemsPerPage);
   const paginated = filtered.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
   const totalAmount = filtered.reduce((sum, p) => sum + p.amount, 0);
@@ -60,13 +63,13 @@ export default function PaymentsPage() {
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Payments</p><p className="text-2xl font-bold text-foreground mt-1">{formatCurrency(totalAmount)}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Completed</p><p className="text-2xl font-bold text-success mt-1">{demoPayments.filter((p) => p.status === "completed").length}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Pending</p><p className="text-2xl font-bold text-info mt-1">{demoPayments.filter((p) => p.status === "pending").length}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Partial</p><p className="text-2xl font-bold text-warning mt-1">{demoPayments.filter((p) => p.status === "partial").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Completed</p><p className="text-2xl font-bold text-success mt-1">{paymentsData.filter((p) => p.status === "completed").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Pending</p><p className="text-2xl font-bold text-info mt-1">{paymentsData.filter((p) => p.status === "pending").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Partial</p><p className="text-2xl font-bold text-warning mt-1">{paymentsData.filter((p) => p.status === "partial").length}</p></div>
       </div>
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" /><input type="text" placeholder="Search payments..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" /></div>
+          <div className="relative flex-1"><SearchInput placeholder="Search payments..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} /></div>
           <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm"><option value="all">All Status</option><option value="completed">Completed</option><option value="partial">Partial</option><option value="pending">Pending</option></select>
         </div>
       </div>

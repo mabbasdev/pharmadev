@@ -1,5 +1,6 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import {
   AreaChart,
   Area,
@@ -22,11 +23,13 @@ interface ChartData {
 
 interface SalesChartProps {
   data: ChartData[];
+  showPurchases?: boolean;
 }
 
 const periods = ["Daily", "Weekly", "Monthly", "Yearly"];
 
-export default function SalesChart({ data }: SalesChartProps) {
+export default function SalesChart({ data, showPurchases = true }: SalesChartProps) {
+  const formatCurrency = useCurrencyFormatter();
   const [activePeriod, setActivePeriod] = useState("Monthly");
   const { theme } = useTheme();
   const isDark = theme === "dark";
@@ -36,10 +39,10 @@ export default function SalesChart({ data }: SalesChartProps) {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4 sm:mb-6">
         <div>
           <h3 className="font-semibold text-foreground">
-            Sales & Purchase Overview
+            {showPurchases ? "Sales & Purchase Overview" : "Sales Overview"}
           </h3>
           <p className="text-sm text-muted-foreground mt-0.5">
-            Revenue and expenditure comparison
+            {showPurchases ? "Revenue and expenditure comparison" : "Sales revenue over time"}
           </p>
         </div>
         <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
@@ -84,7 +87,7 @@ export default function SalesChart({ data }: SalesChartProps) {
               tickLine={false}
               axisLine={false}
               tickFormatter={(value) =>
-                `$${(value / 1000).toFixed(0)}k`
+                formatCurrency(Number(value))
               }
             />
             <Tooltip
@@ -95,7 +98,7 @@ export default function SalesChart({ data }: SalesChartProps) {
                 fontSize: "12px",
                 color: isDark ? "#E8ECEB" : "#172B2C",
               }}
-              formatter={(value) => [`$${Number(value).toLocaleString()}`, ""]}
+              formatter={(value) => [formatCurrency(Number(value)), ""]}
             />
             <Legend />
             <Area
@@ -107,7 +110,7 @@ export default function SalesChart({ data }: SalesChartProps) {
               fillOpacity={1}
               fill="url(#colorSales)"
             />
-            <Area
+            {showPurchases && <Area
               type="monotone"
               dataKey="purchases"
               name="Purchase Expenditure"
@@ -115,7 +118,7 @@ export default function SalesChart({ data }: SalesChartProps) {
               strokeWidth={2}
               fillOpacity={1}
               fill="url(#colorPurchases)"
-            />
+            />}
           </AreaChart>
         </ResponsiveContainer>
       </div>

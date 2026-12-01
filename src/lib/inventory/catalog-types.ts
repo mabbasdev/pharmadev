@@ -1,4 +1,4 @@
-export type LookupKind = "category" | "brand" | "unit" | "supplier";
+export type LookupKind = "category" | "brand" | "unit" | "supplier" | "type";
 
 export interface CatalogLookup {
   kind: LookupKind;
@@ -19,6 +19,8 @@ export interface CatalogMedicine {
   category: string;
   brand: string;
   base_unit: string;
+  medicine_type_code: string | null;
+  medicine_type: string | null;
   requires_prescription: boolean;
   status: "active" | "inactive";
   selling_price: string;
@@ -27,4 +29,16 @@ export interface CatalogMedicine {
   latest_purchase_price: string | null;
   latest_supplier: string | null;
   currency: string;
+  primary_image: string | null;
+  image_urls: string | null;
+  available_quantity: number | null;
+  low_stock_threshold: number;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+export interface MedicineImage {
+  slot: number;
+  url: string;
 }

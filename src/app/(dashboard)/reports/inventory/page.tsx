@@ -1,7 +1,7 @@
 "use client";
 
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { formatCurrency } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Download, Package, AlertTriangle, Ban, TrendingUp, BarChart3 } from "lucide-react";
 
@@ -32,6 +32,7 @@ const topValueItems = [
 ];
 
 export default function InventoryReportsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [dateFrom, setDateFrom] = useState("2024-07-01");
   const [dateTo, setDateTo] = useState("2024-12-31");
   const totalItems = categoryStock.reduce((sum, c) => sum + c.items, 0);

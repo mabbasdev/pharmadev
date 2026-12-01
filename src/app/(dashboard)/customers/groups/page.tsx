@@ -1,13 +1,15 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Plus, Search, Edit, Trash2, Users, Percent, DollarSign } from "lucide-react";
+import { Plus, Edit, Trash2, Users, Percent, DollarSign } from "lucide-react";
 import { toast } from "sonner";
 import ActionMenu from "@/components/ui/action-menu";
 
@@ -21,7 +23,7 @@ interface CustomerGroup {
   color: string;
 }
 
-const demoGroups: CustomerGroup[] = [
+const groupsData: CustomerGroup[] = [
   { id: "1", name: "Regular", description: "Standard customers with no special discounts", memberCount: 156, discountPercent: 0, totalSpent: 45200.00, color: "bg-primary/10 text-primary" },
   { id: "2", name: "Premium", description: "High-value customers with exclusive benefits", memberCount: 42, discountPercent: 10, totalSpent: 128500.00, color: "bg-accent/20 text-accent-foreground" },
   { id: "3", name: "Senior Citizen", description: "Customers aged 60 and above with special discounts", memberCount: 67, discountPercent: 15, totalSpent: 34800.00, color: "bg-info/10 text-info" },
@@ -31,13 +33,14 @@ const demoGroups: CustomerGroup[] = [
 ];
 
 export default function CustomerGroupsPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openAdd, setOpenAdd] = useState(false);
   const [editItem, setEditItem] = useState<CustomerGroup | null>(null);
   const [deleteItem, setDeleteItem] = useState<CustomerGroup | null>(null);
 
-  const filtered = demoGroups.filter((g) => g.name.toLowerCase().includes(search.toLowerCase()) || g.description.toLowerCase().includes(search.toLowerCase()));
+  const filtered = groupsData.filter((g) => g.name.toLowerCase().includes(search.toLowerCase()) || g.description.toLowerCase().includes(search.toLowerCase()));
   const totalMembers = filtered.reduce((sum, g) => sum + g.memberCount, 0);
 
   return (
@@ -58,8 +61,7 @@ export default function CustomerGroupsPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search groups..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+          <SearchInput placeholder="Search groups..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 

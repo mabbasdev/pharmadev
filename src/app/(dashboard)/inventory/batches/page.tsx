@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
 import { cn, formatDate, getExpiryStatus } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, ChevronLeft, ChevronRight } from "lucide-react";
+import { Download, ChevronLeft, ChevronRight } from "lucide-react";
 
 interface Batch {
   id: string;
@@ -20,7 +22,7 @@ interface Batch {
   status: "active" | "expired" | "depleted" | "quarantined";
 }
 
-const demoBatches: Batch[] = [
+const batchesData: Batch[] = [
   { id: "1", medicineName: "Amoxicillin 500mg", batchNumber: "BAT-2024-001", manufacturer: "PharmaCorp", supplier: "PharmaCorp Distribution", manufacturingDate: "2024-01-15", expiryDate: "2025-01-15", purchaseQuantity: 500, remainingQuantity: 156, purchasePrice: 8.50, sellingPrice: 12.99, status: "active" },
   { id: "2", medicineName: "Paracetamol 500mg", batchNumber: "BAT-2024-002", manufacturer: "HealthFirst", supplier: "GlobalMed Supply", manufacturingDate: "2024-03-20", expiryDate: "2026-03-20", purchaseQuantity: 1000, remainingQuantity: 420, purchasePrice: 3.20, sellingPrice: 5.99, status: "active" },
   { id: "3", medicineName: "Ibuprofen 400mg", batchNumber: "BAT-2023-015", manufacturer: "HealthFirst", supplier: "GlobalMed Supply", manufacturingDate: "2023-06-10", expiryDate: "2024-06-10", purchaseQuantity: 300, remainingQuantity: 0, purchasePrice: 4.00, sellingPrice: 6.99, status: "expired" },
@@ -41,12 +43,13 @@ const statusColors: Record<string, string> = {
 };
 
 export default function BatchesPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
 
-  const filtered = demoBatches.filter((b) => {
+  const filtered = batchesData.filter((b) => {
     const matchSearch = b.medicineName.toLowerCase().includes(search.toLowerCase()) ||
       b.batchNumber.toLowerCase().includes(search.toLowerCase());
     const matchStatus = statusFilter === "all" || b.status === statusFilter;
@@ -71,8 +74,7 @@ export default function BatchesPage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input type="text" placeholder="Search by medicine name or batch number..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" />
+            <SearchInput placeholder="Search by medicine name or batch number..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
           </div>
           <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30">
             <option value="all">All Status</option>
@@ -120,7 +122,7 @@ export default function BatchesPage() {
                       <span className="text-xs text-muted-foreground"> / {batch.purchaseQuantity}</span>
                     </td>
                     <td className="px-5 py-3.5 text-right hidden sm:table-cell">
-                      <span className="text-sm text-foreground">${batch.sellingPrice.toFixed(2)}</span>
+                      <span className="text-sm text-foreground">{formatCurrency(batch.sellingPrice)}</span>
                     </td>
                     <td className="px-5 py-3.5 text-center">
                       <span className={cn("inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border capitalize", statusColors[batch.status])}>

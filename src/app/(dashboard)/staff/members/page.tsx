@@ -1,12 +1,13 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
 import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Plus, Search, Download, Eye, Edit, Trash2, UserCheck, UserX, Shield } from "lucide-react";
+import { Plus, Download, Eye, Edit, Trash2, UserCheck, UserX, Shield } from "lucide-react";
 import { toast } from "sonner";
 import ActionMenu from "@/components/ui/action-menu";
 
@@ -22,7 +23,7 @@ interface StaffMember {
   lastActive: string;
 }
 
-const demoStaff: StaffMember[] = [
+const staffData: StaffMember[] = [
   { id: "1", name: "Sarah Wilson", email: "sarah@pharmadev.net", phone: "+1-555-2001", role: "Pharmacist", department: "Pharmacy", joinDate: "2022-03-15", status: "active", lastActive: "2024-12-15" },
   { id: "2", name: "Mike Johnson", email: "mike@pharmadev.net", phone: "+1-555-2002", role: "Cashier", department: "Sales", joinDate: "2023-01-10", status: "active", lastActive: "2024-12-15" },
   { id: "3", name: "Emily Chen", email: "emily@pharmadev.net", phone: "+1-555-2003", role: "Pharmacist", department: "Pharmacy", joinDate: "2023-06-20", status: "active", lastActive: "2024-12-14" },
@@ -48,7 +49,7 @@ export default function StaffMembersPage() {
   const [editItem, setEditItem] = useState<StaffMember | null>(null);
   const [deleteItem, setDeleteItem] = useState<StaffMember | null>(null);
 
-  const filtered = demoStaff.filter((s) => {
+  const filtered = staffData.filter((s) => {
     const matchSearch = s.name.toLowerCase().includes(search.toLowerCase()) || s.email.toLowerCase().includes(search.toLowerCase());
     const matchRole = roleFilter === "all" || s.role === roleFilter;
     return matchSearch && matchRole;
@@ -68,14 +69,14 @@ export default function StaffMembersPage() {
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-card rounded-xl border border-border p-4"><div className="flex items-center gap-3"><div className="w-10 h-10 rounded-lg bg-success/10 flex items-center justify-center"><UserCheck className="h-5 w-5 text-success" /></div><div><p className="text-xs font-medium text-muted-foreground">Active</p><p className="text-xl font-bold text-foreground">{demoStaff.filter((s) => s.status === "active").length}</p></div></div></div>
-        <div className="bg-card rounded-xl border border-border p-4"><div className="flex items-center gap-3"><div className="w-10 h-10 rounded-lg bg-destructive/10 flex items-center justify-center"><UserX className="h-5 w-5 text-destructive" /></div><div><p className="text-xs font-medium text-muted-foreground">Inactive</p><p className="text-xl font-bold text-foreground">{demoStaff.filter((s) => s.status === "inactive").length}</p></div></div></div>
-        <div className="bg-card rounded-xl border border-border p-4"><div className="flex items-center gap-3"><div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center"><Shield className="h-5 w-5 text-primary" /></div><div><p className="text-xs font-medium text-muted-foreground">Roles</p><p className="text-xl font-bold text-foreground">{new Set(demoStaff.map((s) => s.role)).size}</p></div></div></div>
+        <div className="bg-card rounded-xl border border-border p-4"><div className="flex items-center gap-3"><div className="w-10 h-10 rounded-lg bg-success/10 flex items-center justify-center"><UserCheck className="h-5 w-5 text-success" /></div><div><p className="text-xs font-medium text-muted-foreground">Active</p><p className="text-xl font-bold text-foreground">{staffData.filter((s) => s.status === "active").length}</p></div></div></div>
+        <div className="bg-card rounded-xl border border-border p-4"><div className="flex items-center gap-3"><div className="w-10 h-10 rounded-lg bg-destructive/10 flex items-center justify-center"><UserX className="h-5 w-5 text-destructive" /></div><div><p className="text-xs font-medium text-muted-foreground">Inactive</p><p className="text-xl font-bold text-foreground">{staffData.filter((s) => s.status === "inactive").length}</p></div></div></div>
+        <div className="bg-card rounded-xl border border-border p-4"><div className="flex items-center gap-3"><div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center"><Shield className="h-5 w-5 text-primary" /></div><div><p className="text-xs font-medium text-muted-foreground">Roles</p><p className="text-xl font-bold text-foreground">{new Set(staffData.map((s) => s.role)).size}</p></div></div></div>
       </div>
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" /><input type="text" placeholder="Search staff members..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" /></div>
+          <div className="relative flex-1"><SearchInput placeholder="Search staff members..." value={search} onChange={(e) => setSearch(e.target.value)} /></div>
           <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Roles</option><option value="Manager">Manager</option><option value="Pharmacist">Pharmacist</option><option value="Cashier">Cashier</option><option value="Inventory Clerk">Inventory Clerk</option>
           </select>

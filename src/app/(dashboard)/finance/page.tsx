@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
+import { moduleLanding } from "@/lib/features/landing";
 
-export default function FinancePage() {
-  redirect("/finance/payments");
+export default async function FinancePage() {
+  redirect(await moduleLanding("/finance", "/finance/payments"));
 }

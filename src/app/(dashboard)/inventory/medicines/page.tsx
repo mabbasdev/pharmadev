@@ -1,5 +1,8 @@
-import { medicineImagesEnabled } from "@/lib/features/settings";
-import { catalogEnabled, readCatalog } from "@/lib/inventory/catalog";
+import { readCatalogFeatures } from "@/lib/features/settings";
+import { isDevelopment } from "@/lib/db/development";
+import { defaultHiddenColumns } from "@/lib/inventory/catalog-columns";
+import { readCatalogColumns } from "@/lib/inventory/catalog-preferences";
+import { readCatalog } from "@/lib/inventory/catalog";
 import MedicinesCatalog from "./medicines-catalog";
 
 export const dynamic = "force-dynamic";
@@ -14,14 +17,24 @@ function CatalogNotice({ children }: { children: React.ReactNode }) {
 }
 
 export default async function MedicinesPage() {
-  if (!catalogEnabled()) {
+  if (!isDevelopment()) {
     return <CatalogNotice>The database-backed catalog is available in the local development workspace.</CatalogNotice>;
   }
 
-  const catalog = await readCatalog().catch(() => null);
-  if (!catalog) {
-    return <CatalogNotice>Could not load the catalog. Check the database connection, migration and development distributor settings.</CatalogNotice>;
+  const settings = await readCatalogFeatures().catch(() => null);
+  if (!settings) {
+    return <CatalogNotice>Could not load feature settings. Check the database connection and migrations.</CatalogNotice>;
   }
-  const imagesEnabled = await medicineImagesEnabled().catch(() => false);
-  return <MedicinesCatalog {...catalog} imagesEnabled={imagesEnabled} />;
+  if (!settings.medicine_catalog) {
+    return <CatalogNotice>The Medicines catalog is disabled for this distributor.</CatalogNotice>;
+  }
+
+  const [catalog, savedHiddenColumns] = await Promise.all([
+    readCatalog().catch(() => null),
+    readCatalogColumns().catch(() => defaultHiddenColumns),
+  ]);
+  if (!catalog) {
+    return <CatalogNotice>Could not load the catalog. Check the database connection and migration.</CatalogNotice>;
+  }
+  return <MedicinesCatalog {...catalog} imagesEnabled={settings.medicine_images} savedHiddenColumns={savedHiddenColumns} />;
 }

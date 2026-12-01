@@ -1,6 +1,7 @@
 "use client";
 
-import Link from "next/link";
+import { useFeatureAccess } from "@/components/providers/ProjectSettings";
+import Link from "@/components/ui/feature-link";
 import {
   ShoppingCart,
   Pill,
@@ -50,11 +51,14 @@ const actions = [
 ];
 
 export default function QuickActions() {
+  const access = useFeatureAccess();
+  const visibleActions = actions.filter(({ href }) => access(href) !== "hidden");
+  if (!visibleActions.length) return null;
   return (
     <div className="bg-card rounded-xl border border-border p-5">
       <h3 className="font-semibold text-foreground mb-4">Quick Actions</h3>
       <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
-        {actions.map((action) => (
+        {visibleActions.map((action) => (
           <Link
             key={action.label}
             href={action.href}
@@ -67,6 +71,7 @@ export default function QuickActions() {
             </div>
             <span className="text-xs font-medium text-foreground text-center leading-tight">
               {action.label}
+              {access(action.href) === "disabled" && <span className="mt-0.5 block text-[11px] text-muted-foreground">Contact admin</span>}
             </span>
           </Link>
         ))}

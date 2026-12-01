@@ -1,9 +1,11 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter, useProjectSettings } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Search, Download, Eye, Printer, FileText, Receipt, FileSpreadsheet } from "lucide-react";
+import { Download, Eye, Printer, FileText, Receipt, FileSpreadsheet } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 
 interface Invoice {
@@ -17,7 +19,7 @@ interface Invoice {
   medicines: { name: string; qty: number; price: number; total: number }[];
 }
 
-const demoInvoices: Invoice[] = [
+const invoicesData: Invoice[] = [
   { id: "1", invoiceNumber: "PH2401-0001", customerName: "John Smith", date: "2024-12-15", grandTotal: 151.25, paymentStatus: "paid", items: 3, medicines: [
     { name: "Amoxicillin 500mg", qty: 2, price: 12.99, total: 25.98 },
     { name: "Paracetamol 500mg", qty: 1, price: 5.99, total: 5.99 },
@@ -64,7 +66,7 @@ const statusColors: Record<string, string> = {
   unpaid: "bg-destructive/10 text-destructive border-destructive/20",
 };
 
-function generatePrintHTML(inv: Invoice): string {
+function generatePrintHTML(inv: Invoice, currency: string, formatCurrency: (amount: number) => string): string {
   const subtotal = inv.medicines.reduce((s, m) => s + m.total, 0);
   const taxRate = 10;
   const tax = subtotal * (taxRate / 100);
@@ -202,7 +204,7 @@ function generatePrintHTML(inv: Invoice): string {
       <h3>Payment Details</h3>
       <div class="row"><span class="label">Status</span><span class="value" style="color:${statusColor}">${inv.paymentStatus.charAt(0).toUpperCase() + inv.paymentStatus.slice(1)}</span></div>
       <div class="row"><span class="label">Payment Date</span><span class="value">${formatDate(inv.date)}</span></div>
-      <div class="row"><span class="label">Currency</span><span class="value">USD ($)</span></div>
+      <div class="row"><span class="label">Currency</span><span class="value">${currency}</span></div>
     </div>
   </div>
 
@@ -223,8 +225,8 @@ function generatePrintHTML(inv: Invoice): string {
           <td>${i + 1}</td>
           <td>${m.name}</td>
           <td>${m.qty}</td>
-          <td>$${m.price.toFixed(2)}</td>
-          <td>$${m.total.toFixed(2)}</td>
+          <td>${formatCurrency(m.price)}</td>
+          <td>${formatCurrency(m.total)}</td>
         </tr>`).join("")}
       </tbody>
     </table>
@@ -233,10 +235,10 @@ function generatePrintHTML(inv: Invoice): string {
   <!-- Totals -->
   <div class="totals">
     <div class="totals-box">
-      <div class="totals-row"><span class="label">Subtotal</span><span class="value">$${subtotal.toFixed(2)}</span></div>
-      <div class="totals-row"><span class="label">Tax (${taxRate}%)</span><span class="value">$${tax.toFixed(2)}</span></div>
+      <div class="totals-row"><span class="label">Subtotal</span><span class="value">${formatCurrency(subtotal)}</span></div>
+      <div class="totals-row"><span class="label">Tax (${taxRate}%)</span><span class="value">${formatCurrency(tax)}</span></div>
       <div class="totals-divider"></div>
-      <div class="totals-row grand"><span class="label">Grand Total</span><span class="value">$${grandTotal.toFixed(2)}</span></div>
+      <div class="totals-row grand"><span class="label">Grand Total</span><span class="value">${formatCurrency(grandTotal)}</span></div>
     </div>
   </div>
 
@@ -264,7 +266,7 @@ function generatePrintHTML(inv: Invoice): string {
 </html>`;
 }
 
-function generateThermalHTML(inv: Invoice): string {
+function generateThermalHTML(inv: Invoice, formatCurrency: (amount: number) => string): string {
   const subtotal = inv.medicines.reduce((s, m) => s + m.total, 0);
   const taxRate = 10;
   const tax = subtotal * (taxRate / 100);
@@ -337,16 +339,16 @@ function generateThermalHTML(inv: Invoice): string {
   ${inv.medicines.map((m) => `<div class="item">
     <div class="item-name">${m.name}</div>
     <div class="item-detail">
-      <span>${m.qty} x $${m.price.toFixed(2)}</span>
-      <span style="float:right;font-weight:bold">$${m.total.toFixed(2)}</span>
+      <span>${m.qty} x ${formatCurrency(m.price)}</span>
+      <span style="float:right;font-weight:bold">${formatCurrency(m.total)}</span>
     </div>
   </div>`).join("")}
 
   <div class="totals">
     <div class="divider"></div>
-    <div class="total-row"><span>Subtotal:</span><span>$${subtotal.toFixed(2)}</span></div>
-    <div class="total-row"><span>Tax (${taxRate}%):</span><span>$${tax.toFixed(2)}</span></div>
-    <div class="total-row grand"><span>TOTAL:</span><span>$${grandTotal.toFixed(2)}</span></div>
+    <div class="total-row"><span>Subtotal:</span><span>${formatCurrency(subtotal)}</span></div>
+    <div class="total-row"><span>Tax (${taxRate}%):</span><span>${formatCurrency(tax)}</span></div>
+    <div class="total-row grand"><span>TOTAL:</span><span>${formatCurrency(grandTotal)}</span></div>
   </div>
 
   <div class="divider-double"></div>
@@ -374,12 +376,14 @@ function generateThermalHTML(inv: Invoice): string {
 }
 
 export default function InvoicesPage() {
+  const formatCurrency = useCurrencyFormatter();
+  const { currency } = useProjectSettings();
   const [search, setSearch] = useState("");
   const [viewInvoice, setViewInvoice] = useState<Invoice | null>(null);
   const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
   const [showPrintOptions, setShowPrintOptions] = useState(false);
 
-  const filtered = demoInvoices.filter((inv) =>
+  const filtered = invoicesData.filter((inv) =>
     inv.invoiceNumber.toLowerCase().includes(search.toLowerCase()) || inv.customerName.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -390,7 +394,7 @@ export default function InvoicesPage() {
 
   const handlePrint = (inv: Invoice, style: "modern" | "thermal") => {
     setShowPrintOptions(false);
-    const html = style === "modern" ? generatePrintHTML(inv) : generateThermalHTML(inv);
+    const html = style === "modern" ? generatePrintHTML(inv, currency, formatCurrency) : generateThermalHTML(inv, formatCurrency);
     const width = style === "modern" ? 700 : 340;
     const printWindow = window.open("", "_blank", `width=${width},height=900`);
     if (printWindow) {
@@ -412,8 +416,7 @@ export default function InvoicesPage() {
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input type="text" placeholder="Search invoices..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+          <SearchInput placeholder="Search invoices..." value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
       </div>
 
@@ -501,7 +504,7 @@ export default function InvoicesPage() {
                   <h4 className="text-[10px] font-bold uppercase tracking-wider text-primary mb-3 pb-2 border-b-2 border-accent inline-block">Payment</h4>
                   <div className="space-y-1.5 text-sm">
                     <div className="flex justify-between"><span className="text-muted-foreground text-xs">Status</span><span className={cn("font-semibold", viewInvoice.paymentStatus === "paid" ? "text-success" : viewInvoice.paymentStatus === "partial" ? "text-warning" : "text-destructive")}>{viewInvoice.paymentStatus.charAt(0).toUpperCase() + viewInvoice.paymentStatus.slice(1)}</span></div>
-                    <div className="flex justify-between"><span className="text-muted-foreground text-xs">Currency</span><span className="font-semibold">USD ($)</span></div>
+                    <div className="flex justify-between"><span className="text-muted-foreground text-xs">Currency</span><span className="font-semibold">{currency}</span></div>
                   </div>
                 </div>
               </div>

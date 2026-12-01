@@ -1,12 +1,75 @@
-export const features = {
-  medicine_images: {
-    label: "Medicine images",
-    description: "Show placeholder images in the Medicines list and medicine details.",
-  },
-} as const;
+import { navigation, type NavItem } from "@/config/navigation";
 
-export type FeatureKey = keyof typeof features;
+export type FeaturePolicy = { enabled: boolean; hidden: boolean };
+export type FeaturePolicies = Record<string, FeaturePolicy>;
+export type FeatureState = "available" | "disabled" | "hidden";
 
-export function isFeatureKey(key: unknown): key is FeatureKey {
-  return typeof key === "string" && Object.hasOwn(features, key);
+type Feature = {
+  key: string;
+  label: string;
+  path?: string;
+  parent?: string;
+  description?: string;
+  initial?: FeaturePolicy;
+};
+
+const special: Record<string, Partial<Feature>> = {
+  "/inventory/medicines": { key: "medicine_catalog" },
+  "/inventory/medicine-history": { key: "medicine_history", initial: { enabled: true, hidden: true } },
+  "/inventory/stock": { key: "stock_management", label: "Stock Levels management" },
+};
+
+function routeFeature({ href, title }: Pick<NavItem, "href" | "title">, parent?: string): Feature {
+  return { path: href, parent, label: title, key: "route" + href.replaceAll(/[/\-]/g, "_"), ...special[href] };
+}
+
+export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard").map((item) => {
+  const feature = routeFeature(item);
+  const children = item.children?.map((child) => routeFeature(child, feature.key)) ?? [];
+  if (item.href === "/auth") children.push(routeFeature({ href: "/reset-password", title: "Reset Password" }, feature.key));
+  if (item.href === "/inventory") children.push({
+    key: "medicine_images", label: "Medicine images", parent: "medicine_catalog",
+    description: "Medicine photos, previews and upload controls.",
+    initial: { enabled: false, hidden: false },
+  });
+  return { feature, children };
+});
+
+const features = featureGroups.flatMap(({ feature, children }) => [feature, ...children]);
+const featuresByKey = new Map(features.map((feature) => [feature.key, feature]));
+const routedFeatures = features.filter((feature) => typeof feature.path === "string")
+  .sort((a, b) => b.path!.length - a.path!.length);
+
+export function findFeature(key: unknown) {
+  return typeof key === "string" ? featuresByKey.get(key) : undefined;
+}
+
+export function routeFeatureFor(path: string) {
+  const pathname = path.split(/[?#]/, 1)[0].replace(/\/+$/, "");
+  return routedFeatures.find(({ path: base }) => pathname === base || pathname.startsWith(base + "/"));
+}
+
+export function featurePolicy(key: string, policies: FeaturePolicies): FeaturePolicy {
+  return policies[key] ?? findFeature(key)?.initial ?? { enabled: true, hidden: false };
+}
+
+export function featureState(key: string, policies: FeaturePolicies): FeatureState {
+  const { enabled, hidden } = featurePolicy(key, policies);
+  const parent = findFeature(key)?.parent;
+  const inherited = parent ? featureState(parent, policies) : "available";
+  if (hidden || inherited === "hidden") return "hidden";
+  return !enabled || inherited === "disabled" ? "disabled" : "available";
+}
+
+export function routeFeatureState(path: string, policies: FeaturePolicies): FeatureState {
+  const feature = routeFeatureFor(path);
+  return feature ? featureState(feature.key, policies) : "available";
+}
+
+export function availableNavigation(items: NavItem[], policies: FeaturePolicies): NavItem[] {
+  return items.flatMap((item) => {
+    const state = routeFeatureState(item.href, policies);
+    if (state === "hidden") return [];
+    return [{ ...item, children: state === "disabled" ? undefined : item.children && availableNavigation(item.children, policies) }];
+  });
 }

@@ -1,7 +1,8 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -10,7 +11,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import {
   Plus,
-  Search,
   Download,
   ChevronLeft,
   ChevronRight,
@@ -36,7 +36,7 @@ interface Adjustment {
   date: string;
 }
 
-const demoAdjustments: Adjustment[] = [
+const adjustmentsData: Adjustment[] = [
   { id: "1", adjustmentNumber: "ADJ-2024-001", medicineName: "Amoxicillin 500mg", batchNumber: "BAT-2024-001", type: "addition", quantityBefore: 150, quantityAfter: 175, adjustedBy: "Sarah Wilson", reason: "Found additional stock during inventory count", date: "2024-12-15" },
   { id: "2", adjustmentNumber: "ADJ-2024-002", medicineName: "Paracetamol 500mg", batchNumber: "BAT-2024-002", type: "subtraction", quantityBefore: 420, quantityAfter: 395, adjustedBy: "Sarah Wilson", reason: "Damaged boxes removed from inventory", date: "2024-12-14" },
   { id: "3", adjustmentNumber: "ADJ-2024-003", medicineName: "Ibuprofen 400mg", batchNumber: "BAT-2023-015", type: "expiry", quantityBefore: 45, quantityAfter: 0, adjustedBy: "Admin", reason: "Expired batch removed from shelves", date: "2024-12-13" },
@@ -74,7 +74,7 @@ export default function AdjustmentsPage() {
   const [deleteItem, setDeleteItem] = useState<Adjustment | null>(null);
   const itemsPerPage = 8;
 
-  const filtered = demoAdjustments.filter((a) => {
+  const filtered = adjustmentsData.filter((a) => {
     const matchSearch =
       a.medicineName.toLowerCase().includes(search.toLowerCase()) ||
       a.adjustmentNumber.toLowerCase().includes(search.toLowerCase()) ||
@@ -120,24 +120,24 @@ export default function AdjustmentsPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-card rounded-xl border border-border p-4">
           <p className="text-xs font-medium text-muted-foreground">Total Adjustments</p>
-          <p className="text-2xl font-bold text-foreground mt-1">{demoAdjustments.length}</p>
+          <p className="text-2xl font-bold text-foreground mt-1">{adjustmentsData.length}</p>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <p className="text-xs font-medium text-muted-foreground">Additions</p>
           <p className="text-2xl font-bold text-success mt-1">
-            {demoAdjustments.filter((a) => a.type === "addition").length}
+            {adjustmentsData.filter((a) => a.type === "addition").length}
           </p>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <p className="text-xs font-medium text-muted-foreground">Subtractions</p>
           <p className="text-2xl font-bold text-warning mt-1">
-            {demoAdjustments.filter((a) => a.type === "subtraction").length}
+            {adjustmentsData.filter((a) => a.type === "subtraction").length}
           </p>
         </div>
         <div className="bg-card rounded-xl border border-border p-4">
           <p className="text-xs font-medium text-muted-foreground">Damages</p>
           <p className="text-2xl font-bold text-destructive mt-1">
-            {demoAdjustments.filter((a) => a.type === "damage").length}
+            {adjustmentsData.filter((a) => a.type === "damage").length}
           </p>
         </div>
       </div>
@@ -146,17 +146,10 @@ export default function AdjustmentsPage() {
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <input
-              type="text"
-              placeholder="Search by medicine, adjustment #, or batch..."
-              value={search}
-              onChange={(e) => {
+            <SearchInput placeholder="Search by medicine, adjustment #, or batch..." value={search} onChange={(e) => {
                 setSearch(e.target.value);
                 setCurrentPage(1);
-              }}
-              className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all"
-            />
+              }} />
           </div>
           <select
             value={typeFilter}

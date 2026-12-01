@@ -1,9 +1,10 @@
 "use client";
 
+import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
 import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Plus, Search, Download, Eye, ChevronLeft, ChevronRight, FileText, Printer } from "lucide-react";
+import { Plus, Download, Eye, ChevronLeft, ChevronRight, FileText, Printer } from "lucide-react";
 import ActionMenu from "@/components/ui/action-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -24,7 +25,7 @@ interface Prescription {
   dispensed: boolean;
 }
 
-const demoPrescriptions: Prescription[] = [
+const prescriptionsData: Prescription[] = [
   { id: "1", prescriptionNumber: "RX-2024-001", patientName: "John Smith", doctorName: "Dr. Sarah Chen", hospital: "City General Hospital", medicines: 3, issueDate: "2024-12-15", validUntil: "2025-01-14", status: "active", dispensed: true },
   { id: "2", prescriptionNumber: "RX-2024-002", patientName: "Emily Davis", doctorName: "Dr. Michael Park", hospital: "St. Mary Medical Center", medicines: 2, issueDate: "2024-12-14", validUntil: "2025-01-13", status: "active", dispensed: false },
   { id: "3", prescriptionNumber: "RX-2024-003", patientName: "Robert Wilson", doctorName: "Dr. James Lee", hospital: "City General Hospital", medicines: 5, issueDate: "2024-12-13", validUntil: "2025-01-12", status: "active", dispensed: true },
@@ -56,7 +57,7 @@ export default function AllPrescriptionsPage() {
     setOpenAdd(false);
   };
 
-  const filtered = demoPrescriptions.filter((p) => {
+  const filtered = prescriptionsData.filter((p) => {
     const matchSearch =
       p.prescriptionNumber.toLowerCase().includes(search.toLowerCase()) ||
       p.patientName.toLowerCase().includes(search.toLowerCase()) ||
@@ -120,15 +121,15 @@ export default function AllPrescriptionsPage() {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total</p><p className="text-2xl font-bold text-foreground mt-1">{demoPrescriptions.length}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Active</p><p className="text-2xl font-bold text-success mt-1">{demoPrescriptions.filter((p) => p.status === "active").length}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Dispensed</p><p className="text-2xl font-bold text-info mt-1">{demoPrescriptions.filter((p) => p.dispensed).length}</p></div>
-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Pending</p><p className="text-2xl font-bold text-warning mt-1">{demoPrescriptions.filter((p) => !p.dispensed && p.status === "active").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total</p><p className="text-2xl font-bold text-foreground mt-1">{prescriptionsData.length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Active</p><p className="text-2xl font-bold text-success mt-1">{prescriptionsData.filter((p) => p.status === "active").length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Dispensed</p><p className="text-2xl font-bold text-info mt-1">{prescriptionsData.filter((p) => p.dispensed).length}</p></div>
+        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Pending</p><p className="text-2xl font-bold text-warning mt-1">{prescriptionsData.filter((p) => !p.dispensed && p.status === "active").length}</p></div>
       </div>
 
       <div className="bg-card rounded-xl border border-border p-4">
         <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1"><Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" /><input type="text" placeholder="Search by RX #, patient, or doctor..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent transition-all" /></div>
+          <div className="relative flex-1"><SearchInput placeholder="Search by RX #, patient, or doctor..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} /></div>
           <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
             <option value="all">All Status</option><option value="active">Active</option><option value="expired">Expired</option>
           </select>

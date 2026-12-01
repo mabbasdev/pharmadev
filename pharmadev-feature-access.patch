@@ -1,0 +1,2255 @@
+diff --git a/db/README.md b/db/README.md
+index 434f620..003e576 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -37,7 +37,7 @@ Medicine A starts with a $10 reference cost from Company A. Use **Actions → Re
+ 
+ Apply `migrations/004_medicine_and_profile_images.sql` once on the same branch, after migration 003. It adds image metadata and an archive timestamp. **Delete** removes a medicine from the catalog while preserving its record, images, and purchase history.
+ 
+-Set `IMAGEKIT_PRIVATE_KEY` in `.env.local` and restart the development server to enable uploads. The key stays on the server. The Medicine Image feature switch under `/superAdmin` controls gallery and thumbnail visibility. Records without uploaded images use the shared local placeholder when images are enabled.
++Set `IMAGEKIT_PRIVATE_KEY` in `.env.local` and restart the development server to enable uploads. The key stays on the server. The Medicine images controls under `/superAdmin` govern uploads and image displays. Records without uploaded images use the shared local placeholder when images are enabled.
+ 
+ Each medicine supports one primary image and four secondary images. The upload service accepts JPEG, PNG, and WebP up to 4 MB per file. Upload paths use stable identifiers.
+ 
+@@ -52,7 +52,7 @@ Apply `migrations/005_inventory_history.sql` once after migration 004. It adds a
+ 
+ The catalog, Stock Levels, Barcode Management, the dashboard inventory summary, and the POS medicine picker share medicine identities from the catalog. Stock is In stock above the medicine threshold, Low stock when positive and at or below the threshold, or Out of stock at zero. The default threshold is 10 base units. A medicine without a warehouse quantity shows Not recorded. The seed creates no stock. Warehouse quantities can be recorded with Stock Levels once migration 006 is applied.
+ 
+-Open `/superAdmin` and enable **Medicine History** to show the Inventory link and routes. History starts disabled. Catalog deletion archives the entry with its references and history intact.
++Open `/superAdmin` and turn off **Hide** and **Disable** for **Medicine History** to show its Inventory link and routes. Catalog deletion archives the entry with its references and history intact.
+ 
+ **Project currency** in `/superAdmin` updates the distributor-wide display currency. The numerical amounts remain as stored, including earlier purchase costs. This setting does not apply exchange rates.
+ 
+@@ -60,4 +60,10 @@ Open `/superAdmin` and enable **Medicine History** to show the Inventory link an
+ 
+ Apply `migrations/006_medicine_types_and_stock_management.sql` after migration 005. It adds a dedicated Type field and leaves the existing base unit intact. Existing records with exact matching base-unit names receive the matching Type. Choose a Type when adding a medicine or editing an unclassified record.
+ 
+-Open **Inventory > Stock Levels > Manage stock** and select a warehouse. The quantity is the new available balance at that warehouse. Set it to 0 to record no available stock. The low-stock threshold and Active/Inactive status apply to the medicine across all warehouses. Stock totals are calculated from the recorded warehouse balances. Changes appear in Medicine History when its feature is on. Stock Levels starts enabled when the Medicines catalog is enabled. The **Stock Levels management** switch in `/superAdmin` controls page access and updates.
++Open **Inventory > Stock Levels > Manage stock** and select a warehouse. The quantity is the new available balance at that warehouse. Set it to 0 to record no available stock. The low-stock threshold and Active/Inactive status apply to the medicine across all warehouses. Stock totals are calculated from the recorded warehouse balances. Changes appear in Medicine History when its feature is on. Stock Levels starts available. Its **Hide** and **Disable** controls in `/superAdmin` govern access and updates.
++
++## Feature access and Stock Levels columns
++
++Apply `migrations/007_feature_access_controls.sql` after migration 006. Open `/superAdmin` and expand a module to manage its subfeatures. **Hide** removes an entry and returns 404 for direct requests. **Disable** leaves the entry visible and routes it to a contact-your-administrator message. Module restrictions apply to subfeatures. With both switches on, Hide takes precedence.
++
++Stock Levels saves its **Columns** preferences separately from Medicines for the current browser profile. Feature access settings apply to the configured local development distributor. The login, registration, and password-reset pages are front-end flows and still require an authentication backend.
+diff --git a/db/migrations/007_feature_access_controls.sql b/db/migrations/007_feature_access_controls.sql
+new file mode 100644
+index 0000000..61f4755
+--- /dev/null
++++ b/db/migrations/007_feature_access_controls.sql
+@@ -0,0 +1,63 @@
++BEGIN;
++
++ALTER TABLE distributor_feature_flags ADD COLUMN hidden boolean NOT NULL DEFAULT false;
++
++-- Keep existing opt-outs from Medicine History out of navigation.
++UPDATE distributor_feature_flags
++SET hidden = true
++WHERE feature_key = 'medicine_history' AND NOT enabled;
++
++-- Stock edits also enforce visibility and availability inside the write transaction.
++CREATE OR REPLACE FUNCTION manage_medicine_stock(
++    tenant_code text, target_medicine uuid, target_warehouse uuid,
++    prior_quantity integer, prior_threshold integer, prior_status text,
++    next_quantity integer, next_threshold integer, next_status text
++) RETURNS text LANGUAGE plpgsql AS $$
++DECLARE
++    medicine medicines%ROWTYPE;
++    current_quantity integer;
++BEGIN
++    SELECT m.* INTO medicine FROM medicines m JOIN distributors d ON d.id = m.distributor_id
++    WHERE d.code = tenant_code AND m.id = target_medicine AND m.archived_at IS NULL
++    FOR UPDATE OF m;
++    IF NOT FOUND THEN RETURN 'missing'; END IF;
++
++    IF EXISTS (
++        SELECT 1 FROM distributor_feature_flags f
++        WHERE f.distributor_id = medicine.distributor_id
++          AND f.feature_key IN ('route_inventory', 'stock_management') AND (f.hidden OR NOT f.enabled)
++    ) THEN RETURN 'disabled'; END IF;
++
++    IF NOT EXISTS (
++        SELECT 1 FROM warehouses w WHERE w.distributor_id = medicine.distributor_id AND w.id = target_warehouse
++    ) THEN RETURN 'missing'; END IF;
++
++    SELECT s.available_quantity INTO current_quantity
++    FROM medicine_warehouse_stock s
++    WHERE s.distributor_id = medicine.distributor_id AND s.medicine_id = medicine.id AND s.warehouse_id = target_warehouse
++    FOR UPDATE;
++
++    IF current_quantity IS DISTINCT FROM prior_quantity
++        OR medicine.low_stock_threshold IS DISTINCT FROM prior_threshold
++        OR medicine.status IS DISTINCT FROM prior_status
++    THEN RETURN 'conflict'; END IF;
++
++    IF next_quantity IS NOT NULL AND next_quantity IS DISTINCT FROM current_quantity THEN
++        INSERT INTO medicine_warehouse_stock (distributor_id, medicine_id, warehouse_id, available_quantity)
++        VALUES (medicine.distributor_id, medicine.id, target_warehouse, next_quantity)
++        ON CONFLICT (distributor_id, medicine_id, warehouse_id) DO UPDATE
++        SET available_quantity = EXCLUDED.available_quantity, updated_at = now()
++        WHERE medicine_warehouse_stock.available_quantity IS NOT DISTINCT FROM prior_quantity;
++        IF NOT FOUND THEN RETURN 'conflict'; END IF;
++    END IF;
++
++    IF medicine.low_stock_threshold IS DISTINCT FROM next_threshold OR medicine.status IS DISTINCT FROM next_status THEN
++        UPDATE medicines SET low_stock_threshold = next_threshold, status = next_status, updated_at = now()
++        WHERE distributor_id = medicine.distributor_id AND id = medicine.id;
++    END IF;
++
++    RETURN 'saved';
++END;
++$$;
++
++COMMIT;
+diff --git a/src/app/(auth)/auth/page.tsx b/src/app/(auth)/auth/page.tsx
+new file mode 100644
+index 0000000..6fa513e
+--- /dev/null
++++ b/src/app/(auth)/auth/page.tsx
+@@ -0,0 +1,6 @@
++import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
++
++export default async function AuthIndex() {
++  redirect(await moduleLanding("/auth", "/login"));
++}
+diff --git a/src/app/(auth)/forgot-password/page.tsx b/src/app/(auth)/forgot-password/page.tsx
+index 426f0c4..cbb50c2 100644
+--- a/src/app/(auth)/forgot-password/page.tsx
++++ b/src/app/(auth)/forgot-password/page.tsx
+@@ -1,5 +1,7 @@
+ "use client";
+ 
++import FeatureLink from "@/components/ui/feature-link";
++
+ import { useState } from "react";
+ import { Button } from "@/components/ui/button";
+ import { Pill, Mail, ArrowLeft, CheckCircle } from "lucide-react";
+@@ -49,10 +51,10 @@ export default function ForgotPasswordPage() {
+               Didn&apos;t receive the email? Check your spam folder or try again.
+             </p>
+             <div className="pt-4">
+-              <a href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-[#003032] hover:underline">
++              <FeatureLink href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-[#003032] hover:underline">
+                 <ArrowLeft className="h-4 w-4" />
+                 Back to login
+-              </a>
++              </FeatureLink>
+             </div>
+           </div>
+         ) : (
+@@ -83,10 +85,10 @@ export default function ForgotPasswordPage() {
+             </Button>
+ 
+             <div className="text-center pt-2">
+-              <a href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-gray-500 hover:text-[#003032]">
++              <FeatureLink href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-gray-500 hover:text-[#003032]">
+                 <ArrowLeft className="h-4 w-4" />
+                 Back to login
+-              </a>
++              </FeatureLink>
+             </div>
+           </form>
+         )}
+diff --git a/src/app/(auth)/layout.tsx b/src/app/(auth)/layout.tsx
+index 84af5af..fa4461b 100644
+--- a/src/app/(auth)/layout.tsx
++++ b/src/app/(auth)/layout.tsx
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import { usePathname } from "next/navigation";
+ import { cn } from "@/lib/utils";
+ import { ArrowLeft } from "lucide-react";
+diff --git a/src/app/(auth)/login/page.tsx b/src/app/(auth)/login/page.tsx
+index 46ca8ed..f07a03d 100644
+--- a/src/app/(auth)/login/page.tsx
++++ b/src/app/(auth)/login/page.tsx
+@@ -1,5 +1,7 @@
+ "use client";
+ 
++import FeatureLink from "@/components/ui/feature-link";
++
+ import { useState } from "react";
+ import { Button } from "@/components/ui/button";
+ import { Eye, EyeOff, Pill, Lock, Mail, ArrowRight } from "lucide-react";
+@@ -81,9 +83,9 @@ export default function LoginPage() {
+               />
+               <span className="text-sm text-gray-600">Remember me</span>
+             </label>
+-            <a href="/forgot-password" className="text-sm text-[#003032] font-medium hover:underline">
++            <FeatureLink href="/forgot-password" className="text-sm text-[#003032] font-medium hover:underline">
+               Forgot password?
+-            </a>
++            </FeatureLink>
+           </div>
+ 
+           <Button
+@@ -107,9 +109,9 @@ export default function LoginPage() {
+         <div className="mt-6 pt-6 border-t border-gray-100 text-center space-y-3">
+           <p className="text-sm text-gray-500">
+             Don&apos;t have an account?{" "}
+-            <a href="/register" className="font-medium text-[#003032] hover:underline">
++            <FeatureLink href="/register" className="font-medium text-[#003032] hover:underline">
+               Create one
+-            </a>
++            </FeatureLink>
+           </p>
+         </div>
+       </div>
+diff --git a/src/app/(auth)/register/page.tsx b/src/app/(auth)/register/page.tsx
+index ec4382e..98caee1 100644
+--- a/src/app/(auth)/register/page.tsx
++++ b/src/app/(auth)/register/page.tsx
+@@ -1,10 +1,14 @@
+ "use client";
+ 
++import { useFeatureAccess } from "@/components/providers/ProjectSettings";
++import FeatureLink from "@/components/ui/feature-link";
++
+ import { useState } from "react";
+ import { Button } from "@/components/ui/button";
+ import { Eye, EyeOff, Pill, Lock, Mail, ArrowRight, User, Phone, Building2 } from "lucide-react";
+ 
+ export default function RegisterPage() {
++  const access = useFeatureAccess();
+   const [formData, setFormData] = useState({
+     fullName: "",
+     email: "",
+@@ -26,7 +30,7 @@ export default function RegisterPage() {
+     e.preventDefault();
+     setIsLoading(true);
+     setTimeout(() => {
+-      window.location.href = "/login";
++      window.location.href = access("/login") === "hidden" ? "/dashboard" : "/login";
+     }, 1500);
+   };
+ 
+@@ -212,9 +216,9 @@ export default function RegisterPage() {
+         <div className="mt-6 pt-6 border-t border-gray-100 text-center">
+           <p className="text-sm text-gray-500">
+             Already have an account?{" "}
+-            <a href="/login" className="font-medium text-[#003032] hover:underline">
++            <FeatureLink href="/login" className="font-medium text-[#003032] hover:underline">
+               Sign in
+-            </a>
++            </FeatureLink>
+           </p>
+         </div>
+       </div>
+diff --git a/src/app/(auth)/reset-password/page.tsx b/src/app/(auth)/reset-password/page.tsx
+index 86a687f..b2b9dcc 100644
+--- a/src/app/(auth)/reset-password/page.tsx
++++ b/src/app/(auth)/reset-password/page.tsx
+@@ -1,5 +1,7 @@
+ "use client";
+ 
++import FeatureLink from "@/components/ui/feature-link";
++
+ import { useState } from "react";
+ import { Button } from "@/components/ui/button";
+ import { Pill, Lock, Eye, EyeOff, CheckCircle, ArrowLeft } from "lucide-react";
+@@ -55,11 +57,11 @@ export default function ResetPasswordPage() {
+               Your password has been updated. You can now sign in with your new password.
+             </p>
+             <div className="pt-4">
+-              <a href="/login">
++              <FeatureLink href="/login">
+                 <Button variant="accent" size="lg">
+                   Sign In
+                 </Button>
+-              </a>
++              </FeatureLink>
+             </div>
+           </div>
+         ) : (
+@@ -128,10 +130,10 @@ export default function ResetPasswordPage() {
+             </Button>
+ 
+             <div className="text-center pt-2">
+-              <a href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-gray-500 hover:text-[#003032]">
++              <FeatureLink href="/login" className="inline-flex items-center gap-2 text-sm font-medium text-gray-500 hover:text-[#003032]">
+                 <ArrowLeft className="h-4 w-4" />
+                 Back to login
+-              </a>
++              </FeatureLink>
+             </div>
+           </form>
+         )}
+diff --git a/src/app/(dashboard)/customers/page.tsx b/src/app/(dashboard)/customers/page.tsx
+index b4a0321..21de5b4 100644
+--- a/src/app/(dashboard)/customers/page.tsx
++++ b/src/app/(dashboard)/customers/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function CustomersPage() {
+-  redirect("/customers/all");
++export default async function CustomersPage() {
++  redirect(await moduleLanding("/customers", "/customers/all"));
+ }
+diff --git a/src/app/(dashboard)/dashboard/dashboard-client.tsx b/src/app/(dashboard)/dashboard/dashboard-client.tsx
+index cea1e63..8226980 100644
+--- a/src/app/(dashboard)/dashboard/dashboard-client.tsx
++++ b/src/app/(dashboard)/dashboard/dashboard-client.tsx
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
++import { useCurrencyFormatter, useFeatureAccess } from "@/components/providers/ProjectSettings";
+ import StatCard from "@/components/dashboard/StatCard";
+ import SalesChart from "@/components/charts/SalesChart";
+ import InventoryChart from "@/components/charts/InventoryChart";
+@@ -22,6 +22,7 @@ import {
+ const statCards = [
+   {
+     title: "Today's Sales",
++    path: "/sales/all",
+     value: 4280,
+     icon: ShoppingCart,
+     change: 12.5,
+@@ -31,6 +32,7 @@ const statCards = [
+   },
+   {
+     title: "Total Revenue",
++    path: "/finance/income",
+     value: 128450,
+     icon: DollarSign,
+     change: 8.2,
+@@ -40,6 +42,7 @@ const statCards = [
+   },
+   {
+     title: "Total Purchases",
++    path: "/purchases/all",
+     value: 89320,
+     icon: TrendingUp,
+     change: -3.1,
+@@ -49,6 +52,7 @@ const statCards = [
+   },
+   {
+     title: "Total Medicines",
++    path: "/inventory/medicines",
+     value: null,
+     icon: Package,
+     iconBg: "bg-primary/10",
+@@ -56,6 +60,7 @@ const statCards = [
+   },
+   {
+     title: "Low Stock",
++    path: "/inventory/stock",
+     value: null,
+     icon: AlertTriangle,
+     iconBg: "bg-warning/10",
+@@ -63,6 +68,7 @@ const statCards = [
+   },
+   {
+     title: "Expiring Soon",
++    path: "/inventory/expiry",
+     value: "18",
+     icon: Clock,
+     change: -5,
+@@ -72,6 +78,7 @@ const statCards = [
+   },
+   {
+     title: "Out of Stock",
++    path: "/inventory/stock",
+     value: null,
+     icon: Ban,
+     iconBg: "bg-destructive/10",
+@@ -79,6 +86,7 @@ const statCards = [
+   },
+   {
+     title: "Pending POs",
++    path: "/purchases/orders",
+     value: "5",
+     icon: ClipboardList,
+     change: 0,
+@@ -133,11 +141,19 @@ const expiryAlerts = [
+   { id: "5", medicineName: "Vitamin B Complex", batchNumber: "BAT-2024-019", expiryDate: "2025-01-18", quantity: 89 },
+ ];
+ 
++function RestrictedCard({ title }: { title: string }) {
++  return <div className="rounded-xl border border-border bg-card p-5">
++    <h3 className="font-semibold">{title}</h3>
++    <p className="mt-1 text-sm text-muted-foreground">Contact your administrator for access.</p>
++  </div>;
++}
++
+ export default function DashboardClient({ catalogCounts, categoryData }: {
+   catalogCounts: Partial<Record<string, number>>;
+   categoryData: { category: string; value: number }[];
+ }) {
+   const formatCurrency = useCurrencyFormatter();
++  const access = useFeatureAccess();
+   return (
+     <div className="space-y-6">
+       {/* Page Header */}
+@@ -153,7 +169,9 @@ export default function DashboardClient({ catalogCounts, categoryData }: {
+ 
+       {/* Stat Cards */}
+       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+-        {statCards.map((card) => (
++        {statCards.filter(({ path }) => access(path) !== "hidden").map((card) => access(card.path) === "disabled" ? (
++          <RestrictedCard key={card.title} title={card.title} />
++        ) : (
+           <StatCard
+             key={card.title}
+             title={card.title}
+@@ -167,28 +185,23 @@ export default function DashboardClient({ catalogCounts, categoryData }: {
+         ))}
+       </div>
+ 
+-      {/* Charts Row */}
+-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+-        <div className="lg:col-span-2">
+-          <SalesChart data={salesData} />
+-        </div>
+-        <div>
+-          <InventoryChart data={categoryData} />
+-        </div>
++      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
++        {access("/sales/all") !== "hidden" && (
++          access("/sales/all") === "disabled" ? <RestrictedCard title="Sales overview" /> :
++            <SalesChart data={salesData} showPurchases={access("/purchases/all") === "available"} />
++        )}
++        {access("/inventory/medicines") !== "hidden" && (
++          access("/inventory/medicines") === "disabled" ? <RestrictedCard title="Inventory overview" /> :
++            <InventoryChart data={categoryData} />
++        )}
++        {access("/sales/all") === "available" && <RecentSalesTable sales={recentSales} />}
++        {access("/sales/all") === "available" && access("/inventory/medicines") === "available" &&
++          <TopSellingMedicines medicines={topSelling} />}
++        {access("/inventory/expiry") !== "hidden" && (
++          access("/inventory/expiry") === "disabled" ? <RestrictedCard title="Expiry alerts" /> :
++            <ExpiryAlertCard alerts={expiryAlerts} />
++        )}
+       </div>
+-
+-      {/* Recent Sales & Top Selling */}
+-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+-        <div className="lg:col-span-2">
+-          <RecentSalesTable sales={recentSales} />
+-        </div>
+-        <div>
+-          <TopSellingMedicines medicines={topSelling} />
+-        </div>
+-      </div>
+-
+-      {/* Expiry Alerts */}
+-      <ExpiryAlertCard alerts={expiryAlerts} />
+     </div>
+   );
+ }
+diff --git a/src/app/(dashboard)/dashboard/page.tsx b/src/app/(dashboard)/dashboard/page.tsx
+index 3cb0fa4..e135c70 100644
+--- a/src/app/(dashboard)/dashboard/page.tsx
++++ b/src/app/(dashboard)/dashboard/page.tsx
+@@ -1,9 +1,14 @@
++import { routeFeatureState } from "@/lib/features/definitions";
++import { readProjectSettings } from "@/lib/features/settings";
+ import { readCurrentMedicines } from "@/lib/inventory/catalog";
+ import { medicineAvailability } from "@/lib/inventory/availability";
+ import DashboardClient from "./dashboard-client";
+ 
+ export default async function DashboardPage() {
+-  const medicines = await readCurrentMedicines().catch(() => null);
++  const policies = (await readProjectSettings().catch(() => null))?.policies ?? {};
++  const medicines = ["/inventory/medicines", "/inventory/stock"].some((path) => routeFeatureState(path, policies) === "available")
++    ? await readCurrentMedicines().catch(() => null)
++    : null;
+   const categoryCounts = new Map<string, number>();
+   const catalogCounts: Partial<Record<string, number>> = {};
+   if (medicines) {
+diff --git a/src/app/(dashboard)/feature-access/page.tsx b/src/app/(dashboard)/feature-access/page.tsx
+new file mode 100644
+index 0000000..25b49c2
+--- /dev/null
++++ b/src/app/(dashboard)/feature-access/page.tsx
+@@ -0,0 +1,25 @@
++import { notFound } from "next/navigation";
++import { LockKeyhole } from "lucide-react";
++import { findFeature, featureState } from "@/lib/features/definitions";
++import { readProjectSettings } from "@/lib/features/settings";
++import { Button } from "@/components/ui/button";
++import Link from "@/components/ui/feature-link";
++
++export const dynamic = "force-dynamic";
++
++export default async function FeatureAccessPage({ searchParams }: {
++  searchParams: Promise<{ feature?: string }>;
++}) {
++  const feature = findFeature((await searchParams).feature);
++  const project = await readProjectSettings();
++  if (!feature || featureState(feature.key, project?.policies ?? {}) !== "disabled") notFound();
++
++  return (
++    <section className="mx-auto mt-10 max-w-lg space-y-4 rounded-2xl border border-border bg-card p-6 sm:p-8">
++      <span className="grid size-11 place-items-center rounded-xl bg-primary/10 text-primary"><LockKeyhole aria-hidden className="size-5" /></span>
++      <h1 className="text-2xl font-bold">{feature.label} is disabled</h1>
++      <p className="text-muted-foreground">Contact your administrator to request access to this feature.</p>
++      <Button asChild variant="outline"><Link href="/dashboard">Back to Dashboard</Link></Button>
++    </section>
++  );
++}
+diff --git a/src/app/(dashboard)/finance/page.tsx b/src/app/(dashboard)/finance/page.tsx
+index 39c5571..0e90e28 100644
+--- a/src/app/(dashboard)/finance/page.tsx
++++ b/src/app/(dashboard)/finance/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function FinancePage() {
+-  redirect("/finance/payments");
++export default async function FinancePage() {
++  redirect(await moduleLanding("/finance", "/finance/payments"));
+ }
+diff --git a/src/app/(dashboard)/inventory/medicine-history/[id]/page.tsx b/src/app/(dashboard)/inventory/medicine-history/[id]/page.tsx
+index 305cef1..09d6556 100644
+--- a/src/app/(dashboard)/inventory/medicine-history/[id]/page.tsx
++++ b/src/app/(dashboard)/inventory/medicine-history/[id]/page.tsx
+@@ -1,4 +1,4 @@
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import { notFound } from "next/navigation";
+ import { z } from "zod";
+ import { ArrowLeft, History } from "lucide-react";
+diff --git a/src/app/(dashboard)/inventory/medicine-history/history-table.tsx b/src/app/(dashboard)/inventory/medicine-history/history-table.tsx
+index 2f8a08a..4800c4a 100644
+--- a/src/app/(dashboard)/inventory/medicine-history/history-table.tsx
++++ b/src/app/(dashboard)/inventory/medicine-history/history-table.tsx
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ import { useState } from "react";
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import { ArrowUpRight, ChevronLeft, ChevronRight, History } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import { SearchInput } from "@/components/ui/search-input";
+diff --git a/src/app/(dashboard)/inventory/medicines/[id]/page.tsx b/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
+index d0e6e51..20677f7 100644
+--- a/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
++++ b/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
+@@ -1,4 +1,4 @@
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import { notFound } from "next/navigation";
+ import { ArrowLeft, Pencil } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+diff --git a/src/app/(dashboard)/inventory/medicines/actions.ts b/src/app/(dashboard)/inventory/medicines/actions.ts
+index 7101ecd..132c391 100644
+--- a/src/app/(dashboard)/inventory/medicines/actions.ts
++++ b/src/app/(dashboard)/inventory/medicines/actions.ts
+@@ -57,6 +57,10 @@ export async function saveMedicine(form: FormData) {
+     }
+ 
+     const slots = [1, 2, 3, 4, 5];
++    if (!settings.medicine_images && slots.some((slot) => {
++      const file = form.get(`image-${slot}`);
++      return (file instanceof File && file.size > 0) || form.get(`remove-image-${slot}`) === "on";
++    })) return "Contact your administrator for access to medicine images.";
+     const changes = await Promise.all(slots.map(async (slot) => {
+       const file = form.get(`image-${slot}`);
+       return {
+diff --git a/src/app/(dashboard)/inventory/medicines/catalog-inventory.tsx b/src/app/(dashboard)/inventory/medicines/catalog-inventory.tsx
+index 505489b..e67a338 100644
+--- a/src/app/(dashboard)/inventory/medicines/catalog-inventory.tsx
++++ b/src/app/(dashboard)/inventory/medicines/catalog-inventory.tsx
+@@ -1,7 +1,8 @@
+ "use client";
+ 
++import { useFeatureAccess } from "@/components/providers/ProjectSettings";
+ import { useState } from "react";
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import { Copy, Pencil } from "lucide-react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+@@ -10,6 +11,7 @@ import type { CatalogMedicine } from "@/lib/inventory/catalog-types";
+ import { catalogPath } from "./routes";
+ 
+ export default function CatalogInventory({ medicines }: { medicines: CatalogMedicine[] }) {
++  const access = useFeatureAccess();
+   const [search, setSearch] = useState("");
+   const needle = search.trim().toLowerCase();
+   const rows = medicines.filter((item) => (
+@@ -37,7 +39,10 @@ export default function CatalogInventory({ medicines }: { medicines: CatalogMedi
+           <tbody className="divide-y divide-border">
+             {rows.map((item) => (
+               <tr key={item.id} className="hover:bg-muted/30">
+-                <td className="px-4 py-3"><Link href={`${catalogPath}/${item.id}`} className="font-semibold text-primary hover:underline">{item.name}</Link></td>
++                <td className="px-4 py-3">
++                  {access(catalogPath) === "hidden" ? <span className="font-semibold">{item.name}</span> :
++                    <Link href={`${catalogPath}/${item.id}`} className="font-semibold text-primary hover:underline">{item.name}</Link>}
++                </td>
+                 <td className="px-4 py-3 font-mono">{item.sku}</td>
+                 <td className="px-4 py-3 font-mono">{item.barcode}</td>
+                 <td className="flex gap-2 px-4 py-3">
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+index 61d636b..6d76cca 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+@@ -2,8 +2,10 @@
+ 
+ import { useState, useTransition, type FormEvent } from "react";
+ import { useRouter } from "next/navigation";
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import { ArrowLeft, Boxes, ImagePlus, Pill, Plus, Save } from "lucide-react";
++import { useProjectSettings } from "@/components/providers/ProjectSettings";
++import { featureState } from "@/lib/features/definitions";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
+@@ -21,6 +23,8 @@ export default function MedicineEditor({ medicine, options, currency, images, up
+   uploadsEnabled: boolean;
+ }) {
+   const router = useRouter();
++  const { policies } = useProjectSettings();
++  const imageAccess = featureState("medicine_images", policies);
+   const [error, setError] = useState("");
+   const [pending, startTransition] = useTransition();
+   const back = medicine ? `${catalogPath}/${medicine.id}` : catalogPath;
+@@ -93,22 +97,22 @@ export default function MedicineEditor({ medicine, options, currency, images, up
+             </Field>
+           </div>
+         </fieldset>
+-        <fieldset disabled={pending} aria-labelledby="imageplus-section" className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card">
++        {imageAccess !== "hidden" && <fieldset disabled={pending} aria-labelledby="imageplus-section" className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card">
+           <h2 id="imageplus-section" className="flex items-center gap-2.5 border-b border-border bg-muted/25 px-4 py-3 font-semibold text-foreground sm:px-5">
+             <span className="grid size-8 place-items-center rounded-lg bg-primary/10 text-primary"><ImagePlus aria-hidden className="size-4" /></span>
+             Medicine images
+           </h2>
+           <div className="space-y-3 p-4 sm:p-5">
+             <p id="medicine-image-help" className="text-sm leading-5 text-muted-foreground">
+-              {uploadsEnabled ? "JPEG, PNG, or WebP, up to 4 MB per image." : "Set IMAGEKIT_PRIVATE_KEY in .env.local to enable uploads. You can still save the medicine."}
++              {imageAccess === "disabled" ? "Contact your administrator for access to medicine images." : uploadsEnabled ? "JPEG, PNG, or WebP, up to 4 MB per image." : "Set IMAGEKIT_PRIVATE_KEY in .env.local to enable uploads. You can still save the medicine."}
+             </p>
+-            <div className="grid gap-3 sm:grid-cols-2">
++            {imageAccess === "available" && <div className="grid gap-3 sm:grid-cols-2">
+               {[1, 2, 3, 4, 5].map((slot) => (
+                 <MedicineImageInput key={slot} slot={slot} currentUrl={images.find((image) => image.slot === slot)?.url} enabled={uploadsEnabled} />
+               ))}
+-            </div>
++            </div>}
+           </div>
+-        </fieldset>
++        </fieldset>}
+         {error && <p role="alert" className="rounded-xl border border-destructive/25 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+         <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
+           <Button asChild variant="outline" className="border-border bg-card text-foreground hover:bg-muted dark:text-foreground"><Link href={back}>Cancel</Link></Button>
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-image-input.tsx b/src/app/(dashboard)/inventory/medicines/medicine-image-input.tsx
+index 61ba785..741a9a0 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicine-image-input.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicine-image-input.tsx
+@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
+ import { ImagePlus, RotateCcw, Upload, X } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import { cn } from "@/lib/utils";
+-import { MedicinePhoto } from "./medicine-details";
++import Image from "next/image";
+ 
+ const accept = "image/jpeg,image/png,image/webp";
+ 
+@@ -60,10 +60,11 @@ export function MedicineImageInput({ slot, currentUrl, enabled }: {
+   return (
+     <div className={cn("min-w-0 rounded-xl border border-border bg-background p-3 transition-colors",
+       enabled && "hover:border-primary/35", primary && "sm:col-span-2")}>
+-      <div className="flex items-start gap-3">
+-        <div className={cn("grid shrink-0 place-items-center overflow-hidden rounded-lg bg-primary/8 text-primary", primary ? "size-16" : "size-14")}>
++      <div className="flex items-stretch gap-3">
++        <div data-image-tile className="relative grid min-h-20 w-20 shrink-0 place-items-center overflow-hidden rounded-lg bg-primary/8 text-primary sm:w-24">
+           {preview || (primary && !remove) ? (
+-            <MedicinePhoto src={preview} size={primary ? 64 : 56} alt={preview ? `${title} preview` : "Default medicine image"} />
++            <Image unoptimized fill loading={primary ? "eager" : "lazy"} sizes="96px" src={preview || "/img/medicine-placeholder.png"}
++              alt={preview ? `${title} preview` : "Default medicine image"} className="object-cover" />
+           ) : <ImagePlus aria-hidden className="size-5" />}
+         </div>
+         <div className="min-w-0 flex-1">
+diff --git a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+index 9f81b11..c2176f3 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import { useOptimistic, useState, useTransition, type ReactNode } from "react";
+ import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye } from "lucide-react";
+ import { toast } from "sonner";
+@@ -10,7 +10,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
+ import { SearchInput } from "@/components/ui/search-input";
+ import { cn, formatCurrency } from "@/lib/utils";
+ import type { CatalogLookup, CatalogMedicine } from "@/lib/inventory/catalog-types";
+-import { selectableColumns, type CatalogColumnKey } from "@/lib/inventory/catalog-columns";
++import { catalogColumns, type CatalogColumnKey } from "@/lib/inventory/catalog-columns";
+ import { saveCatalogColumns } from "./preferences-action";
+ import { CatalogSelect, popupItem, popupSurface } from "./catalog-fields";
+ import { MedicinePhoto, MedicineDetails, StockBadge } from "./medicine-details";
+@@ -20,7 +20,6 @@ import { availability, medicineAvailability } from "@/lib/inventory/availability
+ import StockEditor from "../stock/stock-editor";
+ import motion from "./catalog-motion.module.css";
+ 
+-const stockColumns: CatalogColumnKey[] = ["type", "sku", "category", "stock", "status"];
+ const allOptions = "all";
+ const pageSize = 10;
+ 
+@@ -52,7 +51,9 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+   const managing = medicines.find((medicine) => medicine.id === managingId);
+   const [deleting, setDeleting] = useState<CatalogMedicine | null>(null);
+   const price = (value: string | null) => value === null ? "—" : formatCurrency(Number(value), currency);
+-  const columns = selectableColumns.filter((column) => stockEditor ? stockColumns.includes(column.key) : !hiddenColumns.includes(column.key));
++  const view = stockEditor ? "stock" : "medicines";
++  const columnChoices = catalogColumns(view).map((column) => column.key === "status" && stockEditor ? { ...column, label: "Stock status" } : column);
++  const columns = columnChoices.filter((column) => !hiddenColumns.includes(column.key));
+   const needle = normalizeSearch(search);
+   const barcodeNeedle = /^[0-9\s-]+$/.test(needle) ? needle.replace(/[\s-]/g, "") : "";
+   const filtered = medicines.filter((medicine) => {
+@@ -77,7 +78,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+     startColumnTransition(async () => {
+       setHiddenColumns(next);
+       try {
+-        const message = await saveCatalogColumns(next);
++        const message = await saveCatalogColumns(view, next);
+         if (message) toast.error(message);
+       } catch {
+         toast.error("Could not save column preferences. Try again.");
+@@ -98,6 +99,9 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+       oldPurchase: price(medicine.old_purchase_price),
+       selling: price(medicine.selling_price),
+       prescription: medicine.requires_prescription ? "Yes" : "No",
++      threshold: <span className="tabular-nums">{medicine.low_stock_threshold}</span>,
++      medicineStatus: <span className={cn("rounded-full px-2.5 py-1 text-xs font-medium capitalize",
++        medicine.status === "active" ? "bg-success/10 text-success" : "bg-muted text-muted-foreground")}>{medicine.status}</span>,
+       status: <div className="flex flex-wrap items-center gap-1.5"><StockBadge medicine={medicine} />{!stockEditor && medicine.status === "inactive" && <span className="rounded-full bg-muted px-2 py-1 text-xs text-foreground/75">Inactive</span>}</div>,
+     };
+   }
+@@ -135,11 +139,11 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+               items={[{ value: allOptions, label: "All stock statuses" }, ...Object.entries(availability).map(([value, { label }]) => ({ value, label }))]} />
+           </div>
+         </div>
+-        {!stockEditor && <DropdownMenu>
++        <DropdownMenu>
+           <DropdownMenuTrigger asChild><Button variant="outline" className="border-border bg-background text-foreground hover:bg-muted dark:text-foreground"><Columns3 /> Columns</Button></DropdownMenuTrigger>
+           <DropdownMenuContent align="end" sideOffset={7} className={cn(motion.popup, popupSurface, "min-w-56 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto")}>
+             <DropdownMenuLabel className="mb-1 border-b border-border px-2.5 pb-2 text-xs font-semibold text-muted-foreground">Visible columns</DropdownMenuLabel>
+-            {selectableColumns.map(({ key, label }) => (
++            {columnChoices.map(({ key, label }) => (
+               <DropdownMenuCheckboxItem className={cn(popupItem, "pr-3")} key={key} checked={!hiddenColumns.includes(key)}
+                 disabled={savingColumns} onSelect={(event) => event.preventDefault()}
+                 onCheckedChange={(checked) => changeColumn(key, checked)}>
+@@ -147,7 +151,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+               </DropdownMenuCheckboxItem>
+             ))}
+           </DropdownMenuContent>
+-        </DropdownMenu>}
++        </DropdownMenu>
+       </div>
+ 
+       <section className="min-w-0 rounded-xl border border-border bg-card">
+@@ -156,11 +160,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+             <thead className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground">
+               <tr>
+                 <th scope="col" className="px-4 py-3">Medicine</th>
+-                {columns.map(({ key, label }) => <th scope="col" key={key} className="px-4 py-3">{stockEditor && key === "status" ? "Stock status" : label}</th>)}
+-                {stockEditor && <>
+-                  <th scope="col" className="px-4 py-3">Low-stock threshold</th>
+-                  <th scope="col" className="px-4 py-3">Medicine status</th>
+-                </>}
++                {columns.map(({ key, label }) => <th scope="col" key={key} className="px-4 py-3">{label}</th>)}
+                 <th scope="col" className="px-4 py-3 text-right">Actions</th>
+               </tr>
+             </thead>
+@@ -179,11 +179,6 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+                       </button>
+                     </td>
+                     {columns.map(({ key }) => <td key={key} className="px-4 py-3">{cells[key]}</td>)}
+-                    {stockEditor && <>
+-                      <td className="px-4 py-3 tabular-nums">{medicine.low_stock_threshold}</td>
+-                      <td className="px-4 py-3"><span className={cn("rounded-full px-2.5 py-1 text-xs font-medium capitalize",
+-                        medicine.status === "active" ? "bg-success/10 text-success" : "bg-muted text-muted-foreground")}>{medicine.status}</span></td>
+-                    </>}
+                     <td className="px-4 py-3 text-right">
+                       {stockEditor ? (
+                         <Button size="sm" variant="outline" aria-label={`Manage stock for ${medicine.name}`}
+@@ -215,7 +210,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+                   </tr>
+                 );
+               })}
+-              {!visible.length && <tr><td colSpan={columns.length + (stockEditor ? 4 : 2)} className="px-4 py-8 text-muted-foreground">No medicines match your search or filters.</td></tr>}
++              {!visible.length && <tr><td colSpan={columns.length + 2} className="px-4 py-8 text-muted-foreground">No medicines match your search or filters.</td></tr>}
+             </tbody>
+           </table>
+         </div>
+diff --git a/src/app/(dashboard)/inventory/medicines/page-data.ts b/src/app/(dashboard)/inventory/medicines/page-data.ts
+index aa7b299..b479942 100644
+--- a/src/app/(dashboard)/inventory/medicines/page-data.ts
++++ b/src/app/(dashboard)/inventory/medicines/page-data.ts
+@@ -12,7 +12,7 @@ export async function loadMedicinePage(id?: string) {
+   if (!settings.medicine_catalog) notFound();
+   const [catalog, images] = await Promise.all([
+     readCatalog(id),
+-    id ? readMedicineImages(id) : [],
++    id && settings.medicine_images ? readMedicineImages(id) : [],
+   ]);
+   if (id && !catalog.medicines.length) notFound();
+ 
+diff --git a/src/app/(dashboard)/inventory/medicines/preferences-action.ts b/src/app/(dashboard)/inventory/medicines/preferences-action.ts
+index 7faf4ff..5739495 100644
+--- a/src/app/(dashboard)/inventory/medicines/preferences-action.ts
++++ b/src/app/(dashboard)/inventory/medicines/preferences-action.ts
+@@ -1,21 +1,27 @@
+-"use server";
+-
+-import { revalidatePath } from "next/cache";
+-import { isDevelopment } from "@/lib/db/development";
+-import { isCatalogColumnKey, selectableColumns } from "@/lib/inventory/catalog-columns";
+-import { writeCatalogColumns } from "@/lib/inventory/catalog-preferences";
+-
+-export async function saveCatalogColumns(hiddenColumns: unknown) {
+-  if (!isDevelopment()) return "Column preferences are unavailable.";
+-  if (!Array.isArray(hiddenColumns) || hiddenColumns.length > selectableColumns.length || !hiddenColumns.every(isCatalogColumnKey)) {
+-    return "Invalid column preferences.";
+-  }
+-
+-  try {
+-    await writeCatalogColumns([...new Set(hiddenColumns)]);
+-  } catch {
+-    return "Could not save column preferences. Check that migration 003 is applied.";
+-  }
+-  revalidatePath("/inventory/medicines");
+-  return null;
+-}
++"use server";
++
++import { revalidatePath } from "next/cache";
++import { isDevelopment } from "@/lib/db/development";
++import { readCatalogFeatures } from "@/lib/features/settings";
++import { catalogColumns, type CatalogView, type CatalogColumnKey } from "@/lib/inventory/catalog-columns";
++import { writeCatalogColumns } from "@/lib/inventory/catalog-preferences";
++
++export async function saveCatalogColumns(view: CatalogView, hiddenColumns: unknown) {
++  if (!isDevelopment()) return "Column preferences are unavailable.";
++  if (view !== "medicines" && view !== "stock") return "Invalid inventory view.";
++  const allowed = catalogColumns(view);
++  if (!Array.isArray(hiddenColumns) || hiddenColumns.length > allowed.length ||
++    !hiddenColumns.every((key): key is CatalogColumnKey => allowed.some((column) => column.key === key))) {
++    return "Invalid column preferences.";
++  }
++
++  try {
++    const flags = await readCatalogFeatures();
++    if (!(view === "stock" ? flags.stock_management : flags.medicine_catalog)) return "Contact your administrator for access.";
++    await writeCatalogColumns([...new Set(hiddenColumns)], view);
++  } catch {
++    return "Could not save column preferences. Check your database connection.";
++  }
++  revalidatePath(`/inventory/${view}`);
++  return null;
++}
+diff --git a/src/app/(dashboard)/inventory/page.tsx b/src/app/(dashboard)/inventory/page.tsx
+index 11cbb92..b69116f 100644
+--- a/src/app/(dashboard)/inventory/page.tsx
++++ b/src/app/(dashboard)/inventory/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function InventoryPage() {
+-  redirect("/inventory/medicines");
++export default async function InventoryPage() {
++  redirect(await moduleLanding("/inventory", "/inventory/medicines"));
+ }
+diff --git a/src/app/(dashboard)/inventory/stock/actions.ts b/src/app/(dashboard)/inventory/stock/actions.ts
+index a6996a9..8278c34 100644
+--- a/src/app/(dashboard)/inventory/stock/actions.ts
++++ b/src/app/(dashboard)/inventory/stock/actions.ts
+@@ -24,7 +24,7 @@ export async function saveStockLevels(raw: unknown) {
+   const { medicineId, warehouseId, previous, quantity, threshold, status } = parsed.data;
+   try {
+     const flags = await readCatalogFeatures();
+-    if (!flags.stock_management || !flags.medicine_catalog) return "Stock Levels management is disabled.";
++    if (!flags.stock_management) return "Stock Levels management is disabled.";
+     const { sql, distributor } = developmentConnection();
+     const [row] = await sql`
+       SELECT manage_medicine_stock(${distributor}, ${medicineId}, ${warehouseId},
+diff --git a/src/app/(dashboard)/inventory/stock/page.tsx b/src/app/(dashboard)/inventory/stock/page.tsx
+index 16a68b0..265dd7f 100644
+--- a/src/app/(dashboard)/inventory/stock/page.tsx
++++ b/src/app/(dashboard)/inventory/stock/page.tsx
+@@ -3,6 +3,8 @@ import { isDevelopment } from "@/lib/db/development";
+ import { readCatalogFeatures } from "@/lib/features/settings";
+ import { readCatalog } from "@/lib/inventory/catalog";
+ import { readWarehouseStock } from "@/lib/inventory/warehouse-stock";
++import { readCatalogColumns } from "@/lib/inventory/catalog-preferences";
++import { defaultStockHiddenColumns } from "@/lib/inventory/catalog-columns";
+ import MedicinesCatalog from "../medicines/medicines-catalog";
+ 
+ export const dynamic = "force-dynamic";
+@@ -11,8 +13,10 @@ export default async function StockPage() {
+   if (!isDevelopment()) notFound();
+ 
+   const flags = await readCatalogFeatures();
+-  if (!flags.stock_management || !flags.medicine_catalog) notFound();
++  if (!flags.stock_management) notFound();
+ 
+-  const [catalog, stockEditor] = await Promise.all([readCatalog(), readWarehouseStock()]);
+-  return <MedicinesCatalog {...catalog} imagesEnabled={flags.medicine_images} savedHiddenColumns={[]} stockEditor={stockEditor} />;
++  const [catalog, stockEditor, savedHiddenColumns] = await Promise.all([
++    readCatalog(), readWarehouseStock(), readCatalogColumns("stock").catch(() => defaultStockHiddenColumns),
++  ]);
++  return <MedicinesCatalog {...catalog} imagesEnabled={flags.medicine_images} savedHiddenColumns={savedHiddenColumns} stockEditor={stockEditor} />;
+ }
+diff --git a/src/app/(dashboard)/layout.tsx b/src/app/(dashboard)/layout.tsx
+index cee9da7..0b1585c 100644
+--- a/src/app/(dashboard)/layout.tsx
++++ b/src/app/(dashboard)/layout.tsx
+@@ -1,15 +1,5 @@
+ import AppLayout from "@/components/layout/AppLayout";
+-import { ProjectSettings } from "@/components/providers/ProjectSettings";
+-import { isDevelopment } from "@/lib/db/development";
+-import { readFeatureSettings } from "@/lib/features/settings";
+-import { defaultCurrency } from "@/lib/settings/currencies";
+ 
+-export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
+-  const project = isDevelopment() ? await readFeatureSettings().catch(() => null) : null;
+-
+-  return (
+-    <ProjectSettings stockManagement={Boolean(project?.settings.medicine_catalog && project.settings.stock_management)} currency={project?.currency ?? defaultCurrency} medicineHistory={project?.settings.medicine_history ?? false}>
+-      <AppLayout>{children}</AppLayout>
+-    </ProjectSettings>
+-  );
++export default function DashboardLayout({ children }: { children: React.ReactNode }) {
++  return <AppLayout>{children}</AppLayout>;
+ }
+diff --git a/src/app/(dashboard)/notifications/page.tsx b/src/app/(dashboard)/notifications/page.tsx
+index 91ffae0..bf92856 100644
+--- a/src/app/(dashboard)/notifications/page.tsx
++++ b/src/app/(dashboard)/notifications/page.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { useFeatureAccess } from "@/components/providers/ProjectSettings";
+ import { useState } from "react";
+ import { cn, formatDateTime } from "@/lib/utils";
+ import { Button } from "@/components/ui/button";
+@@ -43,11 +44,18 @@ const typeColors: Record<string, string> = {
+   system: "bg-primary/10 text-primary",
+ };
+ 
++const sourceRoutes: Record<string, string> = {
++  expiry: "/inventory/expiry", "low-stock": "/inventory/stock", sale: "/sales/all", purchase: "/purchases/all",
++};
++
+ export default function NotificationsPage() {
++  const access = useFeatureAccess();
++  const canRead = (type: string) => !sourceRoutes[type] || access(sourceRoutes[type]) === "available";
+   const [notifications, setNotifications] = useState(notificationsData);
+   const [filter, setFilter] = useState("all");
+ 
+-  const filtered = notifications.filter((n) => {
++  const visible = notifications.filter((n) => canRead(n.type));
++  const filtered = visible.filter((n) => {
+     if (filter === "all") return true;
+     if (filter === "unread") return !n.read;
+     return n.type === filter;
+@@ -65,7 +73,7 @@ export default function NotificationsPage() {
+     setNotifications((prev) => prev.filter((n) => n.id !== id));
+   };
+ 
+-  const unreadCount = notifications.filter((n) => !n.read).length;
++  const unreadCount = visible.filter((n) => !n.read).length;
+ 
+   return (
+     <div className="space-y-6">
+@@ -81,7 +89,7 @@ export default function NotificationsPage() {
+       </div>
+ 
+       <div className="flex flex-wrap gap-2">
+-        {["all", "unread", "expiry", "low-stock", "sale", "purchase", "system"].map((f) => (
++        {["all", "unread", "expiry", "low-stock", "sale", "purchase", "system"].filter(canRead).map((f) => (
+           <button key={f} onClick={() => setFilter(f)} className={cn("px-3 py-1.5 text-xs font-medium rounded-full transition-colors capitalize", filter === f ? "bg-accent text-accent-foreground" : "bg-muted text-muted-foreground hover:bg-muted/80")}>
+             {f === "all" ? "All" : f.replace("-", " ")}
+           </button>
+diff --git a/src/app/(dashboard)/prescriptions/details/page.tsx b/src/app/(dashboard)/prescriptions/details/page.tsx
+index e048481..8a4be9b 100644
+--- a/src/app/(dashboard)/prescriptions/details/page.tsx
++++ b/src/app/(dashboard)/prescriptions/details/page.tsx
+@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
+ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+ import { toast } from "sonner";
+ import { ArrowLeft, Printer, Download, FileText, User, Stethoscope, Calendar, Pill, CheckCircle, Clock, Receipt, FileSpreadsheet } from "lucide-react";
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ 
+ interface PrescriptionMedicine {
+   id: string;
+diff --git a/src/app/(dashboard)/prescriptions/page.tsx b/src/app/(dashboard)/prescriptions/page.tsx
+index 36cae42..bac6292 100644
+--- a/src/app/(dashboard)/prescriptions/page.tsx
++++ b/src/app/(dashboard)/prescriptions/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function PrescriptionsPage() {
+-  redirect("/prescriptions/all");
++export default async function PrescriptionsPage() {
++  redirect(await moduleLanding("/prescriptions", "/prescriptions/all"));
+ }
+diff --git a/src/app/(dashboard)/profile/image-actions.ts b/src/app/(dashboard)/profile/image-actions.ts
+index 280282a..c076aa6 100644
+--- a/src/app/(dashboard)/profile/image-actions.ts
++++ b/src/app/(dashboard)/profile/image-actions.ts
+@@ -3,6 +3,8 @@
+ import { randomUUID } from "node:crypto";
+ import { revalidatePath } from "next/cache";
+ import { developmentConnection, isDevelopment } from "@/lib/db/development";
++import { readFeatureSettings } from "@/lib/features/settings";
++import { routeFeatureState } from "@/lib/features/definitions";
+ import { currentDistributorId, discardUploads, ImageUploadError, uploadImage, validateImage } from "@/lib/media/imagekit";
+ import { currentImageProfile, profileImageCookie } from "@/lib/media/profile-images";
+ 
+@@ -13,6 +15,7 @@ export async function saveProfileImage(form: FormData) {
+ 
+   let asset: Awaited<ReturnType<typeof uploadImage>> | undefined;
+   try {
++    if (routeFeatureState("/profile", (await readFeatureSettings()).policies) !== "available") return { error: "Contact your administrator for profile access." };
+     const extension = await validateImage(file);
+     const { store, profileId } = await currentImageProfile();
+     const id = profileId ?? randomUUID();
+@@ -39,6 +42,7 @@ export async function saveProfileImage(form: FormData) {
+ export async function removeProfileImage() {
+   if (!isDevelopment()) return "Profile photo changes are available in local development.";
+   try {
++    if (routeFeatureState("/profile", (await readFeatureSettings()).policies) !== "available") return "Contact your administrator for profile access.";
+     const { profileId } = await currentImageProfile();
+     if (!profileId) return null;
+     const { sql, distributor } = developmentConnection();
+diff --git a/src/app/(dashboard)/purchases/page.tsx b/src/app/(dashboard)/purchases/page.tsx
+index a4cbf50..d20e6d4 100644
+--- a/src/app/(dashboard)/purchases/page.tsx
++++ b/src/app/(dashboard)/purchases/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function PurchasesPage() {
+-  redirect("/purchases/orders");
++export default async function PurchasesPage() {
++  redirect(await moduleLanding("/purchases", "/purchases/orders"));
+ }
+diff --git a/src/app/(dashboard)/reports/page.tsx b/src/app/(dashboard)/reports/page.tsx
+index 6d5f780..4c3c931 100644
+--- a/src/app/(dashboard)/reports/page.tsx
++++ b/src/app/(dashboard)/reports/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function ReportsPage() {
+-  redirect("/reports/sales");
++export default async function ReportsPage() {
++  redirect(await moduleLanding("/reports", "/reports/sales"));
+ }
+diff --git a/src/app/(dashboard)/sales/all/page.tsx b/src/app/(dashboard)/sales/all/page.tsx
+index c83f5d3..ff3cc08 100644
+--- a/src/app/(dashboard)/sales/all/page.tsx
++++ b/src/app/(dashboard)/sales/all/page.tsx
+@@ -1,5 +1,7 @@
+ "use client";
+ 
++import FeatureLink from "@/components/ui/feature-link";
++
+ import { SearchInput } from "@/components/ui/search-input";
+ import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+ import { useState } from "react";
+@@ -102,7 +104,7 @@ export default function AllSalesPage() {
+         </div>
+         <div className="flex gap-2">
+           <Button variant="outline" size="sm"><Download className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Export</span></Button>
+-          <Button asChild size="sm"><a href="/sales/pos">New Sale</a></Button>
++          <Button asChild size="sm"><FeatureLink href="/sales/pos">New Sale</FeatureLink></Button>
+         </div>
+       </div>
+ 
+diff --git a/src/app/(dashboard)/sales/page.tsx b/src/app/(dashboard)/sales/page.tsx
+index cf2fd87..80f9bab 100644
+--- a/src/app/(dashboard)/sales/page.tsx
++++ b/src/app/(dashboard)/sales/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function SalesPage() {
+-  redirect("/sales/pos");
++export default async function SalesPage() {
++  redirect(await moduleLanding("/sales", "/sales/pos"));
+ }
+diff --git a/src/app/(dashboard)/sales/pos/pos-client.tsx b/src/app/(dashboard)/sales/pos/pos-client.tsx
+index 20a8fad..fd3c431 100644
+--- a/src/app/(dashboard)/sales/pos/pos-client.tsx
++++ b/src/app/(dashboard)/sales/pos/pos-client.tsx
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ import { SearchInput } from "@/components/ui/search-input";
+-import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
++import { useCurrencyFormatter, useMedicineImages } from "@/components/providers/ProjectSettings";
+ import { useState, useRef, useEffect, useCallback } from "react";
+ import { cn } from "@/lib/utils";
+ import { Button } from "@/components/ui/button";
+@@ -164,6 +164,7 @@ function printThermalReceipt(invoiceNumber: string, cart: CartItem[], subtotal:
+ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
+   const categories = ["All", ...new Set(medicines.map(({ category }) => category))];
+   const formatCurrency = useCurrencyFormatter();
++  const imagesEnabled = useMedicineImages();
+   const searchRef = useRef<HTMLInputElement>(null);
+   const videoRef = useRef<HTMLVideoElement>(null);
+   const streamRef = useRef<MediaStream | null>(null);
+@@ -510,9 +511,9 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
+                       </span>
+                     </div>
+                   )}
+-                  <div className="w-full aspect-square rounded-xl overflow-hidden mb-3 bg-muted/50">
++                  {imagesEnabled && <div className="w-full aspect-square rounded-xl overflow-hidden mb-3 bg-muted/50">
+                     <img src={med.image} alt={med.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+-                  </div>
++                  </div>}
+                   <p className="text-[13px] font-semibold text-foreground truncate leading-tight">{med.name}</p>
+                   <p className="text-[10px] text-muted-foreground mt-0.5">{med.unit} &middot; {med.category}</p>
+                   <div className="flex items-end justify-between mt-2">
+@@ -678,9 +679,9 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
+             cart.map((item) => (
+               <div key={item.id} className="group p-3 rounded-xl bg-muted/30 border border-border/50 hover:border-border transition-colors">
+                 <div className="flex items-start gap-3">
+-                  <div className="w-11 h-11 rounded-lg overflow-hidden bg-muted shrink-0">
++                  {imagesEnabled && <div className="w-11 h-11 rounded-lg overflow-hidden bg-muted shrink-0">
+                     <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
+-                  </div>
++                  </div>}
+                   <div className="flex-1 min-w-0">
+                     <div className="flex items-start justify-between gap-2">
+                       <p className="text-[13px] font-semibold text-foreground truncate">{item.name}</p>
+diff --git a/src/app/(dashboard)/settings/page.tsx b/src/app/(dashboard)/settings/page.tsx
+index 13bc5f6..156a154 100644
+--- a/src/app/(dashboard)/settings/page.tsx
++++ b/src/app/(dashboard)/settings/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function SettingsPage() {
+-  redirect("/settings/general");
++export default async function SettingsPage() {
++  redirect(await moduleLanding("/settings", "/settings/general"));
+ }
+diff --git a/src/app/(dashboard)/staff/page.tsx b/src/app/(dashboard)/staff/page.tsx
+index c5ebd42..ab83c99 100644
+--- a/src/app/(dashboard)/staff/page.tsx
++++ b/src/app/(dashboard)/staff/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from "next/navigation";
++import { moduleLanding } from "@/lib/features/landing";
+ 
+-export default function StaffPage() {
+-  redirect("/staff/members");
++export default async function StaffPage() {
++  redirect(await moduleLanding("/staff", "/staff/members"));
+ }
+diff --git a/src/app/layout.tsx b/src/app/layout.tsx
+index f471ff0..1b815d2 100644
+--- a/src/app/layout.tsx
++++ b/src/app/layout.tsx
+@@ -1,3 +1,6 @@
++import { ProjectSettings } from "@/components/providers/ProjectSettings";
++import { readProjectSettings } from "@/lib/features/settings";
++import { defaultCurrency } from "@/lib/settings/currencies";
+ import type { Metadata, Viewport } from "next";
+ import { Plus_Jakarta_Sans } from "next/font/google";
+ import "./globals.css";
+@@ -89,11 +92,12 @@ export const viewport: Viewport = {
+   ],
+ };
+ 
+-export default function RootLayout({
++export default async function RootLayout({
+   children,
+ }: {
+   children: React.ReactNode;
+ }) {
++  const project = await readProjectSettings().catch(() => null);
+   return (
+     <html lang="en" className={`${plusJakarta.variable} h-full`} suppressHydrationWarning>
+       <head>
+@@ -101,7 +105,9 @@ export default function RootLayout({
+       </head>
+       <body className="min-h-full">
+         <ThemeProvider>
+-          {children}
++          <ProjectSettings currency={project?.currency ?? defaultCurrency} policies={project?.policies ?? {}}>
++            {children}
++          </ProjectSettings>
+         </ThemeProvider>
+         <Toaster position="top-right" richColors closeButton />
+       </body>
+diff --git a/src/app/sitemap.ts b/src/app/sitemap.ts
+index 5d86928..d881afd 100644
+--- a/src/app/sitemap.ts
++++ b/src/app/sitemap.ts
+@@ -1,8 +1,10 @@
++import { routeFeatureState } from "@/lib/features/definitions";
++import { readProjectSettings } from "@/lib/features/settings";
+ import type { MetadataRoute } from "next";
+ 
+ const BASE_URL = "https://pharmadev.net";
+ 
+-export default function sitemap(): MetadataRoute.Sitemap {
++export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+   const now = new Date();
+ 
+   const staticPages = [
+@@ -76,5 +78,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
+     priority: 0.6,
+   }));
+ 
+-  return [...staticPages, ...dashboardSitemap];
++  const project = await readProjectSettings().catch(() => null);
++  return [...staticPages, ...dashboardSitemap].filter(({ url }) => routeFeatureState(new URL(url).pathname, project?.policies ?? {}) === "available");
+ }
+diff --git a/src/app/superAdmin/actions.ts b/src/app/superAdmin/actions.ts
+index f015199..3fae6fd 100644
+--- a/src/app/superAdmin/actions.ts
++++ b/src/app/superAdmin/actions.ts
+@@ -2,17 +2,18 @@
+ 
+ import { revalidatePath } from "next/cache";
+ import { developmentConnection, isDevelopment } from "@/lib/db/development";
+-import { isFeatureKey } from "@/lib/features/definitions";
++import { findFeature } from "@/lib/features/definitions";
+ import { currencies } from "@/lib/settings/currencies";
+ import { writeFeatureSetting } from "@/lib/features/settings";
+ 
+-export async function setFeatureEnabled(key: unknown, enabled: unknown) {
+-  if (!isDevelopment() || !isFeatureKey(key) || typeof enabled !== "boolean") {
++export async function setFeaturePolicy(key: unknown, field: unknown, value: unknown) {
++  const feature = findFeature(key);
++  if (!isDevelopment() || !feature || (field !== "hidden" && field !== "enabled") || typeof value !== "boolean") {
+     return "This setting could not be changed.";
+   }
+ 
+   try {
+-    await writeFeatureSetting(key, enabled);
++    await writeFeatureSetting(feature.key, field, value);
+   } catch {
+     return "Could not save the feature setting. Check your database connection and try again.";
+   }
+diff --git a/src/app/superAdmin/feature-toggle.tsx b/src/app/superAdmin/feature-toggle.tsx
+index ccc9079..0d48f29 100644
+--- a/src/app/superAdmin/feature-toggle.tsx
++++ b/src/app/superAdmin/feature-toggle.tsx
+@@ -2,35 +2,40 @@
+ 
+ import { useState, useTransition } from "react";
+ import { Switch } from "@/components/ui/switch";
+-import type { FeatureKey } from "@/lib/features/definitions";
+-import { setFeatureEnabled } from "./actions";
++import { setFeaturePolicy } from "./actions";
++import type { FeaturePolicy, FeatureState } from "@/lib/features/definitions";
+ 
+-export default function FeatureToggle({ featureKey, enabled }: { featureKey: FeatureKey; enabled: boolean }) {
++export default function FeatureToggle({ featureKey, label, policy, state }: {
++  featureKey: string; label: string; policy: FeaturePolicy; state: FeatureState;
++}) {
+   const [pending, startTransition] = useTransition();
+-  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
++  const [message, setMessage] = useState("");
+ 
+-  function update(next: boolean) {
+-    setMessage(null);
++  function save(field: "hidden" | "enabled", value: boolean) {
++    setMessage("");
+     startTransition(async () => {
+       try {
+-        const error = await setFeatureEnabled(featureKey, next);
+-        setMessage(error ? { text: error, error: true } : { text: "Saved", error: false });
++        setMessage(await setFeaturePolicy(featureKey, field, value) ?? "");
+       } catch {
+-        setMessage({ text: "The request failed. Try again.", error: true });
++        setMessage("Could not save this setting. Try again.");
+       }
+     });
+   }
+ 
+   return (
+-    <div className="space-y-1 sm:text-right">
+-      <div className="flex items-center gap-3 sm:justify-end">
+-        <span id={`${featureKey}-status`} className="text-sm text-muted-foreground">
+-          {pending ? "Saving…" : enabled ? "Enabled" : "Disabled"}
+-        </span>
+-        <Switch checked={enabled} disabled={pending} onCheckedChange={update}
+-          aria-labelledby={`${featureKey}-label`} aria-describedby={`${featureKey}-description ${featureKey}-status`} />
++    <div className="min-w-0 space-y-1.5">
++      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:justify-end">
++        <span aria-live="polite" className="text-xs capitalize text-muted-foreground">{pending ? "Saving…" : state}</span>
++        <label className="inline-flex min-h-8 items-center gap-2 text-sm">
++          <span>Hide</span>
++          <Switch aria-label={`Hide ${label}`} checked={policy.hidden} disabled={pending} onCheckedChange={(value) => save("hidden", value)} />
++        </label>
++        <label className="inline-flex min-h-8 items-center gap-2 text-sm">
++          <span>Disable</span>
++          <Switch aria-label={`Disable ${label}`} checked={!policy.enabled} disabled={pending} onCheckedChange={(value) => save("enabled", !value)} />
++        </label>
+       </div>
+-      {message && <p role={message.error ? "alert" : "status"} className={`text-xs ${message.error ? "text-destructive" : "text-muted-foreground"}`}>{message.text}</p>}
++      {message && <p role="alert" className="text-xs text-destructive sm:text-right">{message}</p>}
+     </div>
+   );
+ }
+diff --git a/src/app/superAdmin/page.tsx b/src/app/superAdmin/page.tsx
+index 0d9d3c8..a919d55 100644
+--- a/src/app/superAdmin/page.tsx
++++ b/src/app/superAdmin/page.tsx
+@@ -1,9 +1,9 @@
+ import type { Metadata } from "next";
+ import Link from "next/link";
+-import { Pill, SlidersHorizontal } from "lucide-react";
++import { ChevronDown, Pill, SlidersHorizontal } from "lucide-react";
+ import { notFound } from "next/navigation";
+ import { isDevelopment } from "@/lib/db/development";
+-import { features, type FeatureKey } from "@/lib/features/definitions";
++import { featureGroups, featurePolicy, featureState } from "@/lib/features/definitions";
+ import { readFeatureSettings } from "@/lib/features/settings";
+ import CurrencySettings from "./currency-settings";
+ import FeatureToggle from "./feature-toggle";
+@@ -45,20 +45,38 @@ export default async function SuperAdminPage() {
+         </header>
+         {dashboard && <CurrencySettings currency={dashboard.currency} />}
+         {dashboard ? (
+-          <ul className="divide-y divide-border rounded-xl border border-border bg-card">
+-            {(Object.keys(features) as FeatureKey[]).map((key) => (
+-              <li key={key} className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+-                <div>
+-                  <h2 id={`${key}-label`} className="text-sm font-semibold">{features[key].label}</h2>
+-                  <p id={`${key}-description`} className="mt-1 text-sm text-muted-foreground">{features[key].description}</p>
++          <section aria-label="Module access" className="space-y-3">
++            <p className="text-sm leading-relaxed text-muted-foreground">Hide removes a feature from navigation and blocks its URL. Disable leaves the entry visible and directs users to their administrator. Module settings apply to their subfeatures.</p>
++            {featureGroups.map(({ feature, children }) => (
++              <article key={feature.key} className="rounded-xl border border-border bg-card">
++                <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
++                  <h2 className="font-semibold">{feature.label}</h2>
++                  <FeatureToggle featureKey={feature.key} label={feature.label} policy={featurePolicy(feature.key, dashboard.policies)}
++                    state={featureState(feature.key, dashboard.policies)} />
+                 </div>
+-                <FeatureToggle featureKey={key} enabled={dashboard.settings[key]} />
+-              </li>
++                {children.length > 0 && (
++                  <details className="group border-t border-border">
++                    <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-medium text-primary hover:bg-muted/50 sm:px-5">
++                      Subfeatures <ChevronDown aria-hidden className="size-4 transition-transform group-open:rotate-180" />
++                    </summary>
++                    <ul className="divide-y divide-border border-t border-border">
++                      {children.map((child) => (
++                        <li key={child.key} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
++                          <div><h3 className="text-sm font-medium">{child.label}</h3>
++                            {child.description && <p className="mt-0.5 text-xs text-muted-foreground">{child.description}</p>}</div>
++                          <FeatureToggle featureKey={child.key} label={child.label} policy={featurePolicy(child.key, dashboard.policies)}
++                            state={featureState(child.key, dashboard.policies)} />
++                        </li>
++                      ))}
++                    </ul>
++                  </details>
++                )}
++              </article>
+             ))}
+-          </ul>
++          </section>
+         ) : (
+           <p role="alert" className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
+-            Could not load feature settings. Check the configured distributor and database connection, and apply migration 002 if it is still pending.
++            Could not load feature settings. Check the configured distributor and database connection, and apply migration 007 if it is still pending.
+           </p>
+         )}
+       </main>
+diff --git a/src/components/charts/SalesChart.tsx b/src/components/charts/SalesChart.tsx
+index 85085b7..67e634a 100644
+--- a/src/components/charts/SalesChart.tsx
++++ b/src/components/charts/SalesChart.tsx
+@@ -23,11 +23,12 @@ interface ChartData {
+ 
+ interface SalesChartProps {
+   data: ChartData[];
++  showPurchases?: boolean;
+ }
+ 
+ const periods = ["Daily", "Weekly", "Monthly", "Yearly"];
+ 
+-export default function SalesChart({ data }: SalesChartProps) {
++export default function SalesChart({ data, showPurchases = true }: SalesChartProps) {
+   const formatCurrency = useCurrencyFormatter();
+   const [activePeriod, setActivePeriod] = useState("Monthly");
+   const { theme } = useTheme();
+@@ -38,10 +39,10 @@ export default function SalesChart({ data }: SalesChartProps) {
+       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4 sm:mb-6">
+         <div>
+           <h3 className="font-semibold text-foreground">
+-            Sales & Purchase Overview
++            {showPurchases ? "Sales & Purchase Overview" : "Sales Overview"}
+           </h3>
+           <p className="text-sm text-muted-foreground mt-0.5">
+-            Revenue and expenditure comparison
++            {showPurchases ? "Revenue and expenditure comparison" : "Sales revenue over time"}
+           </p>
+         </div>
+         <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
+@@ -109,7 +110,7 @@ export default function SalesChart({ data }: SalesChartProps) {
+               fillOpacity={1}
+               fill="url(#colorSales)"
+             />
+-            <Area
++            {showPurchases && <Area
+               type="monotone"
+               dataKey="purchases"
+               name="Purchase Expenditure"
+@@ -117,7 +118,7 @@ export default function SalesChart({ data }: SalesChartProps) {
+               strokeWidth={2}
+               fillOpacity={1}
+               fill="url(#colorPurchases)"
+-            />
++            />}
+           </AreaChart>
+         </ResponsiveContainer>
+       </div>
+diff --git a/src/components/dashboard/QuickActions.tsx b/src/components/dashboard/QuickActions.tsx
+index f223076..ef036a8 100644
+--- a/src/components/dashboard/QuickActions.tsx
++++ b/src/components/dashboard/QuickActions.tsx
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+-import Link from "next/link";
++import { useFeatureAccess } from "@/components/providers/ProjectSettings";
++import Link from "@/components/ui/feature-link";
+ import {
+   ShoppingCart,
+   Pill,
+@@ -50,11 +51,14 @@ const actions = [
+ ];
+ 
+ export default function QuickActions() {
++  const access = useFeatureAccess();
++  const visibleActions = actions.filter(({ href }) => access(href) !== "hidden");
++  if (!visibleActions.length) return null;
+   return (
+     <div className="bg-card rounded-xl border border-border p-5">
+       <h3 className="font-semibold text-foreground mb-4">Quick Actions</h3>
+       <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+-        {actions.map((action) => (
++        {visibleActions.map((action) => (
+           <Link
+             key={action.label}
+             href={action.href}
+@@ -67,6 +71,7 @@ export default function QuickActions() {
+             </div>
+             <span className="text-xs font-medium text-foreground text-center leading-tight">
+               {action.label}
++              {access(action.href) === "disabled" && <span className="mt-0.5 block text-[11px] text-muted-foreground">Contact admin</span>}
+             </span>
+           </Link>
+         ))}
+diff --git a/src/components/dashboard/TopSellingMedicines.tsx b/src/components/dashboard/TopSellingMedicines.tsx
+index b3bfc12..4015815 100644
+--- a/src/components/dashboard/TopSellingMedicines.tsx
++++ b/src/components/dashboard/TopSellingMedicines.tsx
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
++import { useCurrencyFormatter, useMedicineImages } from "@/components/providers/ProjectSettings";
+ import Image from "next/image";
+ import { cn } from "@/lib/utils";
+ 
+@@ -22,6 +22,7 @@ export default function TopSellingMedicines({
+   medicines,
+ }: TopSellingMedicinesProps) {
+   const formatCurrency = useCurrencyFormatter();
++  const imagesEnabled = useMedicineImages();
+   return (
+     <div className="bg-card rounded-xl border border-border overflow-hidden">
+       <div className="px-5 py-4 border-b border-border">
+@@ -39,7 +40,7 @@ export default function TopSellingMedicines({
+             <span className="text-xs font-medium text-muted-foreground w-5 shrink-0">
+               #{index + 1}
+             </span>
+-            <div className="w-10 h-10 rounded-lg bg-muted/50 flex items-center justify-center shrink-0 overflow-hidden">
++            {imagesEnabled && <div className="w-10 h-10 rounded-lg bg-muted/50 flex items-center justify-center shrink-0 overflow-hidden">
+               <Image
+                 src={med.image}
+                 alt={med.name}
+@@ -47,7 +48,7 @@ export default function TopSellingMedicines({
+                 height={40}
+                 className="w-full h-full object-contain"
+               />
+-            </div>
++            </div>}
+             <div className="flex-1 min-w-0">
+               <p className="text-sm font-medium text-foreground truncate">
+                 {med.name}
+diff --git a/src/components/layout/AppHeader.tsx b/src/components/layout/AppHeader.tsx
+index 02681ca..efe673a 100644
+--- a/src/components/layout/AppHeader.tsx
++++ b/src/components/layout/AppHeader.tsx
+@@ -1,9 +1,10 @@
+ "use client";
+ 
++import { useFeatureAccess } from "@/components/providers/ProjectSettings";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { useState } from "react";
+ import { usePathname } from "next/navigation";
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import Image from "next/image";
+ import {
+   Menu,
+@@ -91,6 +92,11 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+   const [notificationsOpen, setNotificationsOpen] = useState(false);
+   const [userMenuOpen, setUserMenuOpen] = useState(false);
+ 
++  const access = useFeatureAccess();
++  const notifications = access("/notifications");
++  const profile = access("/profile");
++  const userMenuVisible = ["/profile", "/settings/general", "/settings/payment", "/help", "/login"].some((path) => access(path) !== "hidden");
++
+   const segments = pathname.split("/").filter(Boolean);
+   const breadcrumbs = segments.map((segment, index) => ({
+     label: breadcrumbMap[segment] || segment,
+@@ -139,7 +145,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+ 
+       {/* Search */}
+       <div className="relative hidden sm:block flex-1 max-w-md">
+-        <SearchInput placeholder="Search medicines, sales..." aria-label="Search medicines, sales, and more" />
++        <SearchInput placeholder="Search PharmaDev…" aria-label="Search PharmaDev" />
+       </div>
+ 
+       {/* Mobile search */}
+@@ -162,7 +168,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+           />
+           <div className="fixed top-0 left-0 right-0 z-50 p-4 bg-card border-b border-border sm:hidden" role="dialog" aria-label="Search">
+             <div className="relative">
+-              <SearchInput placeholder="Search medicines, sales..." aria-label="Search medicines, sales, and more" autoFocus />
++              <SearchInput placeholder="Search PharmaDev…" aria-label="Search PharmaDev" autoFocus />
+               <button
+                 onClick={() => setSearchOpen(false)}
+                 className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+@@ -189,9 +195,12 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+         )}
+       </button>
+ 
+-      {/* Notifications */}
+-      <div className="relative">
++      {notifications === "disabled" && (
++        <Link href="/notifications" aria-label="Notifications" className="rounded-lg p-2 text-muted-foreground hover:bg-muted"><Bell className="size-5" /></Link>
++      )}
++      {notifications === "available" && <div className="relative">
+         <button
++          aria-label="Notifications"
+           onClick={() => setNotificationsOpen(!notificationsOpen)}
+           className="relative p-2 rounded-lg hover:bg-muted transition-colors"
+         >
+@@ -215,33 +224,39 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+                 </button>
+               </div>
+               <div className="max-h-80 overflow-y-auto">
+-                <div className="p-4 border-b border-border bg-accent/5">
+-                  <p className="text-sm font-medium text-foreground">
+-                    Low Stock Alert
+-                  </p>
+-                  <p className="text-xs text-muted-foreground mt-1">
+-                    Amoxicillin 500mg is running low (12 units remaining)
+-                  </p>
+-                  <p className="text-xs text-muted-foreground mt-2">2 min ago</p>
+-                </div>
+-                <div className="p-4 border-b border-border">
+-                  <p className="text-sm font-medium text-foreground">
+-                    Expiry Warning
+-                  </p>
+-                  <p className="text-xs text-muted-foreground mt-1">
+-                    5 batches expiring within 30 days
+-                  </p>
+-                  <p className="text-xs text-muted-foreground mt-2">1 hour ago</p>
+-                </div>
+-                <div className="p-4">
+-                  <p className="text-sm font-medium text-foreground">
+-                    New Purchase Order
+-                  </p>
+-                  <p className="text-xs text-muted-foreground mt-1">
+-                    PO-2024-0012 approved by admin
+-                  </p>
+-                  <p className="text-xs text-muted-foreground mt-2">3 hours ago</p>
+-                </div>
++                {access("/inventory/stock") === "available" && (
++                  <div className="p-4 border-b border-border bg-accent/5">
++                    <p className="text-sm font-medium text-foreground">
++                      Low Stock Alert
++                    </p>
++                    <p className="text-xs text-muted-foreground mt-1">
++                      Amoxicillin 500mg is running low (12 units remaining)
++                    </p>
++                    <p className="text-xs text-muted-foreground mt-2">2 min ago</p>
++                  </div>
++                )}
++                {access("/inventory/expiry") === "available" && (
++                  <div className="p-4 border-b border-border">
++                    <p className="text-sm font-medium text-foreground">
++                      Expiry Warning
++                    </p>
++                    <p className="text-xs text-muted-foreground mt-1">
++                      5 batches expiring within 30 days
++                    </p>
++                    <p className="text-xs text-muted-foreground mt-2">1 hour ago</p>
++                  </div>
++                )}
++                {access("/purchases/orders") === "available" && (
++                  <div className="p-4">
++                    <p className="text-sm font-medium text-foreground">
++                      New Purchase Order
++                    </p>
++                    <p className="text-xs text-muted-foreground mt-1">
++                      PO-2024-0012 approved by admin
++                    </p>
++                    <p className="text-xs text-muted-foreground mt-2">3 hours ago</p>
++                  </div>
++                )}
+               </div>
+               <Link
+                 href="/notifications"
+@@ -252,23 +267,22 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+             </div>
+           </>
+         )}
+-      </div>
++      </div>}
+ 
+-      {/* User */}
+-      <div className="relative">
++      {userMenuVisible && <div className="relative">
+         <button
+           onClick={() => setUserMenuOpen(!userMenuOpen)}
+           className="hidden md:flex items-center gap-2 pl-3 border-l border-border hover:bg-muted/50 rounded-lg py-1.5 pr-2 transition-colors"
+         >
+-          <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
++          {profile !== "hidden" ? <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
+             <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={32} height={32} className="w-full h-full object-cover" />
+-          </div>
+-          <div className="hidden lg:block text-left">
++          </div> : <Settings aria-hidden className="size-5 text-muted-foreground" />}
++          {profile !== "hidden" && <div className="hidden lg:block text-left">
+             <p className="text-sm font-medium text-foreground leading-tight">
+               Sarah Mitchell
+             </p>
+             <p className="text-xs text-muted-foreground">Owner</p>
+-          </div>
++          </div>}
+           <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform duration-200", userMenuOpen && "rotate-180")} />
+         </button>
+ 
+@@ -276,12 +290,12 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+         <button
+           onClick={() => setUserMenuOpen(!userMenuOpen)}
+           className="md:hidden p-1 rounded-full overflow-hidden hover:bg-muted transition-colors"
+-          aria-label="User menu"
++          aria-label="Account and settings"
+           type="button"
+         >
+-          <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center">
++          {profile !== "hidden" ? <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center">
+             <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={32} height={32} className="w-full h-full object-cover" />
+-          </div>
++          </div> : <Settings aria-hidden className="size-5 text-muted-foreground" />}
+         </button>
+ 
+         {userMenuOpen && (
+@@ -289,7 +303,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+             <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
+             <div className="absolute right-0 top-full mt-2 w-64 bg-card rounded-xl border border-border shadow-lg z-50 overflow-hidden">
+               {/* User info */}
+-              <div className="p-4 border-b border-border bg-muted/30">
++              {profile !== "hidden" && <div className="p-4 border-b border-border bg-muted/30">
+                 <div className="flex items-center gap-3">
+                   <div className="w-10 h-10 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
+                     <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={40} height={40} className="w-full h-full object-cover" />
+@@ -300,7 +314,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+                     <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-accent/15 text-accent-foreground mt-1">Owner</span>
+                   </div>
+                 </div>
+-              </div>
++              </div>}
+ 
+               {/* Menu items */}
+               <div className="py-2">
+@@ -352,7 +366,7 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+             </div>
+           </>
+         )}
+-      </div>
++      </div>}
+     </header>
+   );
+ }
+diff --git a/src/components/layout/AppSidebar.tsx b/src/components/layout/AppSidebar.tsx
+index 3c5f3c6..9d32b3a 100644
+--- a/src/components/layout/AppSidebar.tsx
++++ b/src/components/layout/AppSidebar.tsx
+@@ -1,8 +1,10 @@
+ "use client";
+ 
++import { availableNavigation, routeFeatureState } from "@/lib/features/definitions";
++
+ import { useProjectSettings } from "@/components/providers/ProjectSettings";
+ import { useState, useEffect } from "react";
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import Image from "next/image";
+ import { usePathname } from "next/navigation";
+ import { cn } from "@/lib/utils";
+@@ -83,7 +85,7 @@ function SidebarNavItem({ item, openMenu, setOpenMenu }: SidebarNavItemProps) {
+ }
+ 
+ export default function AppSidebar() {
+-  const { medicineHistory, stockManagement } = useProjectSettings();
++  const { policies } = useProjectSettings();
+   const pathname = usePathname();
+   const [openMenu, setOpenMenu] = useState<string | null>(null);
+ 
+@@ -120,10 +122,7 @@ export default function AppSidebar() {
+ 
+       {/* Navigation */}
+       <nav className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1 scrollbar-thin">
+-        {navigation.map((item) => ({
+-          ...item,
+-          children: item.children?.filter((child) => (child.href !== "/inventory/medicine-history" || medicineHistory) && (child.href !== "/inventory/stock" || stockManagement)),
+-        })).map((item) => (
++        {availableNavigation(navigation, policies).map((item) => (
+           <SidebarNavItem
+             key={item.href}
+             item={item}
+@@ -147,7 +146,7 @@ export default function AppSidebar() {
+               Pharmacy Owner
+             </p>
+           </div>
+-          <button
++          {routeFeatureState("/login", policies) !== "hidden" && <button
+             onClick={(e) => {
+               e.preventDefault();
+               e.stopPropagation();
+@@ -157,7 +156,7 @@ export default function AppSidebar() {
+             title="Sign Out"
+           >
+             <LogOut className="h-4 w-4" />
+-          </button>
++          </button>}
+         </Link>
+       </div>
+     </aside>
+diff --git a/src/components/layout/MobileSidebar.tsx b/src/components/layout/MobileSidebar.tsx
+index 2b728c1..9bdc4d6 100644
+--- a/src/components/layout/MobileSidebar.tsx
++++ b/src/components/layout/MobileSidebar.tsx
+@@ -1,8 +1,10 @@
+ "use client";
+ 
++import { availableNavigation } from "@/lib/features/definitions";
++
+ import { useProjectSettings } from "@/components/providers/ProjectSettings";
+ import { useState, useEffect } from "react";
+-import Link from "next/link";
++import Link from "@/components/ui/feature-link";
+ import Image from "next/image";
+ import { usePathname } from "next/navigation";
+ import { cn } from "@/lib/utils";
+@@ -96,7 +98,7 @@ function MobileNavItem({
+ }
+ 
+ export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
+-  const { medicineHistory, stockManagement } = useProjectSettings();
++  const { policies } = useProjectSettings();
+   const pathname = usePathname();
+   const [openMenu, setOpenMenu] = useState<string | null>(null);
+ 
+@@ -165,10 +167,7 @@ export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
+ 
+         {/* Navigation — scrollable */}
+         <nav className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1 scrollbar-thin">
+-          {navigation.map((item) => ({
+-          ...item,
+-          children: item.children?.filter((child) => (child.href !== "/inventory/medicine-history" || medicineHistory) && (child.href !== "/inventory/stock" || stockManagement)),
+-        })).map((item) => (
++          {availableNavigation(navigation, policies).map((item) => (
+             <MobileNavItem
+               key={item.href}
+               item={item}
+diff --git a/src/components/providers/ProjectSettings.tsx b/src/components/providers/ProjectSettings.tsx
+index 5b3263d..f1eeb22 100644
+--- a/src/components/providers/ProjectSettings.tsx
++++ b/src/components/providers/ProjectSettings.tsx
+@@ -3,19 +3,29 @@
+ import { createContext, useContext } from "react";
+ import { formatCurrency as formatAmount } from "@/lib/utils";
+ import { defaultCurrency } from "@/lib/settings/currencies";
++import { featureState, routeFeatureState, type FeaturePolicies } from "@/lib/features/definitions";
+ 
+-const SettingsContext = createContext({ currency: defaultCurrency as string, medicineHistory: false, stockManagement: false });
++const SettingsContext = createContext({ currency: defaultCurrency as string, policies: {} as FeaturePolicies });
+ 
+-export function ProjectSettings({ currency, medicineHistory, stockManagement, children }: {
+-  currency: string; medicineHistory: boolean; stockManagement: boolean; children: React.ReactNode;
++export function ProjectSettings({ currency, policies, children }: {
++  currency: string; policies: FeaturePolicies; children: React.ReactNode;
+ }) {
+-  return <SettingsContext.Provider value={{ currency, medicineHistory, stockManagement }}>{children}</SettingsContext.Provider>;
++  return <SettingsContext.Provider value={{ currency, policies }}>{children}</SettingsContext.Provider>;
+ }
+ 
+ export function useProjectSettings() {
+   return useContext(SettingsContext);
+ }
+ 
++export function useFeatureAccess() {
++  const { policies } = useProjectSettings();
++  return (path: string) => routeFeatureState(path, policies);
++}
++
++export function useMedicineImages() {
++  return featureState("medicine_images", useProjectSettings().policies) === "available";
++}
++
+ export function useCurrencyFormatter() {
+   const { currency } = useProjectSettings();
+   return (amount: number) => formatAmount(amount, currency);
+diff --git a/src/components/ui/feature-link.tsx b/src/components/ui/feature-link.tsx
+new file mode 100644
+index 0000000..2c69dae
+--- /dev/null
++++ b/src/components/ui/feature-link.tsx
+@@ -0,0 +1,13 @@
++"use client";
++
++import Link from "next/link";
++import type { ComponentProps } from "react";
++import { routeFeatureFor } from "@/lib/features/definitions";
++import { useFeatureAccess } from "@/components/providers/ProjectSettings";
++
++export default function FeatureLink(props: ComponentProps<typeof Link>) {
++  const access = useFeatureAccess();
++  const path = typeof props.href === "string" ? props.href : props.href.pathname;
++  if (path && access(path) === "hidden") return null;
++  return <Link {...props} prefetch={path && routeFeatureFor(path) ? false : props.prefetch} />;
++}
+diff --git a/src/lib/features/definitions.ts b/src/lib/features/definitions.ts
+index 72d18ba..44f46c2 100644
+--- a/src/lib/features/definitions.ts
++++ b/src/lib/features/definitions.ts
+@@ -1,24 +1,75 @@
+-export const features = {
+-  medicine_catalog: {
+-    label: "Medicines catalog",
+-    description: "Allow viewing medicines and saving medicine details and purchase costs.",
+-  },
+-  medicine_history: {
+-    label: "Medicine History",
+-    description: "Show the inventory record of current and archived medicines.",
+-  },
+-  stock_management: {
+-    label: "Stock Levels management",
+-    description: "Allow staff to view Stock Levels and update warehouse quantities, thresholds and medicine status.",
+-  },
+-  medicine_images: {
+-    label: "Medicine images",
+-    description: "Show images in the Medicines list, Quick View, and medicine details.",
+-  },
+-} as const;
+-
+-export type FeatureKey = keyof typeof features;
+-
+-export function isFeatureKey(key: unknown): key is FeatureKey {
+-  return typeof key === "string" && Object.hasOwn(features, key);
+-}
++import { navigation, type NavItem } from "@/config/navigation";
++
++export type FeaturePolicy = { enabled: boolean; hidden: boolean };
++export type FeaturePolicies = Record<string, FeaturePolicy>;
++export type FeatureState = "available" | "disabled" | "hidden";
++
++type Feature = {
++  key: string;
++  label: string;
++  path?: string;
++  parent?: string;
++  description?: string;
++  initial?: FeaturePolicy;
++};
++
++const special: Record<string, Partial<Feature>> = {
++  "/inventory/medicines": { key: "medicine_catalog" },
++  "/inventory/medicine-history": { key: "medicine_history", initial: { enabled: true, hidden: true } },
++  "/inventory/stock": { key: "stock_management", label: "Stock Levels management" },
++};
++
++function routeFeature({ href, title }: Pick<NavItem, "href" | "title">, parent?: string): Feature {
++  return { path: href, parent, label: title, key: "route" + href.replaceAll(/[/\-]/g, "_"), ...special[href] };
++}
++
++export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard").map((item) => {
++  const feature = routeFeature(item);
++  const children = item.children?.map((child) => routeFeature(child, feature.key)) ?? [];
++  if (item.href === "/auth") children.push(routeFeature({ href: "/reset-password", title: "Reset Password" }, feature.key));
++  if (item.href === "/inventory") children.push({
++    key: "medicine_images", label: "Medicine images", parent: "medicine_catalog",
++    description: "Medicine photos, previews and upload controls.",
++    initial: { enabled: false, hidden: false },
++  });
++  return { feature, children };
++});
++
++const features = featureGroups.flatMap(({ feature, children }) => [feature, ...children]);
++const featuresByKey = new Map(features.map((feature) => [feature.key, feature]));
++const routedFeatures = features.filter((feature) => typeof feature.path === "string")
++  .sort((a, b) => b.path!.length - a.path!.length);
++
++export function findFeature(key: unknown) {
++  return typeof key === "string" ? featuresByKey.get(key) : undefined;
++}
++
++export function routeFeatureFor(path: string) {
++  const pathname = path.split(/[?#]/, 1)[0].replace(/\/+$/, "");
++  return routedFeatures.find(({ path: base }) => pathname === base || pathname.startsWith(base + "/"));
++}
++
++export function featurePolicy(key: string, policies: FeaturePolicies): FeaturePolicy {
++  return policies[key] ?? findFeature(key)?.initial ?? { enabled: true, hidden: false };
++}
++
++export function featureState(key: string, policies: FeaturePolicies): FeatureState {
++  const { enabled, hidden } = featurePolicy(key, policies);
++  const parent = findFeature(key)?.parent;
++  const inherited = parent ? featureState(parent, policies) : "available";
++  if (hidden || inherited === "hidden") return "hidden";
++  return !enabled || inherited === "disabled" ? "disabled" : "available";
++}
++
++export function routeFeatureState(path: string, policies: FeaturePolicies): FeatureState {
++  const feature = routeFeatureFor(path);
++  return feature ? featureState(feature.key, policies) : "available";
++}
++
++export function availableNavigation(items: NavItem[], policies: FeaturePolicies): NavItem[] {
++  return items.flatMap((item) => {
++    const state = routeFeatureState(item.href, policies);
++    if (state === "hidden") return [];
++    return [{ ...item, children: state === "disabled" ? undefined : item.children && availableNavigation(item.children, policies) }];
++  });
++}
+diff --git a/src/lib/features/landing.ts b/src/lib/features/landing.ts
+new file mode 100644
+index 0000000..dd05aec
+--- /dev/null
++++ b/src/lib/features/landing.ts
+@@ -0,0 +1,14 @@
++import "server-only";
++
++import { featureGroups, routeFeatureState } from "./definitions";
++import { readProjectSettings } from "./settings";
++
++export async function moduleLanding(modulePath: string, preferred: string) {
++  const policies = (await readProjectSettings())?.policies ?? {};
++  if (routeFeatureState(preferred, policies) === "available") return preferred;
++  const children = featureGroups.find(({ feature }) => feature.path === modulePath)?.children ?? [];
++  const paths = children.flatMap(({ path }) => path ? [path] : []);
++  return paths.find((path) => routeFeatureState(path, policies) === "available")
++    ?? paths.find((path) => routeFeatureState(path, policies) === "disabled")
++    ?? "/dashboard";
++}
+diff --git a/src/lib/features/settings.ts b/src/lib/features/settings.ts
+index c153033..28c2550 100644
+--- a/src/lib/features/settings.ts
++++ b/src/lib/features/settings.ts
+@@ -1,52 +1,55 @@
+-import "server-only";
+-
+-import { developmentConnection } from "@/lib/db/development";
+-import type { FeatureKey } from "./definitions";
+-
+-function defaults(): Record<FeatureKey, boolean> {
+-  return { medicine_catalog: true, medicine_images: false, medicine_history: false, stock_management: true };
+-}
+-
+-export async function readFeatureSettings() {
+-  const { sql, distributor } = developmentConnection();
+-  const rows = await sql`
+-    SELECT d.name AS distributor_name, d.currency, f.feature_key, f.enabled
+-    FROM distributors d
+-    LEFT JOIN distributor_feature_flags f ON f.distributor_id = d.id
+-    WHERE d.code = ${distributor}
+-  `;
+-
+-  if (!rows.length) throw new Error("Development distributor not found.");
+-  const settings = defaults();
+-  for (const row of rows) {
+-    if (Object.hasOwn(settings, row.feature_key)) {
+-      settings[row.feature_key as FeatureKey] = row.enabled;
+-    }
+-  }
+-  return { distributorName: rows[0].distributor_name as string, currency: rows[0].currency as string, settings };
+-}
+-
+-export async function readCatalogFeatures() {
+-  try {
+-    const { settings } = await readFeatureSettings();
+-    return settings;
+-  } catch (error) {
+-    // Keep the catalog usable on branches that have only applied the first migration.
+-    if (typeof error === "object" && error !== null && "code" in error && error.code === "42P01") {
+-      return defaults();
+-    }
+-    throw error;
+-  }
+-}
+-
+-export async function writeFeatureSetting(key: FeatureKey, enabled: boolean) {
+-  const { sql, distributor } = developmentConnection();
+-  const [setting] = await sql`
+-    INSERT INTO distributor_feature_flags (distributor_id, feature_key, enabled)
+-    SELECT id, ${key}, ${enabled} FROM distributors WHERE code = ${distributor}
+-    ON CONFLICT (distributor_id, feature_key)
+-    DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()
+-    RETURNING enabled
+-  `;
+-  if (!setting) throw new Error("Development distributor not found.");
+-}
++import "server-only";
++
++import { cache } from "react";
++import { developmentConnection, isDevelopment } from "@/lib/db/development";
++import { featureState, findFeature, type FeaturePolicies } from "./definitions";
++
++export const readFeatureSettings = cache(async () => {
++  const { sql, distributor } = developmentConnection();
++  const rows = await sql`
++    SELECT d.name AS distributor_name, d.currency, f.feature_key, f.enabled, f.hidden
++    FROM distributors d
++    LEFT JOIN distributor_feature_flags f ON f.distributor_id = d.id
++    WHERE d.code = ${distributor}
++  `;
++
++  if (!rows.length) throw new Error("Development distributor not found.");
++  const policies: FeaturePolicies = {};
++  for (const row of rows) {
++    const feature = findFeature(row.feature_key);
++    if (feature) policies[feature.key] = { enabled: row.enabled, hidden: row.hidden };
++  }
++  return { distributorName: rows[0].distributor_name as string, currency: rows[0].currency as string, policies };
++});
++
++export const readProjectSettings = cache(async () => {
++  if (!isDevelopment() || !process.env.DATABASE_URL) return null;
++  return readFeatureSettings();
++});
++
++export async function readCatalogFeatures() {
++  const { policies } = await readFeatureSettings();
++  return {
++    medicine_catalog: featureState("medicine_catalog", policies) === "available",
++    medicine_history: featureState("medicine_history", policies) === "available",
++    medicine_images: featureState("medicine_images", policies) === "available",
++    stock_management: featureState("stock_management", policies) === "available",
++  };
++}
++
++export async function writeFeatureSetting(key: string, field: "hidden" | "enabled", value: boolean) {
++  const { sql, distributor } = developmentConnection();
++  const feature = findFeature(key);
++  const initial = feature?.initial ?? { enabled: true, hidden: false };
++  const [setting] = await sql`
++    INSERT INTO distributor_feature_flags (distributor_id, feature_key, enabled, hidden)
++    SELECT id, ${key}, ${field === "enabled" ? value : initial.enabled}, ${field === "hidden" ? value : initial.hidden}
++    FROM distributors WHERE code = ${distributor}
++    ON CONFLICT (distributor_id, feature_key)
++    DO UPDATE SET enabled = CASE WHEN ${field}::text = 'enabled' THEN EXCLUDED.enabled ELSE distributor_feature_flags.enabled END,
++                  hidden = CASE WHEN ${field}::text = 'hidden' THEN EXCLUDED.hidden ELSE distributor_feature_flags.hidden END,
++                  updated_at = now()
++    RETURNING enabled
++  `;
++  if (!setting) throw new Error("Development distributor not found.");
++}
+diff --git a/src/lib/inventory/catalog-columns.ts b/src/lib/inventory/catalog-columns.ts
+index f2e33d1..7aa9034 100644
+--- a/src/lib/inventory/catalog-columns.ts
++++ b/src/lib/inventory/catalog-columns.ts
+@@ -11,6 +11,8 @@ export const selectableColumns = [
+   { key: "selling", label: "Selling price" },
+   { key: "prescription", label: "Prescription required" },
+   { key: "status", label: "Status" },
++  { key: "threshold", label: "Low-stock threshold" },
++  { key: "medicineStatus", label: "Medicine status" },
+ ] as const;
+ 
+ export type CatalogColumnKey = (typeof selectableColumns)[number]["key"];
+@@ -20,3 +22,11 @@ export const defaultHiddenColumns: CatalogColumnKey[] = ["brand", "barcode", "pr
+ export function isCatalogColumnKey(value: unknown): value is CatalogColumnKey {
+   return selectableColumns.some(({ key }) => key === value);
+ }
++
++export type CatalogView = "medicines" | "stock";
++
++export function catalogColumns(view: CatalogView) {
++  return view === "stock" ? selectableColumns : selectableColumns.filter(({ key }) => key !== "threshold" && key !== "medicineStatus");
++}
++
++export const defaultStockHiddenColumns: CatalogColumnKey[] = ["formula", "brand", "barcode", "purchase", "oldPurchase", "selling", "prescription"];
+diff --git a/src/lib/inventory/catalog-preferences.ts b/src/lib/inventory/catalog-preferences.ts
+index 1e4be5c..49b8457 100644
+--- a/src/lib/inventory/catalog-preferences.ts
++++ b/src/lib/inventory/catalog-preferences.ts
+@@ -3,18 +3,19 @@ import "server-only";
+ import { randomUUID } from "node:crypto";
+ import { cookies } from "next/headers";
+ import { developmentConnection } from "@/lib/db/development";
+-import { defaultHiddenColumns, isCatalogColumnKey, type CatalogColumnKey } from "./catalog-columns";
++import { defaultHiddenColumns, defaultStockHiddenColumns, isCatalogColumnKey, type CatalogColumnKey, type CatalogView } from "./catalog-columns";
+ 
+-const profileCookie = "pharmadev-catalog-profile";
++const profileCookies = { medicines: "pharmadev-catalog-profile", stock: "pharmadev-stock-profile" };
+ const profilePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+ 
+ function validProfile(value: string | undefined) {
+   return value && profilePattern.test(value) ? value : undefined;
+ }
+ 
+-export async function readCatalogColumns(): Promise<CatalogColumnKey[]> {
+-  const profile = validProfile((await cookies()).get(profileCookie)?.value);
+-  if (!profile) return defaultHiddenColumns;
++export async function readCatalogColumns(view: CatalogView = "medicines"): Promise<CatalogColumnKey[]> {
++  const defaults = view === "stock" ? defaultStockHiddenColumns : defaultHiddenColumns;
++  const profile = validProfile((await cookies()).get(profileCookies[view])?.value);
++  if (!profile) return defaults;
+ 
+   const { sql, distributor } = developmentConnection();
+   const rows = await sql`
+@@ -23,13 +24,14 @@ export async function readCatalogColumns(): Promise<CatalogColumnKey[]> {
+     JOIN distributors d ON d.id = p.distributor_id
+     WHERE d.code = ${distributor} AND p.profile_id = ${profile}
+   `;
+-  if (!rows.length) return defaultHiddenColumns;
++  if (!rows.length) return defaults;
+ 
+   const hidden: unknown = JSON.parse(rows[0].hidden_columns);
+-  return Array.isArray(hidden) ? hidden.filter(isCatalogColumnKey) : defaultHiddenColumns;
++  return Array.isArray(hidden) ? hidden.filter(isCatalogColumnKey) : defaults;
+ }
+ 
+-export async function writeCatalogColumns(hiddenColumns: CatalogColumnKey[]) {
++export async function writeCatalogColumns(hiddenColumns: CatalogColumnKey[], view: CatalogView) {
++  const profileCookie = profileCookies[view];
+   const cookieStore = await cookies();
+   const existingProfile = validProfile(cookieStore.get(profileCookie)?.value);
+   const profile = existingProfile ?? randomUUID();
+@@ -49,7 +51,7 @@ export async function writeCatalogColumns(hiddenColumns: CatalogColumnKey[]) {
+     cookieStore.set(profileCookie, profile, {
+       httpOnly: true,
+       sameSite: "lax",
+-      path: "/inventory/medicines",
++      path: `/inventory/${view}`,
+       maxAge: 60 * 60 * 24 * 365,
+     });
+   }
+diff --git a/src/lib/inventory/catalog.ts b/src/lib/inventory/catalog.ts
+index 01c872c..cfe15b4 100644
+--- a/src/lib/inventory/catalog.ts
++++ b/src/lib/inventory/catalog.ts
+@@ -1,11 +1,14 @@
+ import "server-only";
+ 
+ import { developmentConnection, isDevelopment } from "@/lib/db/development";
+-import { readCatalogFeatures } from "@/lib/features/settings";
++import { featureState } from "@/lib/features/definitions";
++import { readFeatureSettings } from "@/lib/features/settings";
+ import type { CatalogLookup, CatalogMedicine, MedicineImage } from "./catalog-types";
+ 
+ export async function readCatalog(id?: string, includeArchived = false) {
+   const { sql, distributor } = developmentConnection();
++  const { policies } = await readFeatureSettings();
++  const includeImages = featureState("medicine_images", policies) === "available";
+   const [distributors, rows, options] = await sql.transaction([
+     sql`SELECT currency FROM distributors WHERE code = ${distributor}`,
+     sql`
+@@ -21,7 +24,7 @@ export async function readCatalog(id?: string, includeArchived = false) {
+       LEFT JOIN medicine_types t ON t.code = m.medicine_type_code
+       LEFT JOIN LATERAL (
+         SELECT array_agg(i.url ORDER BY i.slot) AS urls FROM medicine_images i
+-        WHERE i.distributor_id = c.distributor_id AND i.medicine_id = c.id
++        WHERE ${includeImages} AND i.distributor_id = c.distributor_id AND i.medicine_id = c.id
+       ) images ON true
+       LEFT JOIN LATERAL (
+         SELECT sum(s.available_quantity)::float8 AS available_quantity
+@@ -78,8 +81,6 @@ export async function readMedicineHistory(id: string) {
+ 
+ export async function readCurrentMedicines() {
+   if (!isDevelopment()) return [];
+-  const flags = await readCatalogFeatures();
+-  if (!flags.medicine_catalog) return [];
+   const { medicines } = await readCatalog();
+   return medicines;
+ }
+diff --git a/src/proxy.ts b/src/proxy.ts
+new file mode 100644
+index 0000000..206e015
+--- /dev/null
++++ b/src/proxy.ts
+@@ -0,0 +1,42 @@
++import { NextResponse, type NextRequest } from "next/server";
++import { featureState, routeFeatureFor } from "@/lib/features/definitions";
++import { readProjectSettings } from "@/lib/features/settings";
++
++export async function proxy(request: NextRequest) {
++  const path = request.nextUrl.pathname;
++  const feature = routeFeatureFor(path);
++  if (!feature) return NextResponse.next();
++
++  const project = await readProjectSettings().catch(() => undefined);
++  if (project === undefined) {
++    return new NextResponse("Feature access is temporarily unavailable. Please contact your administrator.", {
++      status: 503, headers: { "Cache-Control": "no-store" },
++    });
++  }
++  const state = featureState(feature.key, project?.policies ?? {});
++  if (state === "available") return NextResponse.next();
++
++  if (state === "hidden") {
++    return new NextResponse("Not found.", { status: 404, headers: { "Cache-Control": "no-store" } });
++  }
++  if (request.method !== "GET" && request.method !== "HEAD") {
++    return new NextResponse("Please contact your administrator for access.", {
++      status: 403, headers: { "Cache-Control": "no-store" },
++    });
++  }
++
++  const destination = new URL("/feature-access", request.url);
++  destination.searchParams.set("feature", feature.key);
++  const response = NextResponse.rewrite(destination);
++  response.headers.set("Cache-Control", "no-store");
++  return response;
++}
++
++export const config = {
++  matcher: [
++    "/inventory/:path*", "/sales/:path*", "/purchases/:path*", "/customers/:path*",
++    "/prescriptions/:path*", "/finance/:path*", "/reports/:path*", "/staff/:path*",
++    "/notifications/:path*", "/settings/:path*", "/help/:path*", "/auth",
++    "/profile/:path*", "/login", "/register", "/forgot-password", "/reset-password",
++  ],
++};

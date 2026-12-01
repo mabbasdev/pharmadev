@@ -1,13 +1,17 @@
 "use client";
 
+import FeatureLink from "@/components/ui/feature-link";
+
+import { SearchInput } from "@/components/ui/search-input";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
-import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import ActionMenu from "@/components/ui/action-menu";
 import {
-  Search, Download, Eye, Edit, Printer, RotateCcw, Trash2,
+  Download, Eye, Edit, Printer, RotateCcw, Trash2,
   ChevronLeft, ChevronRight, FileText, Copy, User, Calendar,
   CreditCard, Hash, Package, Tag, ArrowRight,
 } from "lucide-react";
@@ -29,7 +33,7 @@ interface Sale {
   notes?: string;
 }
 
-const demoSales: Sale[] = [
+const salesData: Sale[] = [
   { id: "1", invoiceNumber: "PH2401-0001", customerName: "John Smith", date: "2024-12-15", items: 3, itemDetails: [{ name: "Amoxicillin 500mg", qty: 2, price: 25.98 }, { name: "Paracetamol 500mg", qty: 1, price: 5.99 }, { name: "Cetirizine 10mg", qty: 1, price: 7.99 }], subtotal: 142.50, discount: 5.00, tax: 13.75, grandTotal: 151.25, paymentMethod: "Cash", paymentStatus: "paid", saleStatus: "completed" },
   { id: "2", invoiceNumber: "PH2401-0002", customerName: "Emily Davis", date: "2024-12-15", items: 2, itemDetails: [{ name: "Omeprazole 20mg", qty: 1, price: 18.50 }, { name: "Vitamin D3 1000IU", qty: 1, price: 9.99 }], subtotal: 85.00, discount: 0, tax: 8.50, grandTotal: 93.50, paymentMethod: "Card", paymentStatus: "paid", saleStatus: "completed" },
   { id: "3", invoiceNumber: "PH2401-0003", customerName: "Robert Wilson", date: "2024-12-14", items: 5, itemDetails: [{ name: "Metformin 500mg", qty: 2, price: 31.98 }, { name: "Losartan 50mg", qty: 1, price: 17.50 }, { name: "Amlodipine 5mg", qty: 2, price: 39.98 }], subtotal: 220.00, discount: 10.00, tax: 21.00, grandTotal: 231.00, paymentMethod: "Cash", paymentStatus: "partial", saleStatus: "completed", notes: "Customer paid $150 in cash, remaining due next week" },
@@ -57,6 +61,7 @@ const saleStatusColors: Record<string, string> = {
 };
 
 export default function AllSalesPage() {
+  const formatCurrency = useCurrencyFormatter();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [page, setPage] = useState(1);
@@ -64,7 +69,7 @@ export default function AllSalesPage() {
   const [viewSale, setViewSale] = useState<Sale | null>(null);
   const itemsPerPage = 10;
 
-  const filtered = demoSales.filter((s) => {
+  const filtered = salesData.filter((s) => {
     const matchSearch = s.invoiceNumber.toLowerCase().includes(search.toLowerCase()) || s.customerName.toLowerCase().includes(search.toLowerCase());
     const matchStatus = statusFilter === "all" || s.paymentStatus === statusFilter;
     return matchSearch && matchStatus;
@@ -99,7 +104,7 @@ export default function AllSalesPage() {
         </div>
         <div className="flex gap-2">
           <Button variant="outline" size="sm"><Download className="h-4 w-4 mr-1.5" /> <span className="hidden sm:inline">Export</span></Button>
-          <Button asChild size="sm"><a href="/sales/pos">New Sale</a></Button>
+          <Button asChild size="sm"><FeatureLink href="/sales/pos">New Sale</FeatureLink></Button>
         </div>
       </div>
 
@@ -107,15 +112,7 @@ export default function AllSalesPage() {
       <div className="bg-card rounded-xl border border-border p-3 sm:p-4">
         <div className="filter-bar">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <input
-              type="search"
-              placeholder="Search by invoice or customer..."
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              aria-label="Search sales"
-              className="w-full pl-9 pr-4 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30"
-            />
+            <SearchInput placeholder="Search by invoice or customer..." value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} aria-label="Search sales" />
           </div>
           <select
             value={statusFilter}
