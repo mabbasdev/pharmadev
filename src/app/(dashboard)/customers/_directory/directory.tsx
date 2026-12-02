@@ -1,0 +1,65 @@
+"use client";
+import { useRef,useState,useTransition,type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { Plus,Users } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { SearchInput } from "@/components/ui/search-input";
+import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "@/components/ui/dialog";
+import { CustomerForm } from "./customer-form";
+import { Header,Field,inputStyle,LedgerTable,ActionLink } from "../../inventory/_ledger/ui";
+import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
+import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
+
+export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];groups:CustomerGroup[]}){
+  const [draft,setDraft]=useState<POSCustomer|"new"|null>(null);
+  const [filter,setFilter]=useState("all");
+  const [search,setSearch]=useState("");
+  const query=search.trim().toLowerCase();
+  const rows=customers.filter(c=>(filter==="all"||c.kind===filter)&&[c.name,c.phone,c.group_name??""].some(v=>v.toLowerCase().includes(query)));
+  const router=useRouter();
+  return <main className="space-y-5">
+    <Header title="Customers" description="Manage individual and pharmacy accounts used at Point of Sale."
+      actions={<><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button onClick={()=>setDraft("new")}><Plus/> Add customer</Button></>}/>
+    <div className="flex flex-wrap gap-3 rounded-xl border border-border bg-card p-4">
+      <SearchInput aria-label="Search customers" placeholder="Search customer name, phone or group" className="min-w-52 flex-1" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <select aria-label="Filter customer type" className={`${inputStyle} sm:w-48`} value={filter} onChange={e=>setFilter(e.target.value)}>
+        <option value="all">All customers</option><option value="individual">Individuals</option><option value="pharmacy">Pharmacies</option>
+      </select>
+    </div>
+    <LedgerTable title="Customer directory" columns={["Name","Type","Phone","Group","Discount","Actions"]}
+      rows={rows.map(c=>[c.name,c.kind==="pharmacy"?"Pharmacy":"Individual",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+        <Button key={c.id} size="sm" variant="outline" onClick={()=>setDraft(c)}>Edit</Button>])}/>
+    <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>
+      <DialogHeader><DialogTitle>{draft==="new"?"Add customer":"Edit customer"}</DialogTitle><DialogDescription>Set the customer type and optional discount group.</DialogDescription></DialogHeader>
+      {draft&&<CustomerForm key={draft==="new"?"new":draft.id} groups={groups} customer={draft==="new"?undefined:draft} onSaved={()=>{setDraft(null);router.refresh();}}/>}
+    </DialogContent></Dialog>
+  </main>;
+}
+
+function GroupForm({group,done}:{group?:CustomerGroup;done:()=>void}){
+  const [pending,start]=useTransition();const [error,setError]=useState("");
+  const key=useRef(group?.id??null);
+  function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();setError("");const form=new FormData(e.currentTarget);key.current??=crypto.randomUUID();
+    start(async()=>{try{const result=await savePOSGroup({id:key.current,label:String(form.get("name")),discount:String(form.get("discount")),create:!group});
+      if(result.error)setError(result.error);else done();}catch{setError("Could not confirm the group save.");}});
+  }
+  return <form onSubmit={save}><fieldset disabled={pending} className="space-y-4">
+    <Field label="Group name"><input name="name" required className={inputStyle} maxLength={160} defaultValue={group?.name}/></Field>
+    <Field label="Discount (%)"><input name="discount" type="number" required min={0} max={100} step="0.001" defaultValue={group?.discount??"0"} className={inputStyle}/></Field>
+    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    <Button type="submit">{pending?"Saving…":"Save group"}</Button>
+  </fieldset></form>;
+}
+
+export function GroupDirectory({groups}:{groups:CustomerGroup[]}){
+  const [draft,setDraft]=useState<CustomerGroup|"new"|null>(null);const router=useRouter();
+  return <main className="space-y-5"><Header title="Customer Groups" description="Set the discount applied automatically at checkout for each customer group."
+    actions={<><ActionLink href="/customers/all">Back to customers</ActionLink><Button onClick={()=>setDraft("new")}><Plus/> Add group</Button></>}/>
+    <LedgerTable title="Customer discount groups" columns={["Group","Automatic discount","Actions"]} rows={groups.map(g=>[g.name,`${Number(g.discount)}%`,<Button key={g.id} size="sm" variant="outline" onClick={()=>setDraft(g)}>Edit</Button>])}/>
+    <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>
+      <DialogHeader><DialogTitle>{draft==="new"?"Add group":"Edit group"}</DialogTitle><DialogDescription>Changes apply to future checkout quotes.</DialogDescription></DialogHeader>
+      {draft&&<GroupForm key={draft==="new"?"new":draft.id} group={draft==="new"?undefined:draft} done={()=>{setDraft(null);router.refresh();}}/>}
+    </DialogContent></Dialog>
+  </main>;
+}

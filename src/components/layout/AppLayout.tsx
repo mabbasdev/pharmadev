@@ -11,12 +11,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-soft-bg">
       {/* Skip to content — accessibility & SEO */}
-      <a href="#main-content" className="skip-link">
+      <a href="#main-content" className="skip-link print:hidden">
         Skip to main content
       </a>
 
       {/* Desktop Sidebar */}
-      <div className="hidden lg:block">
+      <div className="hidden lg:block print:hidden">
         <AppSidebar />
       </div>
 
@@ -27,9 +27,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       />
 
       {/* Main Content */}
-      <div className="lg:ml-64 min-h-screen transition-all duration-300">
-        <AppHeader onMobileMenuToggle={() => setMobileMenuOpen(true)} />
-        <main id="main-content" className="p-3 sm:p-4 lg:p-6 xl:p-8" role="main">
+      <div className="lg:ml-64 print:ml-0 min-h-screen transition-all duration-300">
+        <div className="contents print:hidden"><AppHeader onMobileMenuToggle={() => setMobileMenuOpen(true)} /></div>
+        <main id="main-content" className="p-3 sm:p-4 lg:p-6 xl:p-8 print:p-0" role="main">
           {children}
         </main>
       </div>

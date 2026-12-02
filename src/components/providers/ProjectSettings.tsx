@@ -28,5 +28,5 @@ export function useMedicineImages() {
 
 export function useCurrencyFormatter() {
   const { currency } = useProjectSettings();
-  return (amount: number) => formatAmount(amount, currency);
+  return (amount: number | string) => formatAmount(amount, currency);
 }

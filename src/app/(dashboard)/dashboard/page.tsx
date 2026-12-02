@@ -1,3 +1,4 @@
+import { readDashboardLedger,readInventoryDocuments,readBatches } from "@/lib/inventory/ledger";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readProjectSettings } from "@/lib/features/settings";
 import { readCurrentMedicines } from "@/lib/inventory/catalog";
@@ -22,6 +23,12 @@ export default async function DashboardPage() {
       categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);
     }
   }
+  const [ledger,sales,expiry] = await Promise.all([
+    readDashboardLedger().catch(()=>null),
+    routeFeatureState("/sales/all",policies)==="available" ? readInventoryDocuments("sale").catch(()=>[]) : [],
+    routeFeatureState("/inventory/expiry",policies)==="available" ? readBatches().catch(()=>[]) : [],
+  ]);
   const categoryData = [...categoryCounts].map(([category, value]) => ({ category, value }));
-  return <DashboardClient catalogCounts={catalogCounts} categoryData={categoryData} />;
+  return <DashboardClient catalogCounts={catalogCounts} categoryData={categoryData} ledger={ledger}
+    sales={sales.slice(0,6)} expiry={expiry.filter(b=>Number(b.physical)>0).slice(0,6)} />;
 }

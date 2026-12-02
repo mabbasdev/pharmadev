@@ -1,0 +1,128 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+import { Boxes, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { CatalogSelect } from "../medicines/catalog-fields";
+import type { OrderTemplate, TemplateItem } from "@/lib/inventory/ledger-types";
+import { itemTotal } from "@/lib/inventory/group-pricing";
+import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+import { saveInventoryEntity } from "./actions";
+import { usePosting } from "./forms";
+import { QuantityInput } from "./quantity-input";
+import { Field, inputStyle, LedgerTable, panelStyle } from "./ui";
+
+export type GroupMedicine = { id: string; name: string; unit: string; price: string | null };
+type Supplier = { id: string; name: string };
+const values = (form:FormData,name:string) => String(form.get(name) ?? "");
+const blank = {medicineId:"",quantity:1,unitPrice:null};
+
+function MedicinesInput({medicines,initial,requirePrice=false,priced=true}:{
+  medicines:GroupMedicine[];initial?:TemplateItem[];requirePrice?:boolean;priced?:boolean;
+}){
+  const [rows,setRows]=useState(()=> (initial?.length ? initial : [blank]).map((i,key)=>({...i,key})));
+  const [sequence,setSequence]=useState(rows.length);
+  const preview=itemTotal(rows);
+  function update(key:number,data:Partial<TemplateItem>){setRows(current=>current.map(r=>r.key===key?{...r,...data}:r));}
+  const currency=useCurrencyFormatter();
+  return <div className="space-y-3">
+    {rows.map(row=>{
+      const medicine=medicines.find(m=>m.id===row.medicineId);
+      return <div key={row.key} className="rounded-xl border border-border bg-background/50 p-3 transition-colors hover:border-primary/30 sm:p-4">
+        <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1.4fr)_minmax(9rem,1fr)_minmax(8rem,1fr)_auto]">
+          <div className="grid gap-2"><span className="text-sm font-medium">Medicine</span>
+            <CatalogSelect label="Medicine" name="medicineId" value={row.medicineId} placeholder="Select medicine"
+              items={medicines.map(m=>({value:m.id,label:m.name}))} onChange={medicineId=>{
+                const price=medicines.find(m=>m.id===medicineId)?.price??null;
+                update(row.key,{medicineId,unitPrice:price});
+              }}/>
+          </div>
+          <QuantityInput name="quantity" initial={row.quantity} onCountChange={quantity=>update(row.key,{quantity})} label={`Quantity${medicine ? ` (${medicine.unit})` : " (individual units)"}`}/>
+          {priced && <Field label="Purchase price per unit"><input key={row.medicineId} name="unitPrice" className={inputStyle} type="number" min={0} step="0.0001" max="9999999999.9999"
+            required={requirePrice} value={row.unitPrice ?? ""} onChange={e=>update(row.key,{unitPrice:e.target.value||null})}/></Field>}
+          {rows.length>1 && <Button size="sm" type="button" variant="ghost" className="justify-self-start text-destructive sm:mt-6"
+            onClick={()=>{setRows(rows.filter(r=>r.key!==row.key));}}><Trash2 /> Remove</Button>}
+        </div>
+      </div>;
+    })}
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <Button type="button" variant="outline" disabled={rows.length>=100} onClick={()=>{setRows([...rows,{...blank,key:sequence}]);setSequence(sequence+1);}}><Plus/> Add medicine</Button>
+      {priced && preview!==null && <p className="text-sm font-semibold">Total {currency(preview)}</p>}
+    </div>
+  </div>;
+}
+
+function formItems(data:FormData):TemplateItem[]{
+  const quantities=data.getAll("quantity"), prices=data.getAll("unitPrice");
+  return data.getAll("medicineId").map((medicine,index)=>({
+    medicineId:String(medicine),quantity:Number(quantities[index]),unitPrice:String(prices[index]??"")||null,
+  }));
+}
+
+function ListPreview({list,medicines,priced=true}:{list:OrderTemplate;medicines:GroupMedicine[];priced?:boolean}){
+  const currency=useCurrencyFormatter();
+  const items=list.items.map(i=>({...i,unitPrice:i.unitPrice ?? medicines.find(m=>m.id===i.medicineId)?.price ?? null}));
+  const total=itemTotal(items);
+  return <div className="space-y-3">
+    <LedgerTable title="Selected medicines" columns={priced?["Medicine","Quantity","Unit price","Line total"]:["Medicine","Quantity"]}
+      rows={items.map(i=>{
+        const m=medicines.find(m=>m.id===i.medicineId);
+        return [m?.name??"Unavailable medicine",`${i.quantity} ${m?.unit??""}`,
+          ...(priced?[i.unitPrice===null?"—":currency(i.unitPrice),i.unitPrice===null?"—":currency(itemTotal([i])!)]:[])];
+      })}/>
+    {priced && <p className="text-right text-sm font-semibold">Total {total===null?"—":currency(total)}</p>}
+  </div>;
+}
+
+export function GroupEditor({kind,list,medicines}:{kind:"group"|"template";list?:OrderTemplate;medicines:GroupMedicine[]}){
+  const {submit,error,pending}=usePosting();
+  function save(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    const form=new FormData(event.currentTarget);
+    submit(async id=>{
+      const result=await saveInventoryEntity(kind,list?.id??id,{
+        name:values(form,"name"),code:kind==="group" ? values(form,"code") : null,version:list?.version??null,items:formItems(form),
+      });
+      return {error:result.error,next:kind==="group"?"/inventory/batches":"/inventory/templates"};
+    });
+  }
+  return <form className={panelStyle} onSubmit={save}>
+    <fieldset disabled={pending} className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={kind==="group"?"Batch name":"Template name"}><input className={inputStyle} name="name" required maxLength={120} defaultValue={list?.name}/></Field>
+        {kind==="group" && <Field label="Batch number"><input className={inputStyle} name="code" required maxLength={32} placeholder="WEEKLY-01" readOnly={!!list} defaultValue={list?.group_code??""}/></Field>}
+      </div>
+      <MedicinesInput medicines={medicines} initial={list?.items} requirePrice={kind==="group"}/>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <Button type="submit" disabled={pending}><Boxes /> {pending?"Saving…":kind==="group"?"Save batch":"Save template"}</Button>
+    </fieldset>
+  </form>;
+}
+
+export function OrderEntry({medicines,suppliers,lists,selected}:{
+  medicines:GroupMedicine[];suppliers:Supplier[];lists:OrderTemplate[];selected?:string;
+}){
+  const {submit,error,pending}=usePosting();
+  const [listId,setListId]=useState(selected && lists.some(l=>l.id===selected)?selected:"manual");
+  const list=lists.find(l=>l.id===listId);
+  return <form className={panelStyle} onSubmit={event=>{
+    event.preventDefault();
+    const form=new FormData(event.currentTarget);
+    submit(async id=>{
+      const result=await saveInventoryEntity("order",id,{templateId:list?.id??null,sourceVersion:list?.version??null,
+        sourceKind:list ? list.group_code ? "group":"template" : null,reference:values(form,"reference"),supplierId:values(form,"supplierId"),items:list?[]:formItems(form)});
+      return {error:result.error,next:`/purchases/orders/${id}`};
+    });
+  }}><fieldset disabled={pending} className="space-y-4">
+    <div className="grid gap-4 sm:grid-cols-3">
+      <Field label="Order reference"><input className={inputStyle} name="reference" maxLength={100} required/></Field>
+      <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
+      <div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
+        <CatalogSelect label="Add medicines from" value={listId} onChange={setListId} items={[{value:"manual",label:"Select medicines individually"},
+          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></div>
+    </div>
+    {list ? <ListPreview list={list} medicines={medicines}/> : <MedicinesInput medicines={medicines} requirePrice/>}
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <Button type="submit" disabled={pending}>{pending?"Saving…":"Create purchase order"}</Button>
+  </fieldset></form>;
+}

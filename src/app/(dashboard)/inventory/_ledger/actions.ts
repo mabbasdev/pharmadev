@@ -1,0 +1,129 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { routeFeatureState } from "@/lib/features/definitions";
+import { readFeatureSettings } from "@/lib/features/settings";
+import type { SaleQuote } from "@/lib/inventory/ledger-types";
+
+const id = z.uuid();
+const count = z.coerce.number().int().min(1).max(1000000);
+const money = z.string().regex(/^\d{1,10}(\.\d{1,4})?$/);
+const percent = z.number().min(0).max(100);
+const reason = z.string().trim().min(3).max(500);
+const reference = z.string().trim().max(100);
+const expected = z.string().regex(/^\d{1,18}$/);
+const storage = z.object({ warehouseId: id, reference });
+const item = z.object({ medicineId: id, quantity: count });
+const priced = item.extend({unitPrice:money.nullable()});
+const uniqueItems = <T extends {medicineId:string}>(items: T[]) => new Set(items.map(i=>i.medicineId)).size===items.length;
+const groupFields = z.object({ version:z.string().max(80).nullable(), name:z.string().trim().min(1).max(120),
+  code:z.string().regex(/^[A-Za-z0-9-]{1,32}$/).nullable(), items:z.array(priced).min(1).max(100).refine(uniqueItems) });
+const archiveGroup = z.object({archive:z.literal(true),version:z.string().min(1).max(80)});
+const cart = z.object({
+  warehouseId: id, items: z.array(item.extend({ discount: percent })).min(1).max(100),
+  discount: percent, taxRate: percent, customerId:id.nullable().optional(),
+});
+const documents = {
+  receipt: { path: "/purchases/goods-received", schema: storage.extend({
+    reference: reference.min(1), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), orderId: id.nullable().optional(),
+    items: z.array(item.extend({ lot: z.string().trim().max(80), expiresOn: z.iso.date().nullable(),
+      unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn)).min(1).max(100),
+  }) },
+  adjustment: { path: "/inventory/adjustments", schema: storage.extend({
+    layerId: id, reason, expectedQuantity: expected, quantity: z.coerce.number().int().min(-1000000).max(1000000).refine((q) => q !== 0),
+  }) },
+  dispatch: { path: "/inventory/transfers", schema: z.union([
+    storage.extend({destinationId:id,groupId:id,groupVersion:z.string().min(1).max(80)}),
+    storage.extend({destinationId:id,items:z.array(item).min(1).max(100).refine(uniqueItems)}),
+  ]) },
+  transfer_return: { path: "/inventory/transfers", schema: z.object({ dispatchId: id, reference, reason }) },
+  transfer_receipt: { path: "/inventory/transfers", schema: z.object({ dispatchId: id, reference }) },
+  sale: { path: "/sales/pos", schema: cart.extend({
+    payment: z.enum(["cash", "card", "mobile"]), paidAmount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/),
+    quotedLines: z.array(z.object({ layerId: id, name: z.string(), lot: z.string(), quantity: count, unitPrice: money, revenue: z.string().regex(/^\d+(\.\d{1,4})?$/) })).min(1),
+    quotedTotal: z.string().regex(/^\d+(\.\d{1,4})?$/),
+  }) },
+} as const;
+const entities = {
+  order: { path: "/purchases/orders", schema: z.object({ templateId:id.nullable(), sourceVersion:z.string().nullable(),
+    sourceKind:z.enum(["group","template"]).nullable(), supplierId:id, reference:reference.min(1), items:z.array(priced).max(100).refine(uniqueItems) })
+    .refine(d=>d.templateId ? !!d.sourceKind && !!d.sourceVersion : d.items.length>0) },
+  group: {path:"/inventory/batches",schema:z.union([groupFields,archiveGroup])},
+  batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), held: z.boolean(), notes: z.string().trim().max(1000), sellingPrice: money.nullable() }) },
+  warehouse: { path: "/inventory/warehouses", schema: z.object({ version: z.string().max(80).nullable(), active: z.boolean(), name: z.string().trim().min(1).max(120), code: z.string().regex(/^[A-Za-z0-9-]{1,32}$/), location: z.string().trim().max(240) }) },
+  template: { path: "/inventory/templates", schema:z.union([groupFields,archiveGroup]) },
+} as const;
+
+async function access(path: string) {
+  if (!isDevelopment()) return false;
+  return routeFeatureState(path, (await readFeatureSettings()).policies) === "available";
+}
+
+function message(error: unknown) {
+  if (typeof error === "object" && error && "code" in error && "message" in error) {
+    if (error.code === "P0001") return String(error.message);
+    if (error.code === "23505") return "That record already exists. Refresh before retrying.";
+    if (error.code === "22007" || error.code === "22008" || error.code === "22003") return "Check the dates, quantities and amounts.";
+  }
+  return "The operation could not be completed. Check your connection and migration 010.";
+}
+
+function refresh() {
+  revalidatePath("/inventory", "layout");
+  revalidatePath("/purchases", "layout");
+  revalidatePath("/sales", "layout");
+  revalidatePath("/reports/profit-loss");
+  revalidatePath("/dashboard");
+}
+
+export async function saveInventoryDocument(kind: keyof typeof documents, request: string, raw: unknown) {
+  const operation = Object.hasOwn(documents, kind) ? documents[kind] : null;
+  const data = operation?.schema.safeParse(raw);
+  if (!operation || !data?.success || !id.safeParse(request).success) return { error: "Check all required document fields." };
+  try {
+    if (!await access(operation.path)) return { error: "Contact your administrator for access." };
+    if (kind==="dispatch") return {error:"Submit shipment requests from Stock Transfers."};
+    if (kind==="sale" && "customerId" in data.data && data.data.customerId && !await access("/customers/all")) return {error:"Customer access is unavailable."};
+    const { sql, distributor } = developmentConnection();
+    const [row] = kind==="sale"
+      ? await sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
+      : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(data.data)}::jsonb)::text AS result`;
+    const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
+    refresh();
+    return { posted };
+  } catch (error) {
+    const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+    const uncertain = !/^[0-9A-Z]{5}$/.test(code) || code.startsWith("08") || code==="40003";
+    return { error: uncertain ? "Posting could not be confirmed. Retry the same document to check its status." : message(error), uncertain };
+  }
+}
+
+export async function saveInventoryEntity(kind: keyof typeof entities, key: string, raw: unknown) {
+  const entity = Object.hasOwn(entities, kind) ? entities[kind] : null;
+  const data = entity?.schema.safeParse(raw);
+  if (!entity || !data?.success || !id.safeParse(key).success) return { error: "Check the required fields. Template medicines must be unique." };
+  try {
+    if (kind==="order" && "sourceKind" in data.data && data.data.sourceKind &&
+      !await access(data.data.sourceKind==="group" ? "/inventory/batches" : "/inventory/templates")) return {error:"The selected list is unavailable."};
+    if (!await access(entity.path)) return { error: "Contact your administrator for access." };
+    const { sql, distributor } = developmentConnection();
+    await sql`SELECT edit_inventory_entity(${distributor},${kind},${key},${JSON.stringify(data.data)}::jsonb)`;
+    refresh();
+    return { id: key };
+  } catch (error) { return { error: message(error) }; }
+}
+
+export async function quoteSale(raw: unknown) {
+  const data = cart.safeParse(raw);
+  if (!data.success) return { error: "Select an active warehouse and at least one valid cart line." };
+  try {
+    if (!await access("/sales/pos")) return { error: "Contact your administrator for access." };
+    const { sql, distributor } = developmentConnection();
+    if (data.data.customerId && !await access("/customers/all")) return {error:"Customer access is unavailable."};
+    const [row] = await sql`SELECT quote_inventory_sale(d.id,${data.data.warehouseId},${JSON.stringify(data.data)}::jsonb)::text AS quote
+      FROM distributors d WHERE d.code=${distributor}`;
+    return { quote: JSON.parse(row.quote) as SaleQuote };
+  } catch (error) { return { error: message(error) }; }
+}

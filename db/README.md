@@ -67,3 +67,31 @@ Open **Inventory > Stock Levels > Manage stock** and select a warehouse. The qua
 Apply `migrations/007_feature_access_controls.sql` after migration 006. Open `/superAdmin` and expand a module to manage its subfeatures. **Hide** removes an entry and returns 404 for direct requests. **Disable** leaves the entry visible and routes it to a contact-your-administrator message. Module restrictions apply to subfeatures. With both switches on, Hide takes precedence.
 
 Stock Levels saves its **Columns** preferences separately from Medicines for the current browser profile. Feature access settings apply to the configured local development distributor. The login, registration, and password-reset pages are front-end flows and still require an authentication backend.
+
+## Batch inventory ledger
+
+Apply `migrations/008_batch_inventory_ledger.sql` after migration 007. Use a Neon development branch when reconciling your first opening balances. Existing warehouse quantities remain visible as **Unassigned stock**. In **Goods Received**, choose **Assign existing unallocated stock to lots** to convert counted quantities into verified lots and retain their costs. Unassigned, held, expired and in-transit stock is excluded from POS. No migration invents lot numbers, dates or costs.
+
+Post a receipt with a unique supplier delivery reference. Each receipt line records its own cost. The Batch selling price overrides the catalog price when present. Eligible lots are allocated by expiry in the selected warehouse, with prices and costs saved on the posted invoice. The selected customer name is a receipt label. Cash, card and mobile payment choices record how payment was taken. An external payment provider does not process them.
+
+Stock adjustments require a reason and post a signed movement on a receipt layer. Transfer dispatch removes the source quantity. An outstanding shipment can be received once at the destination or returned in full to its source. Draft orders copy reusable templates, and linked receipts enforce the remaining ordered quantity. The **Inventory Ledger** reconciliation uses received + adjustments - sold = on hand + in transit. Reported sales profit is gross profit, excluding tax and operating expenses. Posted movements, costs and document details are immutable. Currency selection is locked after the first posting to preserve comparability. Expiry is evaluated against the Asia/Karachi calendar date. Authenticated operator attribution still depends on the planned authentication backend.
+
+## Reusable batches and individual stock units
+
+Apply `migrations/009_reusable_batches_and_editable_stock.sql` after 008. The migration carries forward previously unassigned warehouse balances as ordinary stock without inventing manufacturer lots or costs. Known manufacturer lots remain available under **Expiry Management**. The Inventory Ledger screen was removed.
+
+Use **Stock Levels > Manage stock** to enter the warehouse total in the medicine's configured unit. Use **Convert boxes** to calculate boxes multiplied by units per box, plus any loose units. For example, one box of 20 leaves plus three loose leaves is 23 leaves. Existing recorded quantities keep their unit. The Leaf unit is available for medicines whose stock is counted by leaf.
+
+A **Medicine Batch** is a reusable list with a number, fixed medicine quantities and purchase prices. Purchase Orders can use a batch, an order template or individual medicines. Batch prices are per individual unit and are copied to the order. Shipments can copy a complete batch or use individual lines. A shipment remains in transit until received, then its medicines appear in the destination warehouse. Orders and shipment records retain the batch number and original lines even if the batch is changed or deleted.
+
+Stock without a manufacturer lot can be received, sold and transferred. Revenue remains available where the purchase cost is unknown. The cost and gross profit are shown as unavailable for affected totals.
+
+## Warehouse shipment approvals and POS payments
+
+Apply `migrations/010_shipment_approval_and_pos_customers.sql` after 009 on the same development branch. The migration retains posted shipments and sales and treats previously posted sales as fully paid.
+
+In **Stock Transfers > New transfer**, select the source warehouse, choose its available medicines or search for individual medicines, and submit for approval. You can change the generated reference before submitting if it is unused. Approval validates current stock and dispatches the shipment. Receiving adds the quantities to the destination. Returning puts them back in the source.
+
+Open a warehouse and use **Delete warehouse**. If it holds stock, request a relocation to another warehouse, approve it and confirm receipt. Return to the warehouse to delete it. Pending and in-transit transfers block deletion. Past sales and shipments retain their warehouse references.
+
+Manage customer groups and discount rates in **Customers > Customer Groups**. In POS, select a saved individual or pharmacy to apply its group discount and see outstanding invoices. Payments are applied to the selected invoice. A saved account is required to leave a sale partially paid or unpaid, so it can be found again. Open **Invoice and receipt** to print a modern invoice or a 58 mm or 80 mm thermal receipt. Select the matching paper size in the printer settings.

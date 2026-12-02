@@ -111,7 +111,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
       <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-2xl font-bold text-foreground">{stockEditor ? "Stock Levels" : "Medicines"}</h1>
-          <p className="mt-1 text-muted-foreground">{stockEditor ? "Manage warehouse quantities, low-stock thresholds, and medicine status." : "Manage your medicine catalog."}</p>
+          <p className="mt-1 text-muted-foreground">{stockEditor ? "Enter and track warehouse quantities in individual medicine units." : "Manage your medicine catalog."}</p>
         </div>
         {stockEditor
           ? <Button asChild variant="outline"><Link href={catalogPath}>Open Medicines</Link></Button>
@@ -221,7 +221,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
             <Button size="icon" variant="ghost" aria-label="Next page" disabled={current === lastPage} onClick={() => setPage(current + 1)}><ChevronRight /></Button>
           </div>
         </div>
-        <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground">Stock totals include recorded warehouse balances. Medicines without a recorded balance show as Not recorded.</p>
+        <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground">Stock is counted in individual base units. Use Manage stock to enter the warehouse quantity.</p>
       </section>
 
       <Sheet open={panelOpen} onOpenChange={setPanelOpen}>

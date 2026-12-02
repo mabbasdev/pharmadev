@@ -1,0 +1,17 @@
+export type CustomerGroup = {id:string; name:string; discount:string};
+export type POSCustomer = {id:string; name:string; phone:string; kind:"individual"|"pharmacy"; group_id:string|null; group_name:string|null; discount:string};
+export type ShipmentRequest = {
+  id:string; source:string; destination:string; warehouse_id:string; destination_id:string; reference:string;
+  state:"pending"|"approved"|"rejected"; status:"Pending approval"|"Rejected"|"In transit"|"Received"|"Returned";
+  relocate:boolean; submitted_at:string; decided_at:string|null; items:{medicineId:string;quantity:number}[];
+};
+
+export type OutstandingSale = {
+  id: string;
+  reference: string;
+  posted_at: string;
+  currency: string;
+  total: string;
+  paid: string;
+  balance: string;
+};

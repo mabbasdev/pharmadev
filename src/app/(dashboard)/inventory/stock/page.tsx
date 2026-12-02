@@ -16,7 +16,7 @@ export default async function StockPage() {
   if (!flags.stock_management) notFound();
 
   const [catalog, stockEditor, savedHiddenColumns] = await Promise.all([
-    readCatalog(), readWarehouseStock(), readCatalogColumns("stock").catch(() => defaultStockHiddenColumns),
+    readCatalog(), readWarehouseStock(true), readCatalogColumns("stock").catch(() => defaultStockHiddenColumns),
   ]);
   return <MedicinesCatalog {...catalog} imagesEnabled={flags.medicine_images} savedHiddenColumns={savedHiddenColumns} stockEditor={stockEditor} />;
 }

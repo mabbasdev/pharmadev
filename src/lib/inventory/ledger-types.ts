@@ -1,0 +1,13 @@
+export type Warehouse = { id: string; name: string; code: string; location: string; active: boolean; version: string; physical: string; saleable: string; legacy: string; in_transit: string };
+export type Batch = { id: string; medicine_id: string; medicine: string; sku: string; lot_number: string; expires_on: string; selling_price: string | null; effective_price: string; held: boolean; notes: string; version: string; physical: string; saleable: string; in_transit: string; received: string; cost_min: string; cost_max: string };
+export type Layer = { medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string };
+export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
+export type InventoryDocument = { id: string; kind: string; supplier: string | null; customer: string | null; warehouse: string; destination: string | null; group_code: string | null; outstanding: boolean; completion: string | null; currency: string; reference: string; reason: string | null; posted_at: string; net: string | null; cost: string | null; profit: string | null; total: string | null; tax: string | null; paid:string|null; balance:string|null; payment_status:"Paid"|"Partial"|"Unpaid"|null; customer_group:string|null; customer_kind:string|null; units:string; change:string|null; payment: string | null };
+export type TemplateItem = { medicineId: string; quantity: number; unitPrice?: string | null; medicineName?: string; sku?: string; unit?: string };
+export type OrderTemplate = { group_code: string | null; id: string; name: string; version: string; items: TemplateItem[] };
+export type SaleQuote = {
+  customerDiscount?:string;
+  lines: { layerId: string; name: string; lot: string; quantity: number; unitPrice: string; revenue: string }[];
+  net: string; tax: string; total: string; cost: string | null; profit: string | null;
+};
+export type PurchaseDraft = { group_code: string | null; group_name: string | null; currency: string; id: string; supplier_id: string; supplier: string; reference: string; items: TemplateItem[]; remaining: TemplateItem[]; created_at: string; receipt_count: number };

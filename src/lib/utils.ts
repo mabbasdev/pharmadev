@@ -6,13 +6,13 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function formatCurrency(amount: number, currency: string = defaultCurrency): string {
+export function formatCurrency(amount: number | string, currency: string = defaultCurrency): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency,
     minimumFractionDigits: currency === "JPY" ? 0 : 2,
     maximumFractionDigits: 4,
-  }).format(amount);
+  }).format(amount as number | `${number}`);
 }
 
 export function formatDate(date: Date | string): string {

@@ -10,8 +10,8 @@ const status = z.enum(["active", "inactive"]);
 const request = z.object({
   medicineId: z.uuid(),
   warehouseId: z.uuid(),
-  previous: z.object({ quantity: count.nullable(), threshold: count, status }),
-  quantity: count.nullable(),
+  quantity: count,
+  previous: z.object({ quantity: count, threshold: count, status }),
   threshold: count,
   status,
 });
@@ -19,7 +19,7 @@ const request = z.object({
 export async function saveStockLevels(raw: unknown) {
   if (!isDevelopment()) return "Stock management is unavailable.";
   const parsed = request.safeParse(raw);
-  if (!parsed.success) return "Enter a valid whole-number quantity and threshold, and select a warehouse.";
+  if (!parsed.success) return "Select a warehouse and enter a valid whole-number threshold.";
 
   const { medicineId, warehouseId, previous, quantity, threshold, status } = parsed.data;
   try {
@@ -28,14 +28,13 @@ export async function saveStockLevels(raw: unknown) {
     const { sql, distributor } = developmentConnection();
     const [row] = await sql`
       SELECT manage_medicine_stock(${distributor}, ${medicineId}, ${warehouseId},
-        ${previous.quantity}, ${previous.threshold}, ${previous.status},
-        ${quantity}, ${threshold}, ${status}) AS result
+        ${previous.quantity}, ${previous.threshold}, ${previous.status}, ${quantity}, ${threshold}, ${status}) AS result
     `;
     if (row?.result === "conflict") return "This medicine changed while you were editing. Close and reopen the editor to load the latest values.";
     if (row?.result === "disabled") return "Stock Levels management is disabled.";
     if (row?.result !== "saved") return "This medicine or warehouse is unavailable.";
   } catch {
-    return "Could not save stock levels. Check the database connection and migration 006.";
+    return "Could not save stock levels. Check the database connection and migration 009.";
   }
 
   revalidatePath("/inventory/stock");

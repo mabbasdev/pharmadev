@@ -3,12 +3,14 @@
 import { useState, useTransition, type FormEvent } from "react";
 import { Boxes, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
+import Link from "@/components/ui/feature-link";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { CatalogMedicine } from "@/lib/inventory/catalog-types";
 import { CatalogSelect, Field, inputTheme } from "../medicines/catalog-fields";
+import { QuantityInput } from "../_ledger/quantity-input";
 import { saveStockLevels } from "./actions";
 
 export default function StockEditor({ medicine, warehouses, quantities, onClose }: {
@@ -19,26 +21,21 @@ export default function StockEditor({ medicine, warehouses, quantities, onClose 
 }) {
   const router = useRouter();
   const [warehouse, setWarehouse] = useState(warehouses[0]?.id ?? "");
-  const [quantity, setQuantity] = useState(String(quantities[warehouse] ?? ""));
-  const [original] = useState({ quantities, threshold: medicine.low_stock_threshold, status: medicine.status });
+  const [original] = useState({ threshold: medicine.low_stock_threshold, status: medicine.status });
   const [error, setError] = useState("");
   const [pending, startTransition] = useTransition();
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    if (quantity === "" && original.quantities[warehouse] !== undefined) {
-      setError("Enter an available quantity. Use 0 for an empty warehouse balance.");
-      return;
-    }
     setError("");
     startTransition(async () => {
       try {
         const failure = await saveStockLevels({
           medicineId: medicine.id,
           warehouseId: warehouse,
-          previous: { quantity: original.quantities[warehouse] ?? null, threshold: original.threshold, status: original.status },
-          quantity: quantity === "" ? null : Number(quantity),
+          quantity: Number(form.get("quantity")),
+          previous: { quantity: quantities[warehouse] ?? 0, threshold: original.threshold, status: original.status },
           threshold: Number(form.get("threshold")),
           status: form.get("status"),
         });
@@ -67,13 +64,11 @@ export default function StockEditor({ medicine, warehouses, quantities, onClose 
           <fieldset disabled={pending || !warehouses.length} className="min-w-0 space-y-4">
             <Field name="stock-warehouse" label="Warehouse">
               <CatalogSelect id="stock-warehouse" label="Warehouse" value={warehouse}
-                onChange={(id) => { setWarehouse(id); setQuantity(String(original.quantities[id] ?? "")); }}
+                onChange={setWarehouse}
                 items={warehouses.map(({ id, name }) => ({ value: id, label: name }))} />
             </Field>
-            <Field name="stock-quantity" label="Available quantity">
-              <Input id="stock-quantity" className={inputTheme} type="number" min={0} max={2147483647} step={1}
-                inputMode="numeric" value={quantity} placeholder="Not recorded" onChange={(event) => setQuantity(event.target.value)} />
-            </Field>
+            <QuantityInput key={warehouse} name="quantity" initial={quantities[warehouse] ?? 0} min={0}
+              max={2147483647} label={`Available quantity (${medicine.base_unit})`} />
             <div className="grid gap-4 sm:grid-cols-2">
               <Field name="stock-threshold" label="Low-stock threshold">
                 <Input id="stock-threshold" name="threshold" className={inputTheme} type="number" min={0} max={2147483647}
@@ -84,12 +79,13 @@ export default function StockEditor({ medicine, warehouses, quantities, onClose 
                   items={[{ value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }]} />
               </Field>
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">Quantity applies to the selected warehouse. Threshold and medicine status apply across all warehouses.</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">Enter the total for this warehouse. Count individual units, including loose units.</p>
           </fieldset>
           {!warehouses.length && <p role="alert" className="text-sm text-destructive">Add a warehouse before managing stock.</p>}
           {error && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
           <DialogFooter className="gap-2 border-t border-border pt-4">
             <Button type="button" variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
+            <Button asChild variant="outline"><Link href={`/inventory/adjustments/new?medicine=${medicine.id}`}>Stock adjustments</Link></Button>
             <Button type="submit" disabled={pending || !warehouses.length}><Save />{pending ? "Saving…" : "Save stock levels"}</Button>
           </DialogFooter>
         </form>

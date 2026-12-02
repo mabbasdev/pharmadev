@@ -1,17 +1,22 @@
 "use client";
 
+import { OutstandingBalances } from "./outstanding-balances";
+import CustomerPicker from "./customer-picker";
+import type { CustomerGroup,POSCustomer } from "@/lib/inventory/shop-types";
+import { useRouter } from "next/navigation";
+import { quoteSale, saveInventoryDocument } from "../../inventory/_ledger/actions";
+import type { SaleQuote } from "@/lib/inventory/ledger-types";
 import { SearchInput } from "@/components/ui/search-input";
-import { useCurrencyFormatter, useMedicineImages } from "@/components/providers/ProjectSettings";
+import { useCurrencyFormatter, useMedicineImages, useFeatureAccess } from "@/components/providers/ProjectSettings";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   ShoppingCart, Plus, Minus, Trash2, X, CreditCard, Banknote,
-  Smartphone, Printer, ScanBarcode, User, Percent, Receipt, ArrowRight,
-  Package, Clock, CheckCircle, ChevronDown, Star, Zap, Tag, Camera, CameraOff, ScanLine,
+  Smartphone, ScanBarcode, Percent,
+  Package, Clock, CheckCircle, Zap, CameraOff, ScanLine,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -25,29 +30,6 @@ interface CartItem {
   image: string;
   discount: number;
 }
-
-interface Customer {
-  id: string;
-  name: string;
-  phone: string;
-  email: string;
-  type: "regular" | "vip" | "insurance";
-  totalOrders: number;
-  lastVisit: string;
-}
-
-const existingCustomers: Customer[] = [
-  { id: "c1", name: "John Smith", phone: "(555) 123-4567", email: "john.smith@email.com", type: "regular", totalOrders: 12, lastVisit: "2024-12-10" },
-  { id: "c2", name: "Maria Garcia", phone: "(555) 234-5678", email: "maria.g@email.com", type: "vip", totalOrders: 48, lastVisit: "2024-12-14" },
-  { id: "c3", name: "Robert Chen", phone: "(555) 345-6789", email: "r.chen@email.com", type: "insurance", totalOrders: 25, lastVisit: "2024-12-12" },
-  { id: "c4", name: "Sarah Johnson", phone: "(555) 456-7890", email: "sarah.j@email.com", type: "regular", totalOrders: 8, lastVisit: "2024-11-28" },
-  { id: "c5", name: "Ahmed Hassan", phone: "(555) 567-8901", email: "a.hassan@email.com", type: "vip", totalOrders: 67, lastVisit: "2024-12-15" },
-  { id: "c6", name: "Emily Davis", phone: "(555) 678-9012", email: "emily.d@email.com", type: "regular", totalOrders: 5, lastVisit: "2024-12-01" },
-  { id: "c7", name: "Michael Brown", phone: "(555) 789-0123", email: "m.brown@email.com", type: "insurance", totalOrders: 31, lastVisit: "2024-12-13" },
-  { id: "c8", name: "Lisa Wang", phone: "(555) 890-1234", email: "lisa.w@email.com", type: "regular", totalOrders: 15, lastVisit: "2024-12-08" },
-];
-
-const WALKING_CUSTOMER: Customer = { id: "walking", name: "Walking Customer", phone: "", email: "", type: "regular", totalOrders: 0, lastVisit: "" };
 
 export interface PosMedicine {
   id: string;
@@ -77,91 +59,27 @@ const categoryColors: Record<string, string> = {
   Vitamins: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
 };
 
-function printThermalReceipt(invoiceNumber: string, cart: CartItem[], subtotal: number, discount: number, tax: number, grandTotal: number, paymentMethod: string, amountReceived: string, change: number, customerName: string, formatCurrency: (amount: number) => string) {
-  const now = new Date();
-  const dateStr = now.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "2-digit" });
-  const timeStr = now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  const methodLabel = paymentMethod === "cash" ? "CASH" : paymentMethod === "card" ? "CARD" : "MOBILE";
-  const itemLines = cart.map(item => {
-    const name = item.name.length > 20 ? item.name.substring(0, 20) + "..." : item.name;
-    const lineTotal = item.price * item.quantity * (1 - item.discount / 100);
-    return `<tr><td>${name}</td><td class="right">${item.quantity}</td><td class="right">${formatCurrency(lineTotal)}</td></tr>`;
-  }).join("");
-
-  const html = `<!DOCTYPE html><html><head><title>${invoiceNumber}</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { width: 80mm; font-family: 'Courier New', monospace; font-size: 11px; padding: 2mm; color: #172B2C; }
-    .header { text-align: center; border-bottom: 2px dashed #ccc; padding-bottom: 4px; margin-bottom: 4px; }
-    .pharmacy-name { font-size: 16px; font-weight: 900; letter-spacing: 1px; }
-    .pharmacy-info { font-size: 8px; color: #666; margin-top: 2px; }
-    .title { font-size: 11px; font-weight: 700; text-align: center; margin: 4px 0; }
-    .invoice-info { font-size: 9px; margin-bottom: 4px; }
-    .divider { border-top: 1px dashed #ccc; margin: 4px 0; }
-    .divider-thick { border-top: 2px dashed #ccc; margin: 6px 0; }
-    table { width: 100%; border-collapse: collapse; }
-    td { padding: 1px 0; font-size: 10px; vertical-align: top; }
-    .right { text-align: right; }
-    .bold { font-weight: 700; }
-    .small { font-size: 9px; }
-    .center { text-align: center; }
-    .total-row { border-top: 1px dashed #003032; padding-top: 2px; font-weight: 700; font-size: 12px; }
-  </style></head><body>
-    <div class="header">
-      <div class="pharmacy-name">PharmaDev</div>
-      <div class="pharmacy-info">123 Health Street, Medical District<br/>Tel: (555) 123-4567 | License: PH-2024-001</div>
-    </div>
-    <div class="title">SALES INVOICE</div>
-    <div class="divider"></div>
-    <div class="invoice-info">
-      <div>Invoice: <span class="bold">${invoiceNumber}</span></div>
-      <div>Date: ${dateStr} ${timeStr}</div>
-      <div>Cashier: Sarah Mitchell</div>
-      ${customerName ? `<div>Customer: ${customerName}</div>` : ""}
-    </div>
-    <div class="divider"></div>
-    <table>
-      <tr><td class="bold">Item</td><td class="bold right">Qty</td><td class="bold right">Total</td></tr>
-      <div class="divider"></div>
-      ${itemLines}
-    </table>
-    <div class="divider-thick"></div>
-    <table>
-      <tr><td>Subtotal</td><td class="right">${formatCurrency(subtotal)}</td></tr>
-      ${discount > 0 ? `<tr><td>Discount</td><td class="right">-${formatCurrency(discount)}</td></tr>` : ""}
-      <tr><td>Tax (10%)</td><td class="right">${formatCurrency(tax)}</td></tr>
-      <tr class="total-row"><td class="bold">GRAND TOTAL</td><td class="right bold">${formatCurrency(grandTotal)}</td></tr>
-    </table>
-    <div class="divider-thick"></div>
-    <table>
-      <tr><td class="small">Payment Method</td><td class="right small bold">${methodLabel}</td></tr>
-      ${paymentMethod === "cash" ? `
-        <tr><td class="small">Amount Received</td><td class="right small">${formatCurrency(parseFloat(amountReceived))}</td></tr>
-        <tr><td class="small bold">Change</td><td class="right small bold">${formatCurrency(change)}</td></tr>
-      ` : ""}
-    </table>
-    <div class="divider-thick"></div>
-    <div class="center" style="margin-top:6px;">
-      <div style="font-size:9px;">Thank you for your purchase!</div>
-      <div style="font-size:8px;margin-top:2px;">Please keep this receipt for your records.</div>
-      <div style="font-size:8px;margin-top:4px;">Powered by PharmaDev v2.4</div>
-      <div style="font-size:8px;margin-top:1px;">${dateStr} ${timeStr}</div>
-    </div>
-  </body>
-  </html>`;
-
-  const printWindow = window.open("", "_blank", "width=320,height=600");
-  if (printWindow) {
-    printWindow.document.write(html);
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => printWindow.print(), 300);
-  } else {
-    toast.error("Pop-up blocked. Please allow pop-ups to print receipts.");
-  }
-}
-
-export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
+export default function POSClient({ products, warehouses, quantities,customers,groups,canCreateCustomer }: {
+  customers:POSCustomer[];groups:CustomerGroup[];canCreateCustomer:boolean;
+  products: (PosMedicine & { threshold: number })[];
+  warehouses: { id: string; name: string }[];
+  quantities: { medicine_id: string; warehouse_id: string; quantity: number }[];
+}) {
+  const router = useRouter();
+  const access = useFeatureAccess();
+  const [warehouse,setWarehouse] = useState(warehouses[0]?.id ?? "");
+  const [taxRate,setTaxRate] = useState(0);
+  const [customer,setCustomer] = useState<POSCustomer|null>(null);
+  const [added,setAdded]=useState<POSCustomer[]>([]);
+  const [review,setReview] = useState<{ quote: SaleQuote; signature: string } | null>(null);
+  const [busy,setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const retry = useRef<{ id: string; signature: string } | null>(null);
+  const balances = new Map(quantities.filter(q=>q.warehouse_id===warehouse).map(q=>[q.medicine_id,q.quantity]));
+  const medicines = products.map(m=>{
+    const stock=balances.get(m.id) ?? 0;
+    return {...m,stock,recorded:balances.has(m.id),low:stock>0 && stock<=m.threshold};
+  });
   const categories = ["All", ...new Set(medicines.map(({ category }) => category))];
   const formatCurrency = useCurrencyFormatter();
   const imagesEnabled = useMedicineImages();
@@ -175,19 +93,10 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [amountReceived, setAmountReceived] = useState("");
   const [globalDiscount, setGlobalDiscount] = useState(0);
-  const [holdCart, setHoldCart] = useState<CartItem[] | null>(null);
-  const [holdCount, setHoldCount] = useState(0);
-  const [showHoldWarning, setShowHoldWarning] = useState(false);
+  const [holdCart, setHoldCart] = useState<{items:CartItem[];customer:POSCustomer|null;discount:number;tax:number} | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scannerError, setScannerError] = useState("");
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer>(WALKING_CUSTOMER);
-  const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
-  const [customerSearch, setCustomerSearch] = useState("");
-  const [showNewCustomerDialog, setShowNewCustomerDialog] = useState(false);
-  const [customers, setCustomers] = useState<Customer[]>(existingCustomers);
   const lastScanRef = useRef<string>("");
-  const scanTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const customerDropdownRef = useRef<HTMLDivElement>(null);
 
   // Auto-focus search input on mount
   useEffect(() => {
@@ -261,6 +170,9 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
   };
 
   // Camera barcode scanning
+  const scanHandler = useRef(handleBarcodeScan);
+  useEffect(() => { scanHandler.current = handleBarcodeScan; }, [handleBarcodeScan]);
+
   const startScanning = async () => {
     setScannerError("");
     try {
@@ -281,14 +193,14 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const detector = new (window as any).BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] });
             const detectLoop = async () => {
-              if (!videoRef.current || !isScanning) return;
+              if (!videoRef.current || !streamRef.current) return;
               try {
                 const barcodes = await detector.detect(videoRef.current);
                 if (barcodes.length > 0) {
                   const code = barcodes[0].rawValue;
                   if (code !== lastScanRef.current) {
                     lastScanRef.current = code;
-                    handleBarcodeScan(code);
+                    scanHandler.current(code);
                     // Brief cooldown to prevent duplicate scans
                     setTimeout(() => { lastScanRef.current = ""; }, 2000);
                   }
@@ -346,61 +258,72 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
   };
 
   const removeFromCart = (id: string) => setCart(cart.filter((c) => c.id !== id));
-  const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setSelectedCustomer(WALKING_CUSTOMER); };
+  const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setCustomer(null); setReview(null); retry.current=null; };
 
-  // Close customer dropdown on click outside
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (customerDropdownRef.current && !customerDropdownRef.current.contains(e.target as Node)) {
-        setShowCustomerDropdown(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const filteredCustomers = customers.filter((c) =>
-    c.name.toLowerCase().includes(customerSearch.toLowerCase()) || c.phone.includes(customerSearch) || c.email.toLowerCase().includes(customerSearch.toLowerCase())
-  );
-
-  const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity * (1 - item.discount / 100), 0);
-  const discountAmount = subtotal * (globalDiscount / 100);
-  const afterDiscount = subtotal - discountAmount;
-  const tax = afterDiscount * 0.1;
-  const grandTotal = afterDiscount + tax;
-  const change = amountReceived ? parseFloat(amountReceived) - grandTotal : 0;
+  const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
+  const signature=JSON.stringify(draft);
+  const quote=signature===review?.signature ? review.quote : null;
+  const subtotal=Number(quote?.net ?? 0);
+  const tax=Number(quote?.tax ?? 0);
+  const grandTotal=Number(quote?.total ?? 0);
+  const change=amountReceived ? parseFloat(amountReceived)-grandTotal : 0;
   const totalItems = cart.reduce((s, c) => s + c.quantity, 0);
 
   const handleHold = () => {
     if (cart.length === 0) return;
-    setHoldCart([...cart]);
-    setHoldCount((p) => p + 1);
+    setHoldCart({items:[...cart],customer,discount:globalDiscount,tax:taxRate});
     clearCart();
     toast.success("Cart held for later");
   };
 
   const handleRecall = () => {
     if (holdCart) {
-      setCart(holdCart);
+      setCart(holdCart.items);setCustomer(holdCart.customer);setGlobalDiscount(holdCart.discount);setTaxRate(holdCart.tax);
       setHoldCart(null);
       toast.success("Held cart restored");
     }
   };
 
-  const handleCheckout = () => {
-    if (cart.length === 0) { toast.error("Cart is empty"); return; }
-    if (paymentMethod === "cash" && (!amountReceived || parseFloat(amountReceived) < grandTotal)) {
-      toast.error("Insufficient amount received"); return;
+  const reviewSale = async () => {
+    if (inFlight.current) return;
+    inFlight.current=true;
+    setBusy(true);
+    try {
+      const response=await quoteSale(draft);
+      if (!response.quote) { toast.error(response.error); return; }
+      setReview({quote:response.quote,signature});
+      setAmountReceived(response.quote.total);
+      setShowCheckout(true);
+    } catch { toast.error("Could not load a sale quote."); }
+    finally { inFlight.current=false; setBusy(false); }
+  };
+
+  const handleCheckout = async () => {
+    if (!quote || inFlight.current) return;
+    const payload={...draft,quotedLines:quote.lines,quotedTotal:quote.total,payment:paymentMethod,
+      paidAmount:amountReceived || "0"};
+    const fingerprint=JSON.stringify(payload);
+    if (retry.current && retry.current.signature!==fingerprint) {
+      toast.error("The previous checkout is unconfirmed. Restore its original payment details and retry, or check Sales Invoices before clearing the cart.");
+      return;
     }
-    const invoiceNumber = `PH${Date.now().toString().slice(-8)}`;
-    printThermalReceipt(invoiceNumber, cart, subtotal, discountAmount, tax, grandTotal, paymentMethod, amountReceived, change, selectedCustomer.name === "Walking Customer" ? "" : selectedCustomer.name, formatCurrency);
-    toast.success("Sale completed!", { description: `Invoice: ${invoiceNumber} | ${formatCurrency(grandTotal)}` });
-    clearCart();
-    setShowCheckout(false);
+    retry.current ??= {id:crypto.randomUUID(),signature:fingerprint};
+    inFlight.current=true;
+    setBusy(true);
+    try {
+      const result=await saveInventoryDocument("sale",retry.current.id,payload);
+      if (!result.posted && result.uncertain) { toast.error(result.error); return; }
+      if (!result.posted) { retry.current=null; setReview(null); setShowCheckout(false); toast.error(result.error); return; }
+      clearCart();
+      toast.success("Sale posted.");
+      if (access("/sales/invoices")==="available") router.push(`/sales/invoices/${result.posted.id}/receipt`);
+      else if (access("/sales/all")==="available") router.push(`/sales/all/${result.posted.id}/receipt`);
+    } catch { toast.error("Checkout confirmation was interrupted. Retry with the same payment details."); }
+    finally { inFlight.current=false; setBusy(false); }
   };
 
   return (
-    <div className="flex flex-col lg:flex-row gap-4 lg:gap-5 min-h-[calc(100vh-8rem)]">
+    <div inert={busy} className="flex flex-col lg:flex-row gap-4 lg:gap-5 min-h-[calc(100vh-8rem)]">
       {/* Left: Products */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Search & Quick Actions Bar */}
@@ -495,7 +418,7 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
                   onClick={() => addToCart(med)}
                   className={cn(
                     "group relative bg-card rounded-2xl border border-border p-3 text-left hover:border-accent/50 hover:shadow-md transition-all duration-200",
-                    med.stock === 0 && "opacity-40 cursor-not-allowed",
+                    med.stock === 0 && "cursor-not-allowed border-dashed",
                     inCart && "border-accent/40 ring-1 ring-accent/20"
                   )}
                 >
@@ -516,12 +439,12 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
                   </div>}
                   <p className="text-[13px] font-semibold text-foreground truncate leading-tight">{med.name}</p>
                   <p className="text-[10px] text-muted-foreground mt-0.5">{med.unit} &middot; {med.category}</p>
-                  <div className="flex items-end justify-between mt-2">
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
                     <div>
-                      <span className="text-base font-bold text-primary">{formatCurrency(med.price)}</span>
+                      <span className="whitespace-nowrap text-sm font-bold text-primary">{formatCurrency(med.price)}</span>
                     </div>
-                    <span className={cn("text-[10px] font-medium", med.stock === 0 ? "text-destructive" : isLow ? "text-warning" : "text-muted-foreground")}>
-                      {!med.recorded ? "Not recorded" : med.stock === 0 ? "Out of stock" : `${med.stock} left`}
+                    <span className={cn("whitespace-nowrap rounded-full px-2 py-1 text-[10px] font-medium", med.stock === 0 ? "bg-muted text-muted-foreground" : isLow ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
+                      {med.stock === 0 ? "Out of stock" : `${med.stock} available`}
                     </span>
                   </div>
                 </button>
@@ -571,97 +494,17 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
             </div>
           </div>
 
-          {/* Customer Selector */}
-          <div className="relative mt-3" ref={customerDropdownRef}>
-            <button
-              onClick={() => setShowCustomerDropdown(!showCustomerDropdown)}
-              className="flex items-center gap-2.5 w-full px-3 py-2.5 rounded-xl border border-border bg-background text-left hover:border-accent/40 transition-colors"
-            >
-              <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center shrink-0", selectedCustomer.id === "walking" ? "bg-muted" : selectedCustomer.type === "vip" ? "bg-amber-500/10" : selectedCustomer.type === "insurance" ? "bg-blue-500/10" : "bg-accent/10")}>
-                <User className={cn("h-4 w-4", selectedCustomer.id === "walking" ? "text-muted-foreground" : selectedCustomer.type === "vip" ? "text-amber-500" : selectedCustomer.type === "insurance" ? "text-blue-500" : "text-accent")} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-foreground truncate">{selectedCustomer.name}</p>
-                {selectedCustomer.id !== "walking" && (
-                  <p className="text-[10px] text-muted-foreground">{selectedCustomer.phone || selectedCustomer.email}</p>
-                )}
-              </div>
-              {selectedCustomer.type === "vip" && (
-                <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20">VIP</span>
-              )}
-              {selectedCustomer.type === "insurance" && (
-                <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20">INS</span>
-              )}
-              <ChevronDown className={cn("h-4 w-4 text-muted-foreground shrink-0 transition-transform", showCustomerDropdown && "rotate-180")} />
-            </button>
-
-            {showCustomerDropdown && (
-              <div className="absolute top-full left-0 right-0 mt-1 bg-card rounded-xl border border-border shadow-xl z-50 overflow-hidden">
-                {/* Search */}
-                <div className="p-2 border-b border-border">
-                  <div className="relative">
-                    <SearchInput placeholder="Search customers..." value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} autoFocus />
-                  </div>
-                </div>
-
-                <div className="max-h-64 overflow-y-auto">
-                  {/* Walking Customer */}
-                  <button
-                    onClick={() => { setSelectedCustomer(WALKING_CUSTOMER); setShowCustomerDropdown(false); setCustomerSearch(""); }}
-                    className={cn("flex items-center gap-3 w-full px-3 py-2.5 text-left hover:bg-muted transition-colors", selectedCustomer.id === "walking" && "bg-accent/5")}
-                  >
-                    <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center">
-                      <User className="h-4 w-4 text-muted-foreground" />
-                    </div>
-                    <div className="flex-1">
-                      <p className="text-sm font-medium text-foreground">Walking Customer</p>
-                      <p className="text-[10px] text-muted-foreground">No account required</p>
-                    </div>
-                    {selectedCustomer.id === "walking" && <CheckCircle className="h-4 w-4 text-accent shrink-0" />}
-                  </button>
-
-                  <div className="h-px bg-border mx-3" />
-
-                  {/* Existing Customers */}
-                  {filteredCustomers.length === 0 ? (
-                    <div className="px-3 py-4 text-center text-xs text-muted-foreground">No customers found</div>
-                  ) : (
-                    filteredCustomers.map((customer) => (
-                      <button
-                        key={customer.id}
-                        onClick={() => { setSelectedCustomer(customer); setShowCustomerDropdown(false); setCustomerSearch(""); }}
-                        className={cn("flex items-center gap-3 w-full px-3 py-2.5 text-left hover:bg-muted transition-colors", selectedCustomer.id === customer.id && "bg-accent/5")}
-                      >
-                        <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center shrink-0", customer.type === "vip" ? "bg-amber-500/10" : customer.type === "insurance" ? "bg-blue-500/10" : "bg-accent/10")}>
-                          <span className={cn("text-xs font-bold", customer.type === "vip" ? "text-amber-500" : customer.type === "insurance" ? "text-blue-500" : "text-accent")}>
-                            {customer.name.split(" ").map(n => n[0]).join("")}
-                          </span>
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <p className="text-sm font-medium text-foreground truncate">{customer.name}</p>
-                            {customer.type === "vip" && <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400">VIP</span>}
-                            {customer.type === "insurance" && <span className="px-1 py-0.5 rounded text-[8px] font-bold bg-blue-500/15 text-blue-600 dark:text-blue-400">INS</span>}
-                          </div>
-                          <p className="text-[10px] text-muted-foreground">{customer.phone} &middot; {customer.totalOrders} orders</p>
-                        </div>
-                        {selectedCustomer.id === customer.id && <CheckCircle className="h-4 w-4 text-accent shrink-0" />}
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                {/* Add New Customer */}
-                <div className="border-t border-border p-2">
-                  <button
-                    onClick={() => { setShowNewCustomerDialog(true); setShowCustomerDropdown(false); }}
-                    className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-sm font-medium text-accent hover:bg-accent/5 transition-colors"
-                  >
-                    <Plus className="h-4 w-4" /> Add New Customer
-                  </button>
-                </div>
-              </div>
-            )}
+          <div className="mt-3 grid gap-3">
+            <div className="grid gap-1.5 text-sm font-medium"><label htmlFor="selling-warehouse">Selling warehouse</label>
+              <select id="selling-warehouse" className="h-10 rounded-lg border border-border bg-background px-3" value={warehouse}
+                disabled={cart.length>0 || !!holdCart} onChange={e=>setWarehouse(e.target.value)}>
+                {warehouses.length===0 && <option value="">No active warehouse</option>}
+                {warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
+              </select>
+            </div>
+            {access("/customers/all")==="available" && <CustomerPicker customers={[...customers,...added.filter(c=>!customers.some(p=>p.id===c.id))]}
+              groups={groups} value={customer} canCreate={canCreateCustomer} onChange={c=>{setCustomer(c);if(c&&!customers.some(p=>p.id===c.id))setAdded(a=>[...a.filter(p=>p.id!==c.id),c]);}}/>}
+            {customer && access("/customers/all")==="available" && <OutstandingBalances key={customer.id} customerId={customer.id}/>}
           </div>
         </div>
 
@@ -742,43 +585,26 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
 
           {/* Summary */}
           <div className="space-y-1.5">
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground">Subtotal</span>
-              <span className="text-foreground font-medium">{formatCurrency(subtotal)}</span>
-            </div>
-            {globalDiscount > 0 && (
-              <div className="flex justify-between text-sm">
-                <span className="text-success">Discount ({globalDiscount}%)</span>
-                <span className="text-success font-medium">-{formatCurrency(discountAmount)}</span>
-              </div>
-            )}
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground">Tax (10%)</span>
-              <span className="text-foreground font-medium">{formatCurrency(tax)}</span>
-            </div>
-            <div className="flex justify-between text-lg font-bold border-t border-border pt-2 mt-2">
-              <span className="text-foreground">Total</span>
-              <span className="text-primary">{formatCurrency(grandTotal)}</span>
-            </div>
+            <label className="grid gap-1 text-xs font-medium">Tax rate (%)
+              <Input className="bg-background text-foreground" type="number" min={0} max={100} step="0.01" value={taxRate} onChange={e=>setTaxRate(Number(e.target.value))}/>
+            </label>
+            {quote ? <div className="space-y-2 text-sm">
+              <p className="font-semibold">Order review</p>
+              {Number(quote.customerDiscount)>0&&<p className="text-success">Customer group discount {Number(quote.customerDiscount)}%</p>}
+              {globalDiscount>0&&<p className="text-muted-foreground">Additional discount {globalDiscount}%</p>}
+              {quote.lines.map(l=><div key={l.layerId} className="flex flex-wrap justify-between gap-1 text-muted-foreground">
+                <span>{l.name}{l.lot ? ` · Lot ${l.lot}` : ""} × {l.quantity}</span><span>{formatCurrency(Number(l.revenue))}</span>
+              </div>)}
+              <p>Subtotal {formatCurrency(subtotal)} · Tax {formatCurrency(tax)}</p>
+              <p className="text-base font-bold">Total {formatCurrency(grandTotal)}</p>
+            </div> : <p className="text-sm text-muted-foreground">Review medicine prices and quantities before taking payment.</p>}
           </div>
 
           {/* Action Buttons */}
-          {!showCheckout ? (
+          {!showCheckout || !quote ? (
             <div className="flex gap-2">
-              <Button
-                variant="outline"
-                onClick={() => { toast.info("Printing receipt preview..."); }}
-                className="flex-1 h-11"
-                disabled={cart.length === 0}
-              >
-                <Printer className="h-4 w-4 mr-1.5" /> Receipt
-              </Button>
-              <Button
-                onClick={() => setShowCheckout(true)}
-                className="flex-1 h-11"
-                disabled={cart.length === 0}
-              >
-                <CreditCard className="h-4 w-4 mr-1.5" /> Pay {formatCurrency(grandTotal)}
+              <Button onClick={reviewSale} className="flex-1 h-11" disabled={!cart.length || !warehouse || busy}>
+                <CreditCard className="h-4 w-4 mr-1.5" /> {busy ? "Checking stock…" : "Review order"}
               </Button>
             </div>
           ) : (
@@ -807,47 +633,20 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
                 ))}
               </div>
 
-              {/* Amount Input (Cash) */}
-              {paymentMethod === "cash" && (
-                <div className="space-y-2">
-                  <Label className="text-xs font-semibold">Amount Received</Label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-medium text-muted-foreground">$</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={amountReceived}
-                      onChange={(e) => setAmountReceived(e.target.value)}
-                      placeholder="0.00"
-                      className="w-full pl-7 pr-4 py-3 rounded-xl border border-border bg-background text-lg font-bold focus:outline-none focus:ring-2 focus:ring-accent/30"
-                      autoFocus
-                    />
-                  </div>
-                  {/* Quick Amount Buttons */}
-                  <div className="flex gap-1.5">
-                    {[grandTotal, Math.ceil(grandTotal), Math.ceil(grandTotal / 5) * 5, Math.ceil(grandTotal / 10) * 10].map((amt, i) => (
-                      <button
-                        key={i}
-                        onClick={() => setAmountReceived(String(amt))}
-                        className={cn(
-                          "flex-1 py-1.5 rounded-lg text-xs font-semibold border transition-colors",
-                          parseFloat(amountReceived) === amt
-                            ? "border-accent bg-accent/10 text-accent"
-                            : "border-border bg-background text-muted-foreground hover:bg-muted"
-                        )}
-                      >
-                        {i === 0 ? "Exact" : formatCurrency(amt)}
-                      </button>
-                    ))}
-                  </div>
-                  {amountReceived && parseFloat(amountReceived) >= grandTotal && (
-                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-success/10 border border-success/20">
-                      <CheckCircle className="h-4 w-4 text-success" />
-                      <span className="text-sm font-bold text-success">Change: {formatCurrency(change)}</span>
-                    </div>
-                  )}
+              <div className="space-y-2">
+                <Label htmlFor="amount-collected" className="text-xs font-semibold">Amount received</Label>
+                <Input id="amount-collected" type="number" min={0} step="0.0001" max={paymentMethod==="cash"?undefined:quote.total}
+                  value={amountReceived} onChange={e=>setAmountReceived(e.target.value)} className="bg-background text-foreground" />
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" type="button" variant="outline" onClick={()=>setAmountReceived(quote.total)}>Exact amount</Button>
+                  <Button size="sm" type="button" variant="outline" disabled={!customer} onClick={()=>setAmountReceived("0")}>Mark unpaid</Button>
                 </div>
-              )}
+                {!customer && Number(amountReceived)<grandTotal && <p className="text-sm text-muted-foreground">Select a saved customer to leave a balance.</p>}
+                <p className="text-sm font-medium">{grandTotal===0||Number(amountReceived)>=grandTotal?"Paid":Number(amountReceived)>0?"Partial payment":"Unpaid"}
+                  {Number(amountReceived)<grandTotal?` · Balance ${formatCurrency(grandTotal-Number(amountReceived))}`:""}
+                  {paymentMethod==="cash"&&change>0?` · Change ${formatCurrency(change)}`:""}
+                </p>
+              </div>
 
               {/* Confirm */}
               <div className="flex gap-2">
@@ -861,7 +660,7 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
                 <Button
                   onClick={handleCheckout}
                   className="flex-1 h-11"
-                  disabled={paymentMethod === "cash" && (!amountReceived || parseFloat(amountReceived) < grandTotal)}
+                  disabled={busy || (!customer && Number(amountReceived)<grandTotal) || !/^\d+(\.\d{1,4})?$/.test(amountReceived) || (paymentMethod!=="cash" && Number(amountReceived)>grandTotal)}
                 >
                   <CheckCircle className="h-4 w-4 mr-1.5" /> Complete Sale
                 </Button>
@@ -871,62 +670,6 @@ export default function POSClient({ medicines }: { medicines: PosMedicine[] }) {
         </div>
       </div>
 
-      {/* New Customer Dialog */}
-      <Dialog open={showNewCustomerDialog} onOpenChange={setShowNewCustomerDialog}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Add New Customer</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={(e) => {
-            e.preventDefault();
-            const form = e.target as HTMLFormElement;
-            const name = (form.elements.namedItem("newName") as HTMLInputElement).value;
-            const phone = (form.elements.namedItem("newPhone") as HTMLInputElement).value;
-            const email = (form.elements.namedItem("newEmail") as HTMLInputElement).value;
-            const type = (form.elements.namedItem("newType") as HTMLSelectElement).value as "regular" | "vip" | "insurance";
-            const newCustomer: Customer = {
-              id: `c${Date.now()}`,
-              name,
-              phone,
-              email,
-              type,
-              totalOrders: 0,
-              lastVisit: new Date().toISOString().slice(0, 10),
-            };
-            setCustomers((prev) => [newCustomer, ...prev]);
-            setSelectedCustomer(newCustomer);
-            setShowNewCustomerDialog(false);
-            toast.success(`Customer "${name}" added!`);
-          }} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="newName">Full Name *</Label>
-              <Input id="newName" name="newName" placeholder="e.g. John Smith" required />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="newPhone">Phone</Label>
-                <Input id="newPhone" name="newPhone" placeholder="(555) 000-0000" />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="newEmail">Email</Label>
-                <Input id="newEmail" name="newEmail" type="email" placeholder="email@example.com" />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="newType">Customer Type</Label>
-              <select id="newType" name="newType" className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30">
-                <option value="regular">Regular</option>
-                <option value="vip">VIP</option>
-                <option value="insurance">Insurance</option>
-              </select>
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setShowNewCustomerDialog(false)}>Cancel</Button>
-              <Button type="submit">Add Customer</Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

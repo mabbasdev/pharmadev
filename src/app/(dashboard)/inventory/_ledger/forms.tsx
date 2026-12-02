@@ -1,0 +1,201 @@
+"use client";
+
+import { useRef, useState, useTransition, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { Plus, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { Batch, Layer, OrderTemplate, PurchaseDraft, Warehouse } from "@/lib/inventory/ledger-types";
+import { saveInventoryDocument, saveInventoryEntity } from "./actions";
+import { QuantityInput } from "./quantity-input";
+import { Field, inputStyle, panelStyle } from "./ui";
+
+type Option = { id: string; name: string };
+const activeWarehouses = (warehouses: Warehouse[]) => warehouses.filter(w => w.active);
+const val = (data: FormData, name: string) => String(data.get(name) ?? "");
+const errorBox = (error: string) => error && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}</p>;
+
+export function usePosting() {
+  const router = useRouter();
+  const request = useRef<string | null>(null);
+  const [error,setError] = useState("");
+  const [pending,startTransition] = useTransition();
+  function submit(run: (id: string) => Promise<{ error?: string; uncertain?: boolean; next: string }>) {
+    request.current ??= crypto.randomUUID();
+    const id = request.current;
+    setError("");
+    startTransition(async () => {
+      try {
+        const result = await run(id);
+        if (result.error) { if (!result.uncertain) request.current=null; setError(result.error); return; }
+        router.push(result.next);
+      } catch { setError("Could not confirm the save. Retry with the same form values."); }
+    });
+  }
+  return { submit,error,pending };
+}
+
+function Options({ options }: { options: Option[] }) {
+  return <><option value="">Select an option</option>{options.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</>;
+}
+function RowsEditor({ medicines, initial, receipt }: {
+  medicines: Option[]; initial?: OrderTemplate["items"]; receipt: boolean;
+}) {
+  const [rows,setRows] = useState(() => (initial?.length ? initial : [{ medicineId: "", quantity: 1, unitPrice: null }]).map((entry,index) => ({ ...entry, key: index })));
+  const next = useRef(rows.length);
+  return <div className="space-y-3">
+    {rows.map(({ key, medicineId, quantity, unitPrice }) => <div key={key} className="grid gap-3 rounded-xl border border-border bg-background/50 p-3 sm:grid-cols-2 lg:grid-cols-3">
+      <Field label="Medicine"><select className={inputStyle} name="medicineId" required defaultValue={medicineId}><Options options={medicines} /></select></Field>
+      <QuantityInput name="quantity" initial={quantity}/>
+      {receipt && <>
+        <Field label="Manufacturer lot (optional)"><input className={inputStyle} name="lot" maxLength={80} /></Field>
+        <Field label="Expiry date (for manufacturer lots)"><input className={inputStyle} name="expiresOn" type="date" /></Field>
+        <Field label="Unit cost"><input className={inputStyle} name="unitCost" defaultValue={unitPrice??""} type="number" min={0} step="0.0001" required /></Field>
+        <Field label="Batch selling price (optional)"><input className={inputStyle} name="sellingPrice" type="number" min={0} step="0.0001" /></Field>
+      </>}
+      {rows.length > 1 && <Button className="justify-self-start" type="button" variant="ghost" onClick={() => setRows(rows.filter(r => r.key !== key))}><Trash2 /> Remove line</Button>}
+    </div>)}
+    <Button type="button" variant="outline" disabled={rows.length >= 100} onClick={() => setRows([...rows,{ medicineId: "", quantity: 1, unitPrice: null, key: next.current++ }])}><Plus /> Add item</Button>
+  </div>;
+}
+
+function readItems(data: FormData) {
+  const quantities = data.getAll("quantity");
+  return data.getAll("medicineId").map((medicineId,index) => ({ medicineId: String(medicineId), quantity: Number(quantities[index]) }));
+}
+
+export function ReceiptForm({ medicines, suppliers, warehouses, templates, order }: {
+  medicines: Option[]; suppliers: Option[]; warehouses: Warehouse[]; templates: OrderTemplate[]; order?: PurchaseDraft;
+}) {
+  const {submit,error,pending} = usePosting();
+  const [template,setTemplate] = useState("");
+  const [mode,setMode] = useState("purchase");
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
+    submit(async id => {
+      const result = await saveInventoryDocument("receipt",id,{
+        warehouseId: val(data,"warehouseId"), reference: val(data,"reference"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null,
+        items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
+      });
+      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/purchases/goods-received/${id}`};
+    });
+  }
+  return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <Field label="Warehouse"><select name="warehouseId" className={inputStyle} required><Options options={activeWarehouses(warehouses)} /></select></Field>
+      <Field label="Receipt type"><select className={inputStyle} value={mode} disabled={!!order} onChange={e => setMode(e.target.value)}>
+        <option value="purchase">Supplier receipt</option><option value="opening">New opening balance</option>
+      </select></Field>
+      {mode === "purchase" && <Field label="Supplier"><select name="supplierId" className={inputStyle} required defaultValue={order?.supplier_id}><Options options={order ? suppliers.filter(s=>s.id===order.supplier_id) : suppliers}/></select></Field>}
+      <Field label="Source document reference"><input name="reference" className={inputStyle} required maxLength={100} /></Field>
+      {!order && templates.length > 0 && <Field label="Saved item list (replaces line entries)"><select className={inputStyle} value={template} onChange={e => setTemplate(e.target.value)}><Options options={templates} /></select></Field>}
+    </div>
+    <p className="text-sm text-muted-foreground">Enter individual units and unit cost. Add a manufacturer lot and its expiry date when you need to record them.</p>
+    <RowsEditor key={template} initial={order?.remaining ?? templates.find(t => t.id === template)?.items} medicines={medicines} receipt />
+    {errorBox(error)}<Button type="submit">{pending ? "Posting…" : "Post receipt"}</Button>
+  </fieldset></form>;
+}
+
+export function MovementForm({ mode, warehouses, layers, initialBatch, initialMedicine }: {
+  mode: "adjustment" | "dispatch"; warehouses: Warehouse[]; layers: Layer[]; initialBatch?: string; initialMedicine?: string;
+}) {
+  const {submit,error,pending} = usePosting();
+  const [warehouse,setWarehouse] = useState("");
+  const [selection,setSelection] = useState("");
+  const lines = layers.filter(l => l.warehouse_id === warehouse && (!initialBatch || l.batch_id === initialBatch) && (!initialMedicine || l.medicine_id===initialMedicine) && (mode === "adjustment" || Number(l.quantity)>0));
+  const chosen = lines.find(l => l.id === selection);
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    submit(async id => {
+      const result = await saveInventoryDocument("adjustment",id,{
+        warehouseId: warehouse, destinationId: val(data,"destinationId"), layerId: selection, expectedQuantity: chosen?.quantity,
+        quantity: Number(val(data,"quantity")), reference: val(data,"reference"), reason: val(data,"reason"),
+      });
+      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/inventory/${mode === "adjustment" ? "adjustments" : "transfers"}/${id}`};
+    });
+  }
+  return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field label="Warehouse"><select value={warehouse} className={inputStyle} onChange={e => {setWarehouse(e.target.value);setSelection("");}} required><Options options={activeWarehouses(warehouses)}/></select></Field>
+      {mode==="dispatch" && <Field label="Destination"><select name="destinationId" className={inputStyle} required><Options options={activeWarehouses(warehouses).filter(w => w.id!==warehouse)}/></select></Field>}
+      <Field label="Lot and receipt layer"><select value={selection} className={inputStyle} onChange={e => setSelection(e.target.value)} required>
+        <Options options={lines.map(l => ({id:l.id,name:`${l.medicine} · ${l.lot} · ${l.quantity} on hand · ${l.receipt_reference || l.receipt_id.slice(0,8)}`}))}/>
+      </select></Field>
+      <Field label={mode==="adjustment" ? "Quantity change (+ or −)" : "Quantity to dispatch"}><input name="quantity" className={inputStyle} type="number" required min={mode==="adjustment" ? -Math.min(1000000,Number(chosen?.quantity ?? 0)) : 1}
+        max={mode==="dispatch" ? Math.min(1000000,Number(chosen?.quantity ?? 0)) : 1000000}/></Field>
+      <Field label="Reference"><input name="reference" className={inputStyle} maxLength={100}/></Field>
+      {mode==="adjustment" && <Field label="Reason"><input name="reason" className={inputStyle} required minLength={3} maxLength={500}/></Field>}
+    </div>
+    {mode==="adjustment" && <p className="text-sm text-muted-foreground">Post a positive or negative difference against the selected cost layer. Correct a posted entry with a new adjustment.</p>}
+    {errorBox(error)}<Button disabled={!chosen} type="submit">{pending ? "Posting…" : mode==="dispatch" ? "Dispatch stock" : "Post adjustment"}</Button>
+  </fieldset></form>;
+}
+
+export function ReceiveTransfer({ id }: { id: string }) {
+  const {submit,error,pending} = usePosting();
+  return <div className="space-y-3">
+    {errorBox(error)}
+    <Button disabled={pending} onClick={() => submit(async key => {
+      const result=await saveInventoryDocument("transfer_receipt",key,{dispatchId:id,reference:`Receiving ${id.slice(0,8)}`});
+      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/inventory/transfers/${key}`};
+    })}>{pending ? "Posting…" : "Confirm warehouse receipt"}</Button>
+    <details className="rounded-lg border border-border p-3">
+      <summary className="cursor-pointer text-sm font-medium">Return shipment to source</summary>
+      <form className="mt-3 space-y-3" onSubmit={event=>{
+        event.preventDefault();
+        const data=new FormData(event.currentTarget);
+        submit(async key=>{
+          const result=await saveInventoryDocument("transfer_return",key,{dispatchId:id,reference:`Returned ${id.slice(0,8)}`,reason:val(data,"reason")});
+          return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/inventory/transfers/${key}`};
+        });
+      }}>
+        <p className="text-sm text-muted-foreground">Confirm only when all dispatched units are physically back at the source warehouse.</p>
+        <Field label="Return reason"><input name="reason" className={inputStyle} required minLength={3} maxLength={500}/></Field>
+        <Button variant="outline" disabled={pending} type="submit">Confirm return to source</Button>
+      </form>
+    </details>
+  </div>;
+}
+
+export function EntityForm({ kind, batch, warehouse, template, medicines = [] }: {
+  kind: "batch" | "warehouse" | "template"; batch?: Batch; warehouse?: Warehouse; template?: OrderTemplate; medicines?: Option[];
+}) {
+  const {submit,error,pending} = usePosting();
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const old = batch ?? warehouse ?? template;
+    submit(async id => {
+      const key = old?.id ?? id;
+      const payload = kind==="batch" ? {
+        sellingPrice:val(data,"sellingPrice") || null, held: data.has("held"), notes:val(data,"notes"), version:batch?.version,
+      } : kind==="warehouse" ? {
+        version:warehouse?.version ?? null, code:val(data,"code"), name:val(data,"name"), location:val(data,"location"), active:data.has("active"),
+      } : {
+        version:template?.version ?? null, name:val(data,"name"), items:readItems(data),
+      };
+      const result = await saveInventoryEntity(kind,key,payload);
+      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:kind==="template" ? "/inventory/templates" : `/inventory/${kind==="batch" ? "expiry" : "warehouses"}/${key}`};
+    });
+  }
+  return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
+    {kind==="batch" ? <>
+      <Field label="Batch selling price (leave blank for catalog price)"><input name="sellingPrice" className={inputStyle} defaultValue={batch?.selling_price ?? ""} type="number" min={0} step="0.0001"/></Field>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="held" defaultChecked={batch?.held}/> Hold or recall this lot across all warehouses</label>
+      <Field label="Notes"><textarea name="notes" className="min-h-24 rounded-lg border border-border bg-background p-3" maxLength={1000} defaultValue={batch?.notes}/></Field>
+    </> : <>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Name"><input name="name" className={inputStyle} required maxLength={120} defaultValue={warehouse?.name ?? template?.name}/></Field>
+        {kind==="warehouse" && <>
+          <Field label="Warehouse code"><input name="code" className={inputStyle} required maxLength={32} readOnly={!!warehouse} pattern="[A-Za-z0-9\-]+" defaultValue={warehouse?.code}/></Field>
+          <Field label="Location"><input name="location" className={inputStyle} maxLength={240} defaultValue={warehouse?.location}/></Field>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="active" defaultChecked={warehouse?.active ?? true}/> Active warehouse</label>
+        </>}
+      </div>
+      {kind==="template" && <RowsEditor medicines={medicines} initial={template?.items} receipt={false}/>}
+    </>}
+    {errorBox(error)}<Button type="submit">{pending ? "Saving…" : "Save changes"}</Button>
+  </fieldset></form>;
+}

@@ -31,6 +31,7 @@ export interface CatalogMedicine {
   currency: string;
   primary_image: string | null;
   image_urls: string | null;
+  unallocated_quantity: number | null;
   available_quantity: number | null;
   low_stock_threshold: number;
   created_at: string;

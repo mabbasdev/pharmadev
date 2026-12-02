@@ -1,0 +1,42 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { addPOSPayment } from "./shop-actions";
+
+const methods = ["cash", "card", "mobile"] as const;
+
+export function PaymentForm({ saleId, balance, customerId, onRecorded }: { saleId: string; balance: string; customerId?: string; onRecorded?: () => void }) {
+  const [payment, setPayment] = useState(() => ({ id: crypto.randomUUID(), amount: balance, method: "cash" as typeof methods[number] }));
+  const [message, setMessage] = useState("");
+  const [pending, startTransition] = useTransition();
+  return <form className="flex flex-wrap items-end gap-3" onSubmit={event => {
+    event.preventDefault();
+    setMessage("");
+    startTransition(async () => {
+      const result = await addPOSPayment({ ...payment, saleId, customerId });
+      if (result.error) setMessage(result.error);
+      else {
+        setPayment(current => ({ ...current, id: crypto.randomUUID(), amount: "" }));
+        setMessage("Payment recorded.");
+        onRecorded?.();
+      }
+    });
+  }}>
+    <label className="grid gap-1.5 text-sm">Amount received
+      <Input type="number" inputMode="decimal" min=".0001" max={balance} step=".0001" required value={payment.amount}
+        disabled={pending} onChange={event => setPayment({ ...payment, amount: event.target.value })} />
+    </label>
+    <fieldset className="grid gap-1.5 text-sm">
+      <legend className="mb-1.5">Payment method</legend>
+      <div className="flex flex-wrap gap-1">
+        {methods.map(method => <Button type="button" key={method} aria-pressed={payment.method === method}
+          disabled={pending} variant={payment.method === method ? "secondary" : "outline"} className="capitalize"
+          onClick={() => setPayment({ ...payment, method })}>{method}</Button>)}
+      </div>
+    </fieldset>
+    <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Record payment"}</Button>
+    {message && <p role="status" className="w-full text-sm">{message}</p>}
+  </form>;
+}

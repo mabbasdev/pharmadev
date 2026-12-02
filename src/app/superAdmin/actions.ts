@@ -29,7 +29,8 @@ export async function setProjectCurrency(currency: string) {
     const { sql, distributor } = developmentConnection();
     const rows = await sql`UPDATE distributors SET currency = ${currency} WHERE code = ${distributor} RETURNING code`;
     if (!rows.length) return "The distributor could not be found.";
-  } catch {
+  } catch (error) {
+    if (typeof error === "object" && error && "code" in error && error.code === "P0001") return "Currency is locked after the first inventory posting.";
     return "Could not save the currency.";
   }
   revalidatePath("/", "layout");

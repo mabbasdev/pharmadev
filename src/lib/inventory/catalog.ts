@@ -16,7 +16,9 @@ export async function readCatalog(id?: string, includeArchived = false) {
              c.base_unit_id, c.category, c.brand, c.base_unit, c.requires_prescription, c.status,
              c.selling_price, c.purchase_price, c.old_purchase_price, c.latest_purchase_price,
              c.latest_supplier, c.currency, images.urls[1] AS primary_image, array_to_json(images.urls)::text AS image_urls,
-             stock.available_quantity, m.low_stock_threshold, m.medicine_type_code, t.name AS medicine_type,
+             CASE WHEN stock.available_quantity IS NOT NULL THEN stock.available_quantity
+                  WHEN legacy.unallocated_quantity IS NOT NULL OR EXISTS (SELECT 1 FROM inventory_batches b WHERE b.distributor_id=m.distributor_id AND b.medicine_id=m.id)
+                  THEN 0::float8 END AS available_quantity, legacy.unallocated_quantity, m.low_stock_threshold, m.medicine_type_code, t.name AS medicine_type,
              m.created_at::text, m.updated_at::text, m.archived_at::text
       FROM medicine_catalog c
       JOIN distributors d ON d.id = c.distributor_id
@@ -27,9 +29,13 @@ export async function readCatalog(id?: string, includeArchived = false) {
         WHERE ${includeImages} AND i.distributor_id = c.distributor_id AND i.medicine_id = c.id
       ) images ON true
       LEFT JOIN LATERAL (
-        SELECT sum(s.available_quantity)::float8 AS available_quantity
-        FROM medicine_warehouse_stock s WHERE s.distributor_id = m.distributor_id AND s.medicine_id = m.id
+        SELECT sum(s.quantity)::float8 AS available_quantity
+        FROM inventory_saleable_stock s WHERE s.distributor_id = m.distributor_id AND s.medicine_id = m.id
       ) stock ON true
+      LEFT JOIN LATERAL (
+        SELECT sum(s.available_quantity)::float8 AS unallocated_quantity
+        FROM medicine_warehouse_stock s WHERE s.distributor_id = m.distributor_id AND s.medicine_id = m.id
+      ) legacy ON true
       WHERE d.code = ${distributor} AND (${includeArchived}::boolean OR m.archived_at IS NULL)
         AND (${id ?? null}::uuid IS NULL OR c.id = ${id ?? null}::uuid)
       ORDER BY c.name, c.sku

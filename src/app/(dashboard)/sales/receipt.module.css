@@ -1,0 +1,42 @@
+.paper {
+  width: 80mm;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: white;
+  color: black;
+  padding: 4mm 3mm;
+  font: 10px/1.4 ui-monospace, monospace;
+}
+
+.narrow { width: 58mm; }
+
+.modern {
+  width: 190mm;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: clamp(1rem, 5vw, 2.5rem);
+  border: 1px solid #dbe4e4;
+  border-radius: 1rem;
+  background: #fff;
+  color: #133339;
+  font-size: .875rem;
+}
+
+.modern > header {
+  text-align: left;
+  border-bottom: 2px solid #145057;
+  padding-bottom: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.modern > header h1 { font-size: 1.75rem; }
+.modern > ul { border-bottom: 1px solid #dbe4e4; }
+.modern > ul > li { padding: .5rem .625rem; }
+.modern > ul > li:nth-child(odd) { background: #f0f5f5; }
+.modern > dl { max-width: 20rem; margin-left: auto; padding-top: .75rem; }
+
+@media print {
+  @page { margin: 0; }
+  .modern { border: 0; border-radius: 0; max-width: 100%; }
+  .paper { margin: 0; max-width: 100%; }
+}
