@@ -95,3 +95,13 @@ In **Stock Transfers > New transfer**, select the source warehouse, choose its a
 Open a warehouse and use **Delete warehouse**. If it holds stock, request a relocation to another warehouse, approve it and confirm receipt. Return to the warehouse to delete it. Pending and in-transit transfers block deletion. Past sales and shipments retain their warehouse references.
 
 Manage customer groups and discount rates in **Customers > Customer Groups**. In POS, select a saved individual or pharmacy to apply its group discount and see outstanding invoices. Payments are applied to the selected invoice. A saved account is required to leave a sale partially paid or unpaid, so it can be found again. Open **Invoice and receipt** to print a modern invoice or a 58 mm or 80 mm thermal receipt. Select the matching paper size in the printer settings.
+
+## Checkout, sales and invoice formats
+
+Apply `migrations/011_sales_checkout_and_invoices.sql` after 010 on the same branch. Existing sales receive short invoice references in posting order for their month. Stored sales, stock movements and payment amounts are preserved.
+
+In Point of Sale, enter items, tax and discounts under **Order**. Continue to **Payment** to review totals, use exact payment or round cash up to the next whole currency unit, or leave a balance for a saved customer. Select earlier unpaid invoices in the Payment step to collect their remaining balances alongside the new sale. Either all selected payments and the sale post together, or none do.
+
+Change the business name, contact details, footer and default thermal paper width in **Settings > Invoice**. New sales keep the branding present at checkout. Invoices issued before 011 use the current branding. All Sales stores column preferences for the current browser profile. An invoice PDF downloads using its invoice number as the filename.
+
+**Issue Refund** records a full reversal of the sale and its collected payment. Select **Return the units to stock** only when the stock is back in the warehouse and eligible to sell. **Delete Sale** archives a sale from the lists. A sale with collected payments must be refunded before it can be archived. Posted payment and inventory history remain available.

@@ -41,7 +41,9 @@ const documents = {
   transfer_return: { path: "/inventory/transfers", schema: z.object({ dispatchId: id, reference, reason }) },
   transfer_receipt: { path: "/inventory/transfers", schema: z.object({ dispatchId: id, reference }) },
   sale: { path: "/sales/pos", schema: cart.extend({
-    payment: z.enum(["cash", "card", "mobile"]), paidAmount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/),
+    payment: z.enum(["cash", "card", "mobile"]), paidAmount:z.string().regex(/^\d{1,22}(\.\d{1,2})?$/),
+    previousPayments:z.array(z.object({saleId:id,amount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/)})).max(50)
+      .refine(items=>new Set(items.map(item=>item.saleId)).size===items.length).optional(),
     quotedLines: z.array(z.object({ layerId: id, name: z.string(), lot: z.string(), quantity: count, unitPrice: money, revenue: z.string().regex(/^\d+(\.\d{1,4})?$/) })).min(1),
     quotedTotal: z.string().regex(/^\d+(\.\d{1,4})?$/),
   }) },

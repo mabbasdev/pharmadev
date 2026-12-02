@@ -1,0 +1,139 @@
+import { formatCurrency, formatDate } from "@/lib/utils";
+import type { InvoiceData } from "@/lib/inventory/invoices";
+
+export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
+  const { jsPDF } = await import("jspdf");
+  const modern=format==="modern";
+  const width=modern?210:thermalWidth;
+  const margin=modern?16:3;
+  const usable=width-margin*2;
+  const step=modern?5:3.8;
+  const ink=modern?"#003032":"#000000";
+  const surface="#eff4f4";
+  const detailColor=modern?"#536572":ink;
+  const size=modern?10:8;
+  const money=(amount:string)=>formatCurrency(amount,data.currency);
+  const settings=data.settings;
+  const facts=[settings.address,settings.phone,settings.email,settings.website].filter(Boolean);
+  const totals:[string,string][]=[
+    ["Subtotal",money(data.subtotal)],
+    ...(Number(data.discount)>0?[["Discount","-"+money(data.discount)] as [string,string]]:[]),
+    [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],["Grand total",money(data.total)],["Paid",money(data.paid)],
+    ...(Number(data.refunded)>0?[["Refunded",money(data.refunded)] as [string,string]]:[]),
+    ...(Number(data.change)>0?[["Cash change",money(data.change)] as [string,string]]:[]),
+    ["Balance due",money(data.balance)],
+  ];
+  const receiptLength=Math.min(297,Math.max(80,70+totals.length*step+
+    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
+    [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
+  const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
+  doc.setProperties({title:data.reference,author:settings.merchant,subject:modern?"Sales invoice":"Thermal sales receipt"});
+  let y=margin+4;
+  const fit=(height:number)=>{
+    if(y+height<doc.internal.pageSize.getHeight()-margin)return;
+    doc.addPage(); y=margin+4;
+  };
+  function font(points=size,bold=false,color=ink) {
+    doc.setTextColor(color).setFontSize(points).setFont("helvetica",bold?"bold":"normal");
+  }
+  function text(value:string,x=margin,align:"left"|"right"|"center"="left") {
+    doc.text(value,x,y,{align});
+  }
+  function lines(value:string,available:number) {
+    return doc.splitTextToSize(value,available) as string[];
+  }
+  function wrap(value:string,available=usable,centered=false) {
+    if(!value)return;
+    for(const line of lines(value,available)){fit(step);text(line,centered?width/2:margin,centered?"center":"left");y+=step;}
+  }
+  function divider() {
+    fit(step);doc.setDrawColor(ink).setLineWidth(.25).line(margin,y,width-margin,y);y+=step;
+  }
+  function box(x:number,top:number,w:number,h:number,color=surface) {
+    doc.setFillColor(color).roundedRect(x,top,w,h,2,2,"F");
+  }
+
+  if(modern){
+    box(margin,y-3,12,12,ink);
+    font(9,true,"#c9f15a");text("PD",margin+6,"center");
+    font(10,true,detailColor);text("INVOICE",width-margin,"right");
+    y+=7;font(20,true);text(data.reference,width-margin,"right");
+    y+=7;font(9,false,detailColor);text(formatDate(data.date),width-margin,"right");
+    y+=2;font(21,true);wrap(settings.merchant,usable*.58);
+    font(9,false,detailColor);
+    for(const fact of facts)wrap(fact,usable*.65);
+    y+=4;divider();
+    const gap=5,column=(usable-gap)/2,right=margin+column+gap;
+    const names=lines(data.customer,column-7), warehouses=lines(data.warehouse,column-7);
+    const group=data.customerGroup?lines(data.customerGroup,column-7):[];
+    const panelHeight=Math.max(31,(names.length+warehouses.length+group.length)*step+11);
+    fit(panelHeight+step);
+    box(margin,y,column,panelHeight);box(right,y,column,panelHeight);
+    y+=6;font(9,true);text("BILL TO",margin+4);text("PAYMENT DETAILS",right+4);
+    y+=6;font(10,true);text(data.status,right+4);
+    const rightLines=[data.payment||"Payment method unavailable",data.currency];
+    for(let index=0;index<rightLines.length;index++){
+      const before=y;y+=step*(index+1);font(9,false,detailColor);text(rightLines[index],right+4);y=before;
+    }
+    for(const [index,line] of [...names,...group,...warehouses].entries()){
+      font(9,index<names.length,index<names.length?ink:detailColor);text(line,margin+4);y+=step;
+    }
+    y+=Math.max(4,panelHeight-5-(names.length+group.length+warehouses.length)*step);
+  }else{
+    font(12,true);wrap(settings.merchant,usable,true);
+    font(8);for(const fact of facts)wrap(fact,usable,true);
+    y+=2;divider();
+    font(9,true);wrap("SALES RECEIPT",usable,true);
+    font(8,true);wrap(data.reference,usable,true);
+    font();wrap(formatDate(data.date),usable,true);
+    wrap(data.customer);wrap(data.warehouse);
+    divider();
+  }
+
+  const right=width-margin;
+  function tableHeader() {
+    fit(step*2);
+    if(modern){box(margin,y-4.5,usable,7,ink);font(8,true,"#fff");}
+    else font(8,true);
+    text("Medicine / item",margin+(modern?3:0));
+    if(modern){text("Qty",right-58,"right");text("Unit price",right-32,"right");}
+    text("Amount",right-(modern?3:0),"right");
+    y+=step+2;
+  }
+  tableHeader();
+  for(const [index,line] of data.lines.entries()){
+    font(size,true);
+    const names=lines(line.name,usable-(modern?71:21));
+    const lot=line.lot?lines(`Lot ${line.lot}`,usable-(modern?71:21)):[];
+    const height=(names.length+lot.length+(modern?0:1))*step+2;
+    if(y+height>=doc.internal.pageSize.getHeight()-margin){fit(height);tableHeader();}
+    if(modern&&index%2===0)doc.setFillColor(surface).rect(margin,y-3.7,usable,height,"F");
+    font(size,true);text(money(line.amount),right-(modern?3:0),"right");
+    if(modern){font(size);text(String(line.quantity),right-58,"right");text(money(line.unitPrice),right-32,"right");}
+    for(const value of names){font(size,true);text(value,margin+(modern?3:0));y+=step;}
+    for(const value of lot){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
+    if(!modern){font();text(`${line.quantity} x ${money(line.unitPrice)}`);y+=step;}
+    y+=2;
+  }
+
+  const panel=modern?77:usable,start=right-panel;
+  fit(totals.length*step+15);
+  if(modern){y+=3;box(start,y-4,panel,totals.length*step+4);}
+  else divider();
+  for(const [label,value] of totals){
+    const total=label==="Grand total";
+    font(total&&modern?11:size,total);
+    text(label,start+(modern?4:0));text(value,right-(modern?4:0),"right");
+    y+=step;
+  }
+  if(modern){
+    y+=5;box(margin,y-4,usable,13,ink);
+    font(10,true,"#c9f15a");text("PAYMENT STATUS",margin+4);
+    font(11,true,"#fff");text(data.status,right-4,"right");y+=15;
+  }else{
+    divider();font(8,true);text(data.status,width/2,"center");y+=step;
+  }
+  font(modern?9:8,false,detailColor);
+  wrap(settings.footer,usable,true);
+  doc.save(`${data.reference}.pdf`);
+}

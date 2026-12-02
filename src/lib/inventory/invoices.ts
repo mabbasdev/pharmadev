@@ -1,0 +1,59 @@
+export const invoiceDefaults = {
+  merchant: "PharmaDev",
+  address: "",
+  phone: "",
+  email: "",
+  website: "",
+  footer: "Thank you for your purchase. Please keep this receipt for your records.",
+  thermalWidth: "80",
+};
+
+export type InvoiceSettings = typeof invoiceDefaults;
+
+export const saleColumns = {
+  posted_at: "Date",
+  customer: "Customer",
+  warehouse: "Warehouse",
+  units: "Units",
+  net: "Subtotal",
+  tax: "Tax",
+  total: "Total",
+  paid: "Paid",
+  balance: "Balance",
+  payment: "Payment method",
+  payment_status: "Status",
+} as const;
+
+export type SaleColumn = keyof typeof saleColumns;
+export const defaultSaleHidden: SaleColumn[] = ["warehouse", "net", "tax", "payment"];
+
+export type InvoiceLine = {
+  name: string;
+  lot: string;
+  quantity: number;
+  unitPrice: string;
+  amount: string;
+};
+
+export type InvoiceData = {
+  reference: string;
+  date: string;
+  warehouse: string;
+  customer: string;
+  customerGroup: string | null;
+  currency: string;
+  taxRate: string;
+  payment: string | null;
+  status: string;
+  subtotal: string;
+  discount: string;
+  net: string;
+  tax: string;
+  total: string;
+  paid: string;
+  balance: string;
+  change: string;
+  refunded: string;
+  lines: InvoiceLine[];
+  settings: InvoiceSettings;
+};

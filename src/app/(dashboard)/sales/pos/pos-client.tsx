@@ -1,13 +1,14 @@
 "use client";
 
 import { OutstandingBalances } from "./outstanding-balances";
+import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
 import CustomerPicker from "./customer-picker";
 import type { CustomerGroup,POSCustomer } from "@/lib/inventory/shop-types";
 import { useRouter } from "next/navigation";
 import { quoteSale, saveInventoryDocument } from "../../inventory/_ledger/actions";
 import type { SaleQuote } from "@/lib/inventory/ledger-types";
 import { SearchInput } from "@/components/ui/search-input";
-import { useCurrencyFormatter, useMedicineImages, useFeatureAccess } from "@/components/providers/ProjectSettings";
+import { useCurrencyFormatter, useMedicineImages, useFeatureAccess, useProjectSettings } from "@/components/providers/ProjectSettings";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   ShoppingCart, Plus, Minus, Trash2, X, CreditCard, Banknote,
-  Smartphone, ScanBarcode, Percent,
+  Smartphone, ScanBarcode,
   Package, Clock, CheckCircle, Zap, CameraOff, ScanLine,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -67,6 +68,8 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 }) {
   const router = useRouter();
   const access = useFeatureAccess();
+  const {currency}=useProjectSettings();
+  const [previous,setPrevious]=useState<Record<string,string>>({});
   const [warehouse,setWarehouse] = useState(warehouses[0]?.id ?? "");
   const [taxRate,setTaxRate] = useState(0);
   const [customer,setCustomer] = useState<POSCustomer|null>(null);
@@ -98,6 +101,16 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const [scannerError, setScannerError] = useState("");
   const lastScanRef = useRef<string>("");
 
+  const stopScanning = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setIsScanning(false);
+    setScannerError("");
+    searchRef.current?.focus();
+  }, []);
+
   // Auto-focus search input on mount
   useEffect(() => {
     searchRef.current?.focus();
@@ -117,7 +130,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isScanning]);
+  }, [isScanning,stopScanning]);
 
   const filteredMedicines = medicines.filter((med) => {
     const q = search.toLowerCase();
@@ -126,14 +139,26 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     return matchSearch && matchCategory;
   });
 
+  const addToCart = (med: typeof medicines[0]) => {
+    if (med.stock === 0) { toast.warning(med.recorded ? "Out of stock" : "Stock quantity has not been recorded"); return; }
+    const existing = cart.find((c) => c.id === med.id);
+    if (existing) {
+      if (existing.quantity >= med.stock) { toast.warning("Cannot exceed available stock"); return; }
+      setCart(cart.map((c) => c.id === med.id ? { ...c, quantity: c.quantity + 1 } : c));
+    } else {
+      setCart([...cart, { id: med.id, name: med.name, price: med.price, quantity: 1, stock: med.stock, batch: med.batch, image: med.image, discount: 0 }]);
+    }
+    toast.success(`${med.name} added to cart`, { duration: 1500 });
+  };
+
   // Exact lookup by barcode or SKU.
-  const findByBarcode = useCallback((code: string) => {
+  const findByBarcode = (code: string) => {
     const clean = code.trim();
     return medicines.find((m) => m.barcode === clean || m.sku.toLowerCase() === clean.toLowerCase());
-  }, [medicines]);
+  };
 
   // Handle barcode scan — auto-add to cart
-  const handleBarcodeScan = useCallback((code: string) => {
+  const handleBarcodeScan = (code: string) => {
     const med = findByBarcode(code);
     if (med) {
       addToCart(med);
@@ -142,7 +167,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     } else {
       toast.error(`No product found for barcode: ${code}`);
     }
-  }, [findByBarcode]);
+  };
 
   // Search input change — detect barcode patterns (numeric, 8+ chars)
   const handleSearchChange = (value: string) => {
@@ -171,7 +196,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 
   // Camera barcode scanning
   const scanHandler = useRef(handleBarcodeScan);
-  useEffect(() => { scanHandler.current = handleBarcodeScan; }, [handleBarcodeScan]);
+  useEffect(() => { scanHandler.current = handleBarcodeScan; });
 
   const startScanning = async () => {
     setScannerError("");
@@ -215,32 +240,10 @@ export default function POSClient({ products, warehouses, quantities,customers,g
           }
         }
       }, 100);
-    } catch (err) {
+    } catch {
       setScannerError("Camera access denied. Please allow camera access or use a USB barcode scanner.");
       toast.error("Could not access camera");
     }
-  };
-
-  const stopScanning = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    setIsScanning(false);
-    setScannerError("");
-    searchRef.current?.focus();
-  };
-
-  const addToCart = (med: typeof medicines[0]) => {
-    if (med.stock === 0) { toast.warning(med.recorded ? "Out of stock" : "Stock quantity has not been recorded"); return; }
-    const existing = cart.find((c) => c.id === med.id);
-    if (existing) {
-      if (existing.quantity >= med.stock) { toast.warning("Cannot exceed available stock"); return; }
-      setCart(cart.map((c) => c.id === med.id ? { ...c, quantity: c.quantity + 1 } : c));
-    } else {
-      setCart([...cart, { id: med.id, name: med.name, price: med.price, quantity: 1, stock: med.stock, batch: med.batch, image: med.image, discount: 0 }]);
-    }
-    toast.success(`${med.name} added to cart`, { duration: 1500 });
   };
 
   const updateQuantity = (id: string, delta: number) => {
@@ -253,12 +256,8 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     }));
   };
 
-  const updateItemDiscount = (id: string, discount: number) => {
-    setCart(cart.map((c) => c.id === id ? { ...c, discount: Math.min(100, Math.max(0, discount)) } : c));
-  };
-
   const removeFromCart = (id: string) => setCart(cart.filter((c) => c.id !== id));
-  const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setCustomer(null); setReview(null); retry.current=null; };
+  const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setTaxRate(0); setPrevious({}); setCustomer(null); setReview(null); retry.current=null; };
 
   const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
   const signature=JSON.stringify(draft);
@@ -266,7 +265,11 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const subtotal=Number(quote?.net ?? 0);
   const tax=Number(quote?.tax ?? 0);
   const grandTotal=Number(quote?.total ?? 0);
-  const change=amountReceived ? parseFloat(amountReceived)-grandTotal : 0;
+  const collected=Number(amountReceived);
+  const change=Math.max(0,Math.round((collected-grandTotal)*100)/100);
+  const balance=Math.max(0,Math.round((grandTotal-collected)*100)/100);
+  const previousTotal=Object.values(previous).reduce((total,value)=>total+Number(value),0);
+  const paying=showCheckout && quote!==null;
   const totalItems = cart.reduce((s, c) => s + c.quantity, 0);
 
   const handleHold = () => {
@@ -292,7 +295,8 @@ export default function POSClient({ products, warehouses, quantities,customers,g
       const response=await quoteSale(draft);
       if (!response.quote) { toast.error(response.error); return; }
       setReview({quote:response.quote,signature});
-      setAmountReceived(response.quote.total);
+      setAmountReceived(Number(response.quote.total).toFixed(2));
+      if(isScanning) stopScanning();
       setShowCheckout(true);
     } catch { toast.error("Could not load a sale quote."); }
     finally { inFlight.current=false; setBusy(false); }
@@ -301,7 +305,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const handleCheckout = async () => {
     if (!quote || inFlight.current) return;
     const payload={...draft,quotedLines:quote.lines,quotedTotal:quote.total,payment:paymentMethod,
-      paidAmount:amountReceived || "0"};
+      paidAmount:amountReceived || "0",previousPayments:Object.entries(previous).map(([saleId,amount])=>({saleId,amount}))};
     const fingerprint=JSON.stringify(payload);
     if (retry.current && retry.current.signature!==fingerprint) {
       toast.error("The previous checkout is unconfirmed. Restore its original payment details and retry, or check Sales Invoices before clearing the cart.");
@@ -313,7 +317,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     try {
       const result=await saveInventoryDocument("sale",retry.current.id,payload);
       if (!result.posted && result.uncertain) { toast.error(result.error); return; }
-      if (!result.posted) { retry.current=null; setReview(null); setShowCheckout(false); toast.error(result.error); return; }
+      if (!result.posted) { retry.current=null; setReview(null); setShowCheckout(false); setPrevious({}); toast.error(result.error); return; }
       clearCart();
       toast.success("Sale posted.");
       if (access("/sales/invoices")==="available") router.push(`/sales/invoices/${result.posted.id}/receipt`);
@@ -325,7 +329,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   return (
     <div inert={busy} className="flex flex-col lg:flex-row gap-4 lg:gap-5 min-h-[calc(100vh-8rem)]">
       {/* Left: Products */}
-      <div className="flex-1 flex flex-col min-w-0">
+      {!paying && <div className="flex-1 flex flex-col min-w-0">
         {/* Search & Quick Actions Bar */}
         <div className="bg-card rounded-2xl border border-border p-4 mb-4">
           {/* Camera Scanner */}
@@ -459,10 +463,16 @@ export default function POSClient({ products, warehouses, quantities,customers,g
             </div>
           )}
         </div>
-      </div>
+      </div>}
 
-      {/* Right: Cart & Checkout */}
-      <div className="w-full lg:w-[400px] xl:w-[420px] shrink-0 flex flex-col bg-card rounded-2xl border border-border lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]">
+      {/* Order and payment steps */}
+      <div className={cn("w-full shrink-0 flex flex-col self-start bg-card rounded-2xl border border-border",
+        paying ? "mx-auto max-w-xl" : "lg:w-[400px] xl:w-[420px] lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]")}>
+        <nav aria-label="Checkout steps" className="grid grid-cols-2 gap-2 border-b px-4 py-3 text-sm">
+          <span aria-current={!paying?"step":undefined} className={cn("rounded-lg px-3 py-2",!paying?"bg-primary/10 font-semibold text-primary":"text-muted-foreground")}>1. Order</span>
+          <span aria-current={paying?"step":undefined} className={cn("rounded-lg px-3 py-2",paying?"bg-primary/10 font-semibold text-primary":"text-muted-foreground")}>2. Payment</span>
+        </nav>
+        {!paying && <>
         {/* Cart Header */}
         <div className="p-4 border-b border-border">
           <div className="flex items-center justify-between">
@@ -496,14 +506,12 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 
           <div className="mt-3 grid gap-3">
             <div className="grid gap-1.5 text-sm font-medium"><label htmlFor="selling-warehouse">Selling warehouse</label>
-              <select id="selling-warehouse" className="h-10 rounded-lg border border-border bg-background px-3" value={warehouse}
-                disabled={cart.length>0 || !!holdCart} onChange={e=>setWarehouse(e.target.value)}>
-                {warehouses.length===0 && <option value="">No active warehouse</option>}
-                {warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
-              </select>
+              <CatalogSelect id="selling-warehouse" label="Selling warehouse" value={warehouse}
+                disabled={cart.length>0 || !!holdCart || !warehouses.length} onChange={setWarehouse}
+                placeholder="No active warehouse" items={warehouses.map(w=>({value:w.id,label:w.name}))}/>
             </div>
             {access("/customers/all")==="available" && <CustomerPicker customers={[...customers,...added.filter(c=>!customers.some(p=>p.id===c.id))]}
-              groups={groups} value={customer} canCreate={canCreateCustomer} onChange={c=>{setCustomer(c);if(c&&!customers.some(p=>p.id===c.id))setAdded(a=>[...a.filter(p=>p.id!==c.id),c]);}}/>}
+              groups={groups} value={customer} canCreate={canCreateCustomer} onChange={c=>{setPrevious({});setCustomer(c);if(c&&!customers.some(p=>p.id===c.id))setAdded(a=>[...a.filter(p=>p.id!==c.id),c]);}}/>}
             {customer && access("/customers/all")==="available" && <OutstandingBalances key={customer.id} customerId={customer.id}/>}
           </div>
         </div>
@@ -562,114 +570,65 @@ export default function POSClient({ products, warehouses, quantities,customers,g
           )}
         </div>
 
-        {/* Cart Footer */}
-        <div className="p-4 border-t border-border space-y-3 bg-card/50 backdrop-blur-sm rounded-b-2xl">
-          {/* Discount */}
-          {cart.length > 0 && (
-            <div className="flex items-center gap-2">
-              <div className="flex items-center gap-2 flex-1 px-3 py-2 rounded-lg border border-border bg-background">
-                <Percent className="h-3.5 w-3.5 text-muted-foreground" />
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={globalDiscount}
-                  onChange={(e) => setGlobalDiscount(Math.min(100, Math.max(0, parseFloat(e.target.value) || 0)))}
-                  placeholder="0"
-                  className="w-12 bg-transparent text-sm font-medium text-foreground focus:outline-none"
-                />
-                <span className="text-xs text-muted-foreground">% discount</span>
-              </div>
+          <div className="grid gap-3 rounded-b-2xl border-t p-4">
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="grid gap-1.5 text-xs font-medium">Tax (%)
+                <Input type="number" min={0} max={100} step="0.01" value={taxRate}
+                  onChange={e=>setTaxRate(Math.min(100,Math.max(0,Number(e.target.value))))}/>
+              </label>
+              <label className="grid gap-1.5 text-xs font-medium">Discount (%)
+                <Input type="number" min={0} max={100} step="0.01" value={globalDiscount}
+                  onChange={e=>setGlobalDiscount(Math.min(100,Math.max(0,Number(e.target.value))))}/>
+              </label>
             </div>
-          )}
-
-          {/* Summary */}
-          <div className="space-y-1.5">
-            <label className="grid gap-1 text-xs font-medium">Tax rate (%)
-              <Input className="bg-background text-foreground" type="number" min={0} max={100} step="0.01" value={taxRate} onChange={e=>setTaxRate(Number(e.target.value))}/>
-            </label>
-            {quote ? <div className="space-y-2 text-sm">
-              <p className="font-semibold">Order review</p>
-              {Number(quote.customerDiscount)>0&&<p className="text-success">Customer group discount {Number(quote.customerDiscount)}%</p>}
-              {globalDiscount>0&&<p className="text-muted-foreground">Additional discount {globalDiscount}%</p>}
-              {quote.lines.map(l=><div key={l.layerId} className="flex flex-wrap justify-between gap-1 text-muted-foreground">
-                <span>{l.name}{l.lot ? ` · Lot ${l.lot}` : ""} × {l.quantity}</span><span>{formatCurrency(Number(l.revenue))}</span>
-              </div>)}
-              <p>Subtotal {formatCurrency(subtotal)} · Tax {formatCurrency(tax)}</p>
-              <p className="text-base font-bold">Total {formatCurrency(grandTotal)}</p>
-            </div> : <p className="text-sm text-muted-foreground">Review medicine prices and quantities before taking payment.</p>}
+            <Button onClick={reviewSale} disabled={!cart.length || !warehouse || busy}>
+              <CreditCard className="size-4" /> {busy ? "Checking stock…" : "Continue to payment"}
+            </Button>
           </div>
+        </>}
 
-          {/* Action Buttons */}
-          {!showCheckout || !quote ? (
-            <div className="flex gap-2">
-              <Button onClick={reviewSale} className="flex-1 h-11" disabled={!cart.length || !warehouse || busy}>
-                <CreditCard className="h-4 w-4 mr-1.5" /> {busy ? "Checking stock…" : "Review order"}
-              </Button>
+        {paying && <section aria-label="Payment" className="space-y-4 p-4 sm:p-5">
+          <div><h2 className="text-base font-bold">Payment</h2><p className="text-sm text-muted-foreground">{customer?.name || "Walk-in customer"} · {totalItems} units</p></div>
+          <dl className="space-y-2 rounded-xl border bg-background p-3 text-sm">
+            <div className="flex justify-between"><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
+            {!!Number(quote.customerDiscount) && <div className="flex justify-between text-success"><dt>Customer group discount applied</dt><dd>{Number(quote.customerDiscount)}%</dd></div>}
+            <div className="flex justify-between"><dt>Tax ({taxRate}%)</dt><dd>{formatCurrency(tax)}</dd></div>
+            <div className="flex justify-between border-t pt-2 font-bold"><dt>Total</dt><dd>{formatCurrency(grandTotal)}</dd></div>
+          </dl>
+          <div className="grid grid-cols-3 gap-2" aria-label="Payment method">
+            {([{id:"cash",label:"Cash",icon:Banknote},{id:"card",label:"Card",icon:CreditCard},{id:"mobile",label:"Mobile",icon:Smartphone}]).map(({id,label,icon:Icon})=>
+              <Button key={id} type="button" aria-pressed={paymentMethod===id} variant={paymentMethod===id?"default":"outline"}
+                onClick={()=>{setPaymentMethod(id);if(id!=="cash"&&collected>grandTotal)setAmountReceived(grandTotal.toFixed(2));}}><Icon className="size-4"/>{label}</Button>)}
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="amount-collected">Amount received for this sale</Label>
+            <Input id="amount-collected" type="number" inputMode="decimal" min={0} step="0.01" max={paymentMethod==="cash"?undefined:quote.total}
+              value={amountReceived} onChange={e=>{if(/^\d*(\.\d{0,2})?$/.test(e.target.value))setAmountReceived(e.target.value);}}/>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={()=>setAmountReceived(grandTotal.toFixed(2))}>Exact {formatCurrency(grandTotal)}</Button>
+              {paymentMethod==="cash" && <Button size="sm" variant="outline" onClick={()=>setAmountReceived(String(Math.ceil(grandTotal)))}>Round up {formatCurrency(Math.ceil(grandTotal))}</Button>}
+              <Button size="sm" variant="outline" disabled={!customer} onClick={()=>setAmountReceived("0")}>Mark unpaid</Button>
             </div>
-          ) : (
-            <div className="space-y-3">
-              {/* Payment Method */}
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { id: "cash", label: "Cash", icon: Banknote, desc: "Physical cash" },
-                  { id: "card", label: "Card", icon: CreditCard, desc: "Credit/Debit" },
-                  { id: "mobile", label: "Mobile", icon: Smartphone, desc: "Apple/Google Pay" },
-                ].map(({ id, label, icon: Icon, desc }) => (
-                  <button
-                    key={id}
-                    onClick={() => setPaymentMethod(id)}
-                    className={cn(
-                      "flex flex-col items-center gap-1 p-3 rounded-xl border-2 text-center transition-all",
-                      paymentMethod === id
-                        ? "border-accent bg-accent/10 text-accent shadow-sm"
-                        : "border-border text-muted-foreground hover:border-accent/30 hover:bg-muted/50"
-                    )}
-                  >
-                    <Icon className="h-5 w-5" />
-                    <span className="text-xs font-semibold">{label}</span>
-                    <span className="text-[9px] opacity-60">{desc}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="amount-collected" className="text-xs font-semibold">Amount received</Label>
-                <Input id="amount-collected" type="number" min={0} step="0.0001" max={paymentMethod==="cash"?undefined:quote.total}
-                  value={amountReceived} onChange={e=>setAmountReceived(e.target.value)} className="bg-background text-foreground" />
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" type="button" variant="outline" onClick={()=>setAmountReceived(quote.total)}>Exact amount</Button>
-                  <Button size="sm" type="button" variant="outline" disabled={!customer} onClick={()=>setAmountReceived("0")}>Mark unpaid</Button>
-                </div>
-                {!customer && Number(amountReceived)<grandTotal && <p className="text-sm text-muted-foreground">Select a saved customer to leave a balance.</p>}
-                <p className="text-sm font-medium">{grandTotal===0||Number(amountReceived)>=grandTotal?"Paid":Number(amountReceived)>0?"Partial payment":"Unpaid"}
-                  {Number(amountReceived)<grandTotal?` · Balance ${formatCurrency(grandTotal-Number(amountReceived))}`:""}
-                  {paymentMethod==="cash"&&change>0?` · Change ${formatCurrency(change)}`:""}
-                </p>
-              </div>
-
-              {/* Confirm */}
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  onClick={() => { setShowCheckout(false); setAmountReceived(""); }}
-                  className="flex-1 h-11"
-                >
-                  Back
-                </Button>
-                <Button
-                  onClick={handleCheckout}
-                  className="flex-1 h-11"
-                  disabled={busy || (!customer && Number(amountReceived)<grandTotal) || !/^\d+(\.\d{1,4})?$/.test(amountReceived) || (paymentMethod!=="cash" && Number(amountReceived)>grandTotal)}
-                >
-                  <CheckCircle className="h-4 w-4 mr-1.5" /> Complete Sale
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
+          </div>
+          {customer && <OutstandingBalances customerId={customer.id} selection={{currency,amounts:previous,toggle:sale=>setPrevious(current=>{
+            const next={...current}; if(Object.hasOwn(next,sale.id))delete next[sale.id];else next[sale.id]=sale.balance;return next;
+          })}}/>}
+          <dl className="space-y-2 rounded-xl bg-muted p-3 text-sm">
+            <div className="flex justify-between"><dt>Payment status</dt><dd className="font-semibold">{!balance?"Paid":collected>0?"Partial":"Unpaid"}</dd></div>
+            {balance>0 && <div className="flex justify-between"><dt>Balance due on this sale</dt><dd>{formatCurrency(balance)}</dd></div>}
+            {previousTotal>0 && <><div className="flex justify-between"><dt>Earlier invoices selected</dt><dd>{formatCurrency(previousTotal)}</dd></div>
+              <div className="flex justify-between"><dt>Total to collect now</dt><dd>{formatCurrency(collected+previousTotal)}</dd></div></>}
+            {paymentMethod==="cash" && <div className="flex justify-between"><dt>Change</dt><dd>{formatCurrency(change)}</dd></div>}
+          </dl>
+          {!customer && balance>0 && <p className="text-sm text-warning">Select a saved customer to leave a balance.</p>}
+          <div className="grid grid-cols-2 gap-2">
+            <Button variant="outline" onClick={()=>setShowCheckout(false)}>Back to order</Button>
+            <Button onClick={handleCheckout} disabled={busy || (!customer&&balance>0) || !/^\d+(\.\d{0,2})?$/.test(amountReceived) || (paymentMethod!=="cash"&&collected>grandTotal)}>
+              <CheckCircle className="size-4"/> Complete sale
+            </Button>
+          </div>
+        </section>}
       </div>
-
     </div>
   );
 }

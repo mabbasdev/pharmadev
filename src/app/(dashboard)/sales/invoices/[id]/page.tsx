@@ -1,5 +1,6 @@
-import { DocumentDetail } from "@/app/(dashboard)/inventory/_ledger/documents";
+import { SaleDetail } from "../../sale-detail";
 export const dynamic = "force-dynamic";
+
 export default async function Page({params}:{params:Promise<{id:string}>}) {
-  return <DocumentDetail id={(await params).id} path="/sales/invoices" kinds={["sale"]}/>;
+  return <SaleDetail id={(await params).id} invoices={true}/>;
 }

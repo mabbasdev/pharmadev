@@ -31,7 +31,7 @@ export function LedgerTable({ title, columns, rows }: { title: string; columns: 
     </table>
   </div>;
 }
-export const movementLabels: Record<string, string> = { receipt: "Receipt", adjustment: "Adjustment", dispatch: "Transfer dispatch", transfer_receipt: "Transfer received", transfer_return: "Transfer returned", sale: "Sale", stock_count: "Stock count" };
+export const movementLabels: Record<string, string> = { receipt: "Receipt", adjustment: "Adjustment", dispatch: "Transfer dispatch", transfer_receipt: "Transfer received", transfer_return: "Transfer returned", sale: "Sale", stock_count: "Stock count", sale_reversal: "Sale reversal" };
 export function MovementTable({ rows }: { rows: Movement[] }) {
   const hasLot=rows.some(r=>r.lot);
   const hasGroup=rows.some(r=>r.group_code);

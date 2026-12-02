@@ -1,0 +1,29 @@
+import { isDevelopment } from "@/lib/db/development";
+import { readFeatureSettings } from "@/lib/features/settings";
+import { routeFeatureState } from "@/lib/features/definitions";
+import { readInventoryDocuments } from "@/lib/inventory/ledger";
+
+function csv(value:string|null) {
+  const text=value??"";
+  return '"' + (/^[\s]*[=+@-]/.test(text)?"'":"") + text.replaceAll('"','""') + '"';
+}
+
+export async function GET() {
+  if(!isDevelopment()||routeFeatureState("/sales/invoices",(await readFeatureSettings()).policies)!=="available")
+    return new Response("Not found",{status:404});
+  const encoder=new TextEncoder();
+  let offset=0;
+  const stream=new ReadableStream<Uint8Array>({
+    start(controller){controller.enqueue(encoder.encode("Invoice,Date,Customer,Warehouse,Units,Currency,Subtotal,Tax,Total,Paid,Balance,Status\r\n"));},
+    async pull(controller) {
+      const rows=await readInventoryDocuments("sale",undefined,offset);
+      for(const sale of rows.slice(0,50))controller.enqueue(encoder.encode([
+        sale.reference,sale.posted_at,sale.customer,sale.warehouse,sale.units,sale.currency,sale.net,sale.tax,
+        sale.total,sale.paid,sale.balance,sale.payment_status,
+      ].map(csv).join(",")+"\r\n"));
+      offset+=50;
+      if(rows.length<=50)controller.close();
+    },
+  });
+  return new Response(stream,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="PharmaDev-invoices.csv"'}});
+}

@@ -58,14 +58,16 @@ export async function readLayers(batchId?: string) {
   ` as Layer[];
 }
 
-export async function readInventoryDocuments(kind?: string, id?: string, offset = 0) {
+export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string }) {
   const { sql, distributor } = developmentConnection();
   return await sql`
     SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,supplier.name AS supplier,nullif(a.details->>'customer','') AS customer,
       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
-      a.currency,a.reference,a.details->>'reason' AS reason,a.posted_at::text,a.result->>'net' AS net,
-      a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(account.total-account.paid)::text AS balance,
-      CASE WHEN account.paid>=account.total THEN 'Paid' WHEN account.paid>0 THEN 'Partial' WHEN account.id IS NOT NULL THEN 'Unpaid' END AS payment_status,
+      a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,
+      (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,reversal.refunded_amount::text,reversal.method AS refund_method,
+      a.details->>'reason' AS reason,a.posted_at::text,a.result->>'net' AS net,
+      a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(CASE WHEN reversal.sale_id IS NULL THEN account.total-account.paid ELSE 0 END)::text AS balance,
+      status.label AS payment_status,
       a.details->>'customerGroup' AS customer_group,a.details->>'customerKind' AS customer_kind,a.details->>'change' AS change,
       coalesce((SELECT sum(-g.quantity_delta)::text FROM inventory_ledger g WHERE (g.distributor_id,g.document_id)=(a.distributor_id,a.id)), '0') AS units,
       a.result->>'tax' AS tax,a.details->>'payment' AS payment
@@ -73,9 +75,16 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
     JOIN warehouses w ON (w.distributor_id,w.id)=(a.distributor_id,a.warehouse_id)
     LEFT JOIN warehouses v ON (v.distributor_id,v.id)=(a.distributor_id,a.destination_id)
     LEFT JOIN pos_sale_accounts account ON (account.distributor_id,account.id)=(a.distributor_id,a.id)
+    LEFT JOIN sale_invoice_numbers number ON number.sale_id=a.id
+    LEFT JOIN sale_reversals reversal ON reversal.sale_id=a.id
+    CROSS JOIN LATERAL (SELECT CASE WHEN reversal.sale_id IS NOT NULL THEN 'Refunded' WHEN account.paid>=account.total THEN 'Paid'
+      WHEN account.paid>0 THEN 'Partial' WHEN account.id IS NOT NULL THEN 'Unpaid' END AS label) status
     LEFT JOIN suppliers supplier ON supplier.distributor_id=a.distributor_id AND supplier.id=(a.details->>'supplierId')::uuid
     WHERE d.code=${distributor} AND (${kind ?? null}::text IS NULL OR a.kind=${kind ?? null})
       AND (${id ?? null}::uuid IS NULL OR a.id=${id ?? null}::uuid)
+      AND (number.archived_at IS NULL OR ${id ?? null}::uuid IS NOT NULL)
+      AND (${filters?.status ?? ""}='' OR status.label=${filters?.status ?? ""})
+      AND (${filters?.query ?? ""}='' OR strpos(lower(concat_ws(' ',number.invoice_number,a.details->>'customer',w.name)),lower(${filters?.query ?? ""}))>0)
     ORDER BY a.posted_at DESC,a.id DESC LIMIT 51 OFFSET ${offset}
   ` as InventoryDocument[];
 }
@@ -85,9 +94,10 @@ export async function readMovements(target: { batch?: string; document?: string;
   return await sql`
     SELECT g.id::text,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
            g.quantity_delta AS delta,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,g.unit_selling_price::text AS unit_price,g.revenue::text,
-           a.currency,a.reference,a.posted_at::text,a.result->>'groupCode' AS group_code
+           a.currency,coalesce(number.invoice_number,a.reference) AS reference,a.posted_at::text,a.result->>'groupCode' AS group_code
     FROM inventory_ledger g JOIN distributors d ON d.id=g.distributor_id
     JOIN inventory_documents a ON (a.distributor_id,a.id)=(g.distributor_id,g.document_id)
+    LEFT JOIN sale_invoice_numbers number ON number.sale_id=a.id
     JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
     JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
@@ -111,12 +121,12 @@ export async function readTemplates(kind: "template" | "group" = "template") {
 export async function readSalesTotals(warehouseId?: string) {
   const { sql, distributor } = developmentConnection();
   return await sql`
-    SELECT a.currency,w.name AS warehouse,count(*)::int AS sales,
+    SELECT a.currency,w.name AS warehouse,count(*) FILTER(WHERE a.kind='sale')::int AS sales,
       sum((a.result->>'net')::numeric)::text AS revenue,CASE WHEN count(a.result->>'cost')=count(*) THEN sum((a.result->>'cost')::numeric)::text END AS cost,
       CASE WHEN count(a.result->>'profit')=count(*) THEN sum((a.result->>'profit')::numeric)::text END AS profit
     FROM inventory_documents a JOIN distributors d ON d.id=a.distributor_id
     JOIN warehouses w ON (w.distributor_id,w.id)=(a.distributor_id,a.warehouse_id)
-    WHERE d.code=${distributor} AND a.kind='sale' AND (${warehouseId ?? null}::uuid IS NULL OR w.id=${warehouseId ?? null}::uuid) GROUP BY a.currency,w.id,w.name ORDER BY w.name,w.id,a.currency
+    WHERE d.code=${distributor} AND a.kind IN ('sale','sale_reversal') AND (${warehouseId ?? null}::uuid IS NULL OR w.id=${warehouseId ?? null}::uuid) GROUP BY a.currency,w.id,w.name ORDER BY w.name,w.id,a.currency
   ` as { currency: string; warehouse: string; sales: number; revenue: string; cost: string | null; profit: string | null }[];
 }
 
@@ -147,14 +157,14 @@ export async function readDashboardLedger() {
   const {sql,distributor}=developmentConnection();
   const [totals,monthly]=await sql.transaction([
     sql`SELECT
-      coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind='sale'),0)::text AS revenue,
-      CASE WHEN count(a.result->>'profit') FILTER(WHERE a.kind='sale')=count(*) FILTER(WHERE a.kind='sale') THEN coalesce(sum((a.result->>'profit')::numeric) FILTER(WHERE a.kind='sale'),0)::text END AS profit,
-      coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind='sale' AND (a.posted_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date),0)::text AS today,
+      coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal')),0)::text AS revenue,
+      CASE WHEN count(a.result->>'profit') FILTER(WHERE a.kind IN ('sale','sale_reversal'))=count(*) FILTER(WHERE a.kind IN ('sale','sale_reversal')) THEN coalesce(sum((a.result->>'profit')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal')),0)::text END AS profit,
+      coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal') AND (a.posted_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date),0)::text AS today,
       (SELECT coalesce(sum(l.quantity_received*l.unit_cost),0)::text FROM inventory_cost_layers l JOIN inventory_documents r ON (r.distributor_id,r.id)=(l.distributor_id,l.receipt_id) WHERE l.distributor_id=d.id AND r.details->>'mode'='purchase') AS purchases
       FROM distributors d LEFT JOIN inventory_documents a ON a.distributor_id=d.id WHERE d.code=${distributor} GROUP BY d.id`,
     sql`WITH source AS (
       SELECT a.posted_at,(a.result->>'net')::numeric AS sales,0::numeric AS purchases
-      FROM inventory_documents a JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor} AND a.kind='sale'
+      FROM inventory_documents a JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor} AND a.kind IN ('sale','sale_reversal')
       UNION ALL
       SELECT a.posted_at,0::numeric,l.unit_cost*l.quantity_received FROM inventory_cost_layers l
       JOIN inventory_documents a ON (a.distributor_id,a.id)=(l.distributor_id,l.receipt_id)

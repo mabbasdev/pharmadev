@@ -1,0 +1,64 @@
+import { notFound } from "next/navigation";
+import { CalendarDays, CreditCard, FileText, Package, Store, UserRound } from "lucide-react";
+import { readInventoryDocuments } from "@/lib/inventory/ledger";
+import { readSalePayments } from "@/lib/inventory/shop";
+import { formatCurrency, formatDateTime } from "@/lib/utils";
+import { requireInventoryProject } from "../inventory/_ledger/page-data";
+import { ActionLink, Header, LedgerTable, panelStyle } from "../inventory/_ledger/ui";
+import { PaymentForm } from "../inventory/_ledger/payment-form";
+import { invoiceData } from "./invoice-data";
+import { InvoiceContent } from "./invoice-content";
+import { SaleStatus } from "./sale-status";
+import { PrintPicker } from "./print-picker";
+import { SaleActionsMenu } from "./sale-actions-menu";
+import styles from "./receipt.module.css";
+
+export async function SaleDetail({id,invoices}: {id:string;invoices:boolean}) {
+  await requireInventoryProject(id);
+  const [rows,payments]=await Promise.all([readInventoryDocuments("sale",id),readSalePayments(id)]);
+  const sale=rows[0];
+  if(!sale)notFound();
+  const data=await invoiceData(sale);
+  const path=invoices?"/sales/invoices":"/sales/all";
+  const money=(amount:string)=>formatCurrency(amount,sale.currency);
+  return <main className="max-w-5xl space-y-5">
+    <Header title={invoices?sale.reference:`Sale Details — ${sale.reference}`}
+      actions={<><ActionLink href={path}>Back to {invoices?"invoices":"sales"}</ActionLink>
+        <PrintPicker invoice={sale.reference} href={`${path}/${id}/receipt`}/>
+        {!invoices&&<SaleActionsMenu id={id} invoice={sale.reference} paid={sale.paid} currency={sale.currency} status={sale.payment_status} archived={!!sale.archived_at}/>}
+      </>}/>
+    {invoices ? <article className={styles.modern}><InvoiceContent data={data}/></article> :
+    <section className={panelStyle}>
+      <div className="flex flex-wrap items-center gap-2"><SaleStatus status={sale.payment_status}/>
+        <span className="rounded-full border bg-muted px-2.5 py-1 text-xs">{sale.archived_at?"Archived":sale.reversal_reason?"Reversed":"Sale completed"}</span></div>
+      <dl className="grid gap-3 text-sm sm:grid-cols-2">
+        {([{label:"Invoice",value:sale.reference,icon:FileText},{label:"Payment method",value:data.payment||"—",icon:CreditCard},
+          {label:"Customer",value:data.customer,icon:UserRound},{label:"Units",value:sale.units,icon:Package},
+          {label:"Date",value:formatDateTime(sale.posted_at),icon:CalendarDays},{label:"Warehouse",value:sale.warehouse,icon:Store}]).map(({label,value,icon:Icon})=>
+            <div key={label} className="flex flex-wrap items-center gap-2"><Icon className="size-4 text-primary"/>
+              <dt className="text-muted-foreground">{label}</dt><dd className="font-medium capitalize">{value}</dd>
+            </div>)}
+      </dl>
+      <div className="grid gap-2">
+        <h2 className="font-semibold">Items Purchased</h2>
+        <LedgerTable title="Purchased items" columns={["Product","Quantity","Unit price","Amount"]}
+          rows={data.lines.map(line=>[
+            <div key="item">{line.name}{line.lot&&<span className="block text-xs text-muted-foreground">Lot {line.lot}</span>}</div>,
+            line.quantity,money(line.unitPrice),money(line.amount)])}/>
+      </div>
+      <dl className="ml-auto grid max-w-md gap-2 rounded-xl border bg-muted/45 p-3 text-sm">
+        {[[ "Subtotal", data.subtotal ], ...(Number(data.discount)>0?[["Discount","-"+data.discount]]:[]),
+          [`Tax (${Number(data.taxRate)}%)`,data.tax],["Grand total",data.total],["Paid",data.paid],["Balance due",data.balance],
+          ...(Number(data.refunded)>0?[["Refunded",data.refunded]]:[])].map(([label,value])=>
+          <div key={label} className={`flex justify-between gap-3 ${label==="Grand total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
+      </dl>
+    </section>}
+    {sale.reversal_reason&&<p className="rounded-xl border bg-card p-4 text-sm"><strong>Reversal reason</strong> · {sale.reversal_reason}{sale.refund_method&&` · ${sale.refund_method}`}</p>}
+    {(payments.length>0||Number(data.balance)>0)&&<section className={panelStyle}>
+      <h2 className="font-semibold">Payments</h2>
+      {payments.length>0&&<LedgerTable title="Recorded payments" columns={["Date","Method","Amount"]}
+        rows={payments.map(payment=>[formatDateTime(payment.posted_at),<span key="method" className="capitalize">{payment.method}</span>,money(payment.amount)])}/>}
+      {!sale.archived_at&&!sale.reversal_reason&&Number(data.balance)>0&&<PaymentForm key={data.balance} saleId={sale.id} balance={data.balance}/>}
+    </section>}
+  </main>;
+}

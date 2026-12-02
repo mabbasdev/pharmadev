@@ -1,42 +1,52 @@
-.paper {
-  width: 80mm;
+.modern, .paper {
+  --ink: #003032;
+  --surface: #f0f5f5;
+  --rule: #d8e3e4;
+  box-sizing: border-box;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  background: white;
-  color: black;
-  padding: 4mm 3mm;
-  font: 10px/1.4 ui-monospace, monospace;
-}
-
-.narrow { width: 58mm; }
-
-.modern {
-  width: 190mm;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  padding: clamp(1rem, 5vw, 2.5rem);
-  border: 1px solid #dbe4e4;
-  border-radius: 1rem;
   background: #fff;
-  color: #133339;
-  font-size: .875rem;
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
-
-.modern > header {
-  text-align: left;
-  border-bottom: 2px solid #145057;
-  padding-bottom: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.modern > header h1 { font-size: 1.75rem; }
-.modern > ul { border-bottom: 1px solid #dbe4e4; }
-.modern > ul > li { padding: .5rem .625rem; }
-.modern > ul > li:nth-child(odd) { background: #f0f5f5; }
-.modern > dl { max-width: 20rem; margin-left: auto; padding-top: .75rem; }
-
+.modern { width: 190mm; padding: clamp(1rem, 4vw, 2.5rem); border: 1px solid var(--rule); border-radius: 1rem; font-size: .875rem; }
+.paper { --ink: #000; --rule: #222; width: 80mm; padding: 4mm 3mm; font: 10px/1.45 ui-monospace, monospace; }
+.narrow { width: 58mm; }
+.heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 1rem; border-bottom: 2px solid var(--ink); padding-bottom: 1rem; }
+.heading h1 { font-weight: 800; font-size: 1.55rem; margin-top: .25rem; }
+.heading strong { font-size: 1.2rem; }
+.heading p { margin: .15rem 0; }
+.heading > div:first-child { min-width: 0; flex: 1 1 12rem; }
+.heading > div:last-child { text-align: right; }
+.eyebrow { text-transform: uppercase; letter-spacing: .11em; font-size: .7rem; }
+.logo { display: grid; place-items: center; width: 2.35rem; height: 2.35rem; border-radius: .6rem; background: var(--ink); color: #c9f15a; }
+.facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .8rem; margin: 1rem 0; }
+.facts > div { border: 1px solid var(--rule); padding: .65rem; background: var(--surface); border-radius: .65rem; }
+.facts strong { display: block; margin-bottom: .4rem; }
+.items th, .items td { padding: .45rem .35rem; text-align: right; }
+.items th:first-child, .items td:first-child { text-align: left; }
+.items th { background: var(--ink); color: white; font-size: .7rem; }
+.items tbody tr:nth-child(even) { background: var(--surface); }
+.items small { display: block; }
+.totals { width: min(100%,16rem); margin: 1rem 0 1rem auto; padding: .7rem; border: 1px solid var(--rule); border-radius: .65rem; background: var(--surface); }
+.totals > div { display: flex; justify-content: space-between; gap: .5rem; margin: .15rem 0; }
+.grand { border-top: 1px solid var(--rule); padding-top: .3rem; font-size: 1.05em; font-weight: 800; }
+.confirmation { display: flex; align-items: center; gap: .65rem; padding: .65rem; border-radius: .65rem; background: var(--ink); color: #fff; }
+.confirmation svg { color: #c9f15a; flex: none; }
+.footer { border-top: 1px solid var(--rule); text-align: center; margin-top: .85rem; padding-top: .6rem; }
+.paper .heading { display: block; text-align: center; padding-bottom: .4rem; }
+.paper .heading > div:last-child { text-align: center; margin-top: .35rem; }
+.paper .heading h1, .paper .heading strong { font-size: 1.05rem; }
+.paper .logo, .paper .confirmation svg { display: none; }
+.paper .facts { grid-template-columns: 1fr; gap: .25rem; margin: .25rem 0; }
+.paper .facts > div, .paper .totals { padding: .25rem 0; border: 0; background: none; }
+.paper .facts strong { margin: 0; }
+.paper .items th, .paper .items td { padding: .2rem .15rem; font-size: inherit; border-bottom: 1px dotted var(--rule); background: none; color: inherit; }
+.paper .items tbody tr:nth-child(even) { background: none; }
+.paper .totals { width: 100%; }
+.paper .confirmation { justify-content: center; text-align: center; border-block: 1px solid var(--rule); border-radius: 0; background: none; color: inherit; }
 @media print {
-  @page { margin: 0; }
-  .modern { border: 0; border-radius: 0; max-width: 100%; }
-  .paper { margin: 0; max-width: 100%; }
+  .modern, .paper { border: 0; border-radius: 0; margin: 0; print-color-adjust: exact; }
+  .modern { width: 100%; max-width: none; padding: 0; }
+  .items thead { display: table-header-group; }
+  .items tr, .totals, .confirmation { break-inside: avoid; }
 }

@@ -8,6 +8,7 @@ import { addPOSPayment } from "./shop-actions";
 const methods = ["cash", "card", "mobile"] as const;
 
 export function PaymentForm({ saleId, balance, customerId, onRecorded }: { saleId: string; balance: string; customerId?: string; onRecorded?: () => void }) {
+  const precision=Number(balance)===Math.round(Number(balance)*100)/100 ? ".01" : ".0001";
   const [payment, setPayment] = useState(() => ({ id: crypto.randomUUID(), amount: balance, method: "cash" as typeof methods[number] }));
   const [message, setMessage] = useState("");
   const [pending, startTransition] = useTransition();
@@ -25,7 +26,7 @@ export function PaymentForm({ saleId, balance, customerId, onRecorded }: { saleI
     });
   }}>
     <label className="grid gap-1.5 text-sm">Amount received
-      <Input type="number" inputMode="decimal" min=".0001" max={balance} step=".0001" required value={payment.amount}
+      <Input type="number" inputMode="decimal" min={precision} max={balance} step={precision} required value={payment.amount}
         disabled={pending} onChange={event => setPayment({ ...payment, amount: event.target.value })} />
     </label>
     <fieldset className="grid gap-1.5 text-sm">

@@ -19,19 +19,20 @@ export const textFields = [
 
 export const inputTheme = "border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:border-primary focus-visible:ring-primary/30";
 
-export function CatalogSelect({ label, id, name, value, defaultValue, placeholder, onChange, items }: {
+export function CatalogSelect({ label, id, name, value, defaultValue, placeholder, onChange, items, disabled }: {
   label: string;
   id?: string;
   name?: string;
   value?: string;
   defaultValue?: string;
   placeholder?: string;
+  disabled?: boolean;
   onChange?: (value: string) => void;
   items: { value: string; label: string }[];
 }) {
   const Icon = selectIcons[label];
   return (
-    <Select name={name} value={value} defaultValue={defaultValue} onValueChange={onChange} required={Boolean(name)}>
+    <Select name={name} value={value} defaultValue={defaultValue} onValueChange={onChange} required={Boolean(name)} disabled={disabled}>
       <SelectTrigger id={id} aria-label={label}
         className={cn(
           "group h-10 min-w-0 gap-2 rounded-lg border-border bg-background text-left text-foreground ring-offset-background transition-colors hover:bg-muted focus:border-primary focus:ring-primary/30 data-[state=open]:border-primary/50 data-[placeholder]:text-muted-foreground [&>svg]:shrink-0 [&>svg]:transition-transform motion-reduce:[&>svg]:transition-none [&[data-state=open]>svg]:rotate-180",

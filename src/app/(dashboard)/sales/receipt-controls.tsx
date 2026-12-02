@@ -1,22 +1,38 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { Printer } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Download, Printer } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import type { InvoiceData } from "@/lib/inventory/invoices";
+import { CatalogSelect } from "../inventory/medicines/catalog-fields";
 import styles from "./receipt.module.css";
 
-export function ReceiptControls({ children }: { children: ReactNode }) {
-  const [format, setFormat] = useState<"modern" | "thermal">("thermal");
-  const [width, setWidth] = useState<58 | 80>(80);
+export function ReceiptControls({ children, data, initialFormat }: { children: ReactNode; data:InvoiceData; initialFormat:"modern"|"thermal" }) {
+  const [format,setFormat]=useState(initialFormat);
+  const [width,setWidth]=useState(data.settings.thermalWidth);
+  const [saving,setSaving]=useState(false);
+  useEffect(()=>{
+    const title=document.title;document.title=data.reference;
+    return ()=>{document.title=title;};
+  },[data.reference]);
+  async function download() {
+    setSaving(true);
+    try {const {downloadInvoice}=await import("./invoice-pdf");await downloadInvoice(data,format,Number(width));}
+    catch {toast.error("Could not download the invoice.");}
+    finally {setSaving(false);}
+  }
   return <>
     <div className="flex flex-wrap items-center gap-2 print:hidden">
-      <Button variant={format === "modern" ? "secondary" : "outline"} aria-pressed={format === "modern"} onClick={() => setFormat("modern")}>Modern invoice</Button>
-      <Button variant={format === "thermal" ? "secondary" : "outline"} aria-pressed={format === "thermal"} onClick={() => setFormat("thermal")}>Thermal receipt</Button>
-      {format === "thermal" && <div className="flex gap-2" role="group" aria-label="Thermal paper width">
-      {([58, 80] as const).map(size => <Button key={size} variant={width === size ? "secondary" : "outline"}
-        aria-pressed={width === size} onClick={() => setWidth(size)}>{size} mm</Button>)}</div>}
-      <Button onClick={() => window.print()}><Printer className="size-4" />{format === "modern" ? "Print invoice" : "Print receipt"}</Button>
+      <Button variant={format==="modern"?"secondary":"outline"} aria-pressed={format==="modern"} onClick={()=>setFormat("modern")}>Modern invoice</Button>
+      <Button variant={format==="thermal"?"secondary":"outline"} aria-pressed={format==="thermal"} onClick={()=>setFormat("thermal")}>Thermal receipt</Button>
+      {format==="thermal"&&<div className="w-24">
+        <CatalogSelect label="Paper width" value={width} onChange={setWidth} items={[{value:"58",label:"58 mm"},{value:"80",label:"80 mm"}]}/>
+      </div>}
+      <Button onClick={()=>window.print()}><Printer/>{format==="modern"?"Print invoice":"Print receipt"}</Button>
+      <Button variant="outline" disabled={saving} onClick={download}><Download/>{saving?"Preparing…":"Download PDF"}</Button>
     </div>
-    <article className={format === "modern" ? styles.modern : `${styles.paper} ${width === 58 ? styles.narrow : ""}`}>{children}</article>
+    <style media="print">{format==="modern"?"@page { size: A4; margin: 10mm; }":"@page { margin: 0; }"}</style>
+    <article className={format==="modern"?styles.modern:`${styles.paper} ${width==="58"?styles.narrow:""}`}>{children}</article>
   </>;
 }
