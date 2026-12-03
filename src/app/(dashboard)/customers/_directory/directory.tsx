@@ -5,6 +5,8 @@ import { Plus,Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "@/components/ui/dialog";
+import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
+import { mapsDirections } from "@/lib/inventory/delivery";
 import { CustomerForm } from "./customer-form";
 import { Header,Field,inputStyle,LedgerTable,ActionLink } from "../../inventory/_ledger/ui";
 import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
@@ -19,15 +21,15 @@ export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];gr
   const router=useRouter();
   return <main className="space-y-5">
     <Header title="Customers" description="Manage individual and pharmacy accounts used at Point of Sale."
-      actions={<><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button onClick={()=>setDraft("new")}><Plus/> Add customer</Button></>}/>
+      actions={<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button onClick={()=>setDraft("new")}><Plus/> Add customer</Button></>}/>
     <div className="flex flex-wrap gap-3 rounded-xl border border-border bg-card p-4">
       <SearchInput aria-label="Search customers" placeholder="Search customer name, phone or group" className="min-w-52 flex-1" value={search} onChange={e=>setSearch(e.target.value)}/>
-      <select aria-label="Filter customer type" className={`${inputStyle} sm:w-48`} value={filter} onChange={e=>setFilter(e.target.value)}>
-        <option value="all">All customers</option><option value="individual">Individuals</option><option value="pharmacy">Pharmacies</option>
-      </select>
+      <div className="sm:w-48"><CatalogSelect label="Filter customer type" value={filter} onChange={setFilter}
+        items={[{value:"all",label:"All customers"},{value:"individual",label:"Individuals"},{value:"pharmacy",label:"Pharmacies"}]}/></div>
     </div>
-    <LedgerTable title="Customer directory" columns={["Name","Type","Phone","Group","Discount","Actions"]}
+    <LedgerTable title="Customer directory" columns={["Name","Type","Phone","Group","Discount","Delivery","Actions"]}
       rows={rows.map(c=>[c.name,c.kind==="pharmacy"?"Pharmacy":"Individual",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+        (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
         <Button key={c.id} size="sm" variant="outline" onClick={()=>setDraft(c)}>Edit</Button>])}/>
     <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>
       <DialogHeader><DialogTitle>{draft==="new"?"Add customer":"Edit customer"}</DialogTitle><DialogDescription>Set the customer type and optional discount group.</DialogDescription></DialogHeader>

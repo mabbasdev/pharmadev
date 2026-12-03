@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { developmentConnection, isDevelopment } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
-import { routeFeatureState } from "@/lib/features/definitions";
+import { featureState, routeFeatureState } from "@/lib/features/definitions";
 import { saleColumns, type SaleColumn } from "@/lib/inventory/invoices";
 import { writeSaleColumns } from "@/lib/inventory/sales";
 
@@ -67,4 +67,40 @@ export async function saveInvoiceSettings(raw: unknown) {
     revalidatePath("/sales","layout");
     return null;
   } catch { return "Could not save invoice settings."; }
+}
+
+const refundSchema=z.object({saleId:z.uuid(),requestId:z.uuid(),reason:z.string().trim().min(1).max(500),method:z.enum(["cash","card","mobile"]),
+  items:z.array(z.object({lineId:z.string().regex(/^\d{1,19}$/),quantity:z.number().int().min(1).max(1000000),restock:z.boolean()})).min(1).max(500)});
+
+export async function refundSaleItems(raw:unknown) {
+  const request=refundSchema.safeParse(raw);
+  if(!request.success)return {error:"Select the items and enter a reason."};
+  try {
+    if(!await allowed("/sales/returns"))return {error:"Sales returns are unavailable."};
+    const {sql,distributor}=developmentConnection();
+    const {saleId,requestId,reason,method,items}=request.data;
+    await sql`SELECT post_item_refund(${distributor},${requestId},${saleId},${reason},${method},${JSON.stringify(items)}::jsonb)`;
+    for(const path of ["/sales","/inventory","/dashboard","/reports"])revalidatePath(path,"layout");
+    return {id:requestId};
+  }catch(error){
+    return {error:error&&typeof error==="object"&&"code" in error&&error.code==="P0001"&&"message" in error
+      ?String(error.message):"Could not confirm the refund. Retry with the same details."};
+  }
+}
+
+export async function dispatchSale(id:string) {
+  if(!z.uuid().safeParse(id).success)return {error:"Invalid sale."};
+  try{
+    if(!isDevelopment())return {error:"Dispatch access is unavailable."};
+    const {policies}=await readFeatureSettings();
+    if(featureState("rider_dispatch",policies)!=="available"||(routeFeatureState("/sales/all",policies)!=="available"&&routeFeatureState("/sales/invoices",policies)!=="available"))
+      return {error:"Dispatch access is unavailable."};
+    const {sql,distributor}=developmentConnection();
+    const [row]=await sql`SELECT dispatch_pos_sale(${distributor},${id})::text AS destination`;
+    revalidatePath("/sales","layout");
+    return {location:JSON.parse(row.destination) as import("@/lib/inventory/delivery").DeliveryLocation};
+  }catch(error){
+    return {error:error&&typeof error==="object"&&"code" in error&&error.code==="P0001"&&"message" in error
+      ?String(error.message):"Could not confirm dispatch."};
+  }
 }

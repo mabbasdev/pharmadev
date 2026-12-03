@@ -86,6 +86,7 @@ export const navigation: NavItem[] = [
     children: [
       { title: "Point of Sale", href: "/sales/pos", icon: ShoppingCart },
       { title: "All Sales", href: "/sales/all", icon: Receipt },
+      { title: "Sales History", href: "/sales/history", icon: History },
       { title: "Sales Returns", href: "/sales/returns", icon: RotateCcw },
       { title: "Invoices", href: "/sales/invoices", icon: FileText },
       { title: "Quotations", href: "/sales/quotations", icon: FileOutput },

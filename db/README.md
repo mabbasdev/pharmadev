@@ -105,3 +105,13 @@ In Point of Sale, enter items, tax and discounts under **Order**. Continue to **
 Change the business name, contact details, footer and default thermal paper width in **Settings > Invoice**. New sales keep the branding present at checkout. Invoices issued before 011 use the current branding. All Sales stores column preferences for the current browser profile. An invoice PDF downloads using its invoice number as the filename.
 
 **Issue Refund** records a full reversal of the sale and its collected payment. Select **Return the units to stock** only when the stock is back in the warehouse and eligible to sell. **Delete Sale** archives a sale from the lists. A sale with collected payments must be refunded before it can be archived. Posted payment and inventory history remain available.
+
+## Sales history, delivery locations and item refunds
+
+Apply `012_sales_delivery_and_returns.sql` after migration 011. **Sales History** includes active and archived sales, original invoices, payments and linked credit notes.
+
+Save a delivery address or a precise latitude and longitude on a private customer or pharmacy profile. **Customer History** records changes starting with this migration. Paid sales can be marked dispatched from the sale or invoice screen. New sales capture the location on file at checkout. Existing sales with no saved snapshot use the current location at dispatch. A dispatch stores its destination so later profile edits do not change a link already shared with a rider.
+
+Choose **Issue Refund** from the sale menu. Set the quantities for the items being returned and select Restock only for eligible units. The return credits the outstanding balance first, with any excess recorded as a payout. Each return saves a numbered credit note linked to the original invoice and posts its revenue and stock changes. Issue any payout using your payment channel and record it here. A partially refunded sale remains active until all remaining items are reversed.
+
+**Super Admin** groups controls for business operations, staff and access, workspace tools, and configuration. Customer locations, customer history, rider dispatch and sales history can be controlled separately.

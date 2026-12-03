@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import AppSidebar from "./AppSidebar";
 import AppHeader from "./AppHeader";
 import MobileSidebar from "./MobileSidebar";
@@ -8,6 +8,18 @@ import MobileSidebar from "./MobileSidebar";
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const [collapsed,setCollapsed]=useState(false);
+  const [preview,setPreview]=useState(false);
+  const timer=useRef<ReturnType<typeof setTimeout>|null>(null);
+  function cancelClose() { if(timer.current)clearTimeout(timer.current); }
+  function closeSoon() {cancelClose();timer.current=setTimeout(()=>setPreview(false),180);}
+  function toggle(collapse:boolean) {
+    cancelClose();setCollapsed(collapse);setPreview(false);localStorage.setItem("pharmadev-sidebar",collapse?"collapsed":"expanded");
+  }
+  useEffect(()=>{
+    const task=requestAnimationFrame(()=>setCollapsed(localStorage.getItem("pharmadev-sidebar")==="collapsed"));
+    return ()=>{cancelAnimationFrame(task);if(timer.current)clearTimeout(timer.current);};
+  },[]);
   return (
     <div className="min-h-screen bg-soft-bg">
       {/* Skip to content — accessibility & SEO */}
@@ -16,9 +28,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       </a>
 
       {/* Desktop Sidebar */}
-      <div className="hidden lg:block print:hidden">
-        <AppSidebar />
-      </div>
+      {(!collapsed||preview)&&<div className="hidden lg:block print:hidden"
+        onPointerEnter={cancelClose} onPointerLeave={collapsed?closeSoon:undefined}
+        onKeyDown={event=>{if(event.key==="Escape")setPreview(false);}}>
+        <AppSidebar overlay={collapsed} onCollapse={()=>collapsed?setPreview(false):toggle(true)}/>
+      </div>}
 
       {/* Mobile Sidebar */}
       <MobileSidebar
@@ -27,9 +41,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       />
 
       {/* Main Content */}
-      <div className="lg:ml-64 print:ml-0 min-h-screen transition-all duration-300">
-        <div className="contents print:hidden"><AppHeader onMobileMenuToggle={() => setMobileMenuOpen(true)} /></div>
-        <main id="main-content" className="p-3 sm:p-4 lg:p-6 xl:p-8 print:p-0" role="main">
+      <div className={`${collapsed?"":"lg:ml-64"} print:ml-0 min-h-screen transition-[margin] duration-200 motion-reduce:transition-none`}>
+        <div className="contents print:hidden">
+          <AppHeader onMobileMenuToggle={()=>setMobileMenuOpen(true)} collapsed={collapsed}
+            onPreview={open=>{if(open){cancelClose();setPreview(true);}else closeSoon();}} onExpand={()=>toggle(false)}/>
+        </div>
+        <main id="main-content" data-dashboard-content className="p-3 sm:p-4 lg:p-6 xl:p-8 print:p-0" role="main">
           {children}
         </main>
       </div>

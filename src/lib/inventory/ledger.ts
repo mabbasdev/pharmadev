@@ -58,13 +58,14 @@ export async function readLayers(batchId?: string) {
   ` as Layer[];
 }
 
-export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string }) {
+export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean }) {
   const { sql, distributor } = developmentConnection();
   return await sql`
     SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,supplier.name AS supplier,nullif(a.details->>'customer','') AS customer,
       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
-      a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,
-      (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,reversal.refunded_amount::text,reversal.method AS refund_method,
+      a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,number.archive_reason,
+      ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
+      (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,coalesce(reversal.refunded_amount,account.refunded)::text AS refunded_amount,reversal.method AS refund_method,
       a.details->>'reason' AS reason,a.posted_at::text,a.result->>'net' AS net,
       a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(CASE WHEN reversal.sale_id IS NULL THEN account.total-account.paid ELSE 0 END)::text AS balance,
       status.label AS payment_status,
@@ -74,15 +75,15 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
     FROM inventory_documents a JOIN distributors d ON d.id=a.distributor_id
     JOIN warehouses w ON (w.distributor_id,w.id)=(a.distributor_id,a.warehouse_id)
     LEFT JOIN warehouses v ON (v.distributor_id,v.id)=(a.distributor_id,a.destination_id)
-    LEFT JOIN pos_sale_accounts account ON (account.distributor_id,account.id)=(a.distributor_id,a.id)
+    LEFT JOIN pos_adjusted_accounts account ON (account.distributor_id,account.id)=(a.distributor_id,a.id)
     LEFT JOIN sale_invoice_numbers number ON number.sale_id=a.id
     LEFT JOIN sale_reversals reversal ON reversal.sale_id=a.id
-    CROSS JOIN LATERAL (SELECT CASE WHEN reversal.sale_id IS NOT NULL THEN 'Refunded' WHEN account.paid>=account.total THEN 'Paid'
+    CROSS JOIN LATERAL (SELECT CASE WHEN reversal.sale_id IS NOT NULL OR account.fully_returned THEN 'Refunded' WHEN account.refunds>0 THEN 'Partially refunded' WHEN account.paid>=account.total THEN 'Paid'
       WHEN account.paid>0 THEN 'Partial' WHEN account.id IS NOT NULL THEN 'Unpaid' END AS label) status
     LEFT JOIN suppliers supplier ON supplier.distributor_id=a.distributor_id AND supplier.id=(a.details->>'supplierId')::uuid
     WHERE d.code=${distributor} AND (${kind ?? null}::text IS NULL OR a.kind=${kind ?? null})
       AND (${id ?? null}::uuid IS NULL OR a.id=${id ?? null}::uuid)
-      AND (number.archived_at IS NULL OR ${id ?? null}::uuid IS NOT NULL)
+      AND (number.archived_at IS NULL OR ${!!filters?.history} OR ${id ?? null}::uuid IS NOT NULL)
       AND (${filters?.status ?? ""}='' OR status.label=${filters?.status ?? ""})
       AND (${filters?.query ?? ""}='' OR strpos(lower(concat_ws(' ',number.invoice_number,a.details->>'customer',w.name)),lower(${filters?.query ?? ""}))>0)
     ORDER BY a.posted_at DESC,a.id DESC LIMIT 51 OFFSET ${offset}

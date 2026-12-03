@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "@/components/ui/feature-link";
+import { tableTheme } from "../_ledger/ui";
 import { useOptimistic, useState, useTransition, type ReactNode } from "react";
 import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye } from "lucide-react";
 import { toast } from "sonner";
@@ -154,10 +155,10 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
         </DropdownMenu>
       </div>
 
-      <section className="min-w-0 rounded-xl border border-border bg-card">
-        <div className="overflow-x-auto rounded-t-xl" role="region" aria-label="Medicine results" tabIndex={0}>
+      <section className={tableTheme.surface}>
+        <div className={tableTheme.scroll} role="region" aria-label="Medicine results" tabIndex={0}>
           <table className="w-full whitespace-nowrap text-sm">
-            <thead className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground">
+            <thead className={tableTheme.header}>
               <tr>
                 <th scope="col" className="px-4 py-3">Medicine</th>
                 {columns.map(({ key, label }) => <th scope="col" key={key} className="px-4 py-3">{label}</th>)}
@@ -168,7 +169,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
               {visible.map((medicine) => {
                 const cells = values(medicine);
                 return (
-                  <tr key={medicine.id} className="transition-colors hover:bg-muted/30">
+                  <tr key={medicine.id} className={tableTheme.row}>
                     <td className="px-4 py-3">
                       <button type="button" className="flex items-center gap-3 rounded-lg text-left transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary" onClick={() => quickView(medicine)}>
                         {imagesEnabled && <MedicinePhoto src={medicine.primary_image} size={40} />}
@@ -186,7 +187,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
                       ) : <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <Button size="icon" variant="ghost" aria-label={`Actions for ${medicine.name}`}
-                            className="size-9 rounded-lg border border-border bg-background text-foreground hover:bg-muted hover:text-primary dark:text-foreground data-[state=open]:bg-muted">
+                            className={tableTheme.trigger}>
                             <MoreHorizontal />
                           </Button>
                         </DropdownMenuTrigger>

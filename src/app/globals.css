@@ -308,3 +308,20 @@ select:not([aria-hidden="true"]):not([multiple]) {
   select option { border-radius: .45rem; padding: .45rem .65rem; }
   select option:is(:hover,:focus-visible,:checked) { background: var(--muted); color: var(--foreground); }
 }
+
+[data-dashboard-content] :where(input[type="checkbox"]) {
+  accent-color: var(--primary);
+}
+[data-dashboard-content] :where(table:not([data-paper-table]) thead) {
+  text-transform: uppercase;
+  letter-spacing: .045em;
+}
+[data-dashboard-content] :where(table:not([data-paper-table]) tbody tr) {
+  transition: background-color .16s ease, color .16s ease;
+}
+[data-dashboard-content] :where(table:not([data-paper-table]) tbody tr:hover) {
+  background-color: color-mix(in srgb, var(--muted) 35%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-dashboard-content] :where(table tbody tr) { transition: none; }
+}

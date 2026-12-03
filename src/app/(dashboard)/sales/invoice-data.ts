@@ -17,6 +17,6 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
     currency:sale.currency,taxRate:sale.tax_rate??"0",status:sale.payment_status??"Unpaid",
     subtotal:subtotal.toFixed(2),discount:Math.max(0,subtotal-Number(sale.net??0)).toFixed(2),
     net:sale.net??"0",tax:sale.tax??"0",total:sale.total??"0",paid:sale.paid??"0",balance:sale.balance??"0",
-    refunded:sale.refunded_amount??"0",change:sale.change??"0",
+    credited:sale.credited_total??"0",refunded:sale.refunded_amount??"0",change:sale.change??"0",
   };
 }

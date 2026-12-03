@@ -36,6 +36,11 @@ export type InvoiceLine = {
 };
 
 export type InvoiceData = {
+  documentLabel?: string;
+  originalReference?: string;
+  documentNote?:string;
+  appliedCredit?:string;
+  credited?:string;
   reference: string;
   date: string;
   warehouse: string;

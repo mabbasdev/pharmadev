@@ -1,6 +1,9 @@
 import { notFound } from "next/navigation";
 import { CalendarDays, CreditCard, FileText, Package, Store, UserRound } from "lucide-react";
 import { readInventoryDocuments } from "@/lib/inventory/ledger";
+import { readDelivery,readItemRefunds } from "@/lib/inventory/sales";
+import { featureState } from "@/lib/features/definitions";
+import { DispatchCard } from "./dispatch-card";
 import { readSalePayments } from "@/lib/inventory/shop";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
 import { requireInventoryProject } from "../inventory/_ledger/page-data";
@@ -13,19 +16,22 @@ import { PrintPicker } from "./print-picker";
 import { SaleActionsMenu } from "./sale-actions-menu";
 import styles from "./receipt.module.css";
 
-export async function SaleDetail({id,invoices}: {id:string;invoices:boolean}) {
-  await requireInventoryProject(id);
-  const [rows,payments]=await Promise.all([readInventoryDocuments("sale",id),readSalePayments(id)]);
+export async function SaleDetail({id,invoices,history=false}: {id:string;invoices:boolean;history?:boolean}) {
+  const project=await requireInventoryProject(id);
+  const dispatchEnabled=featureState("rider_dispatch",project.policies)==="available";
+  const [rows,payments,delivery,refunds]=await Promise.all([
+    readInventoryDocuments("sale",id),readSalePayments(id),dispatchEnabled?readDelivery(id):null,readItemRefunds({saleId:id}),
+  ]);
   const sale=rows[0];
   if(!sale)notFound();
   const data=await invoiceData(sale);
-  const path=invoices?"/sales/invoices":"/sales/all";
+  const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
   const money=(amount:string)=>formatCurrency(amount,sale.currency);
   return <main className="max-w-5xl space-y-5">
     <Header title={invoices?sale.reference:`Sale Details — ${sale.reference}`}
-      actions={<><ActionLink href={path}>Back to {invoices?"invoices":"sales"}</ActionLink>
+      actions={<><ActionLink href={path}>Back to {history?"history":invoices?"invoices":"sales"}</ActionLink>
         <PrintPicker invoice={sale.reference} href={`${path}/${id}/receipt`}/>
-        {!invoices&&<SaleActionsMenu id={id} invoice={sale.reference} paid={sale.paid} currency={sale.currency} status={sale.payment_status} archived={!!sale.archived_at}/>}
+        {!invoices&&!history&&<SaleActionsMenu id={id} invoice={sale.reference} paid={sale.paid} status={sale.payment_status} archived={!!sale.archived_at}/>}
       </>}/>
     {invoices ? <article className={styles.modern}><InvoiceContent data={data}/></article> :
     <section className={panelStyle}>
@@ -48,11 +54,24 @@ export async function SaleDetail({id,invoices}: {id:string;invoices:boolean}) {
       </div>
       <dl className="ml-auto grid max-w-md gap-2 rounded-xl border bg-muted/45 p-3 text-sm">
         {[[ "Subtotal", data.subtotal ], ...(Number(data.discount)>0?[["Discount","-"+data.discount]]:[]),
-          [`Tax (${Number(data.taxRate)}%)`,data.tax],["Grand total",data.total],["Paid",data.paid],["Balance due",data.balance],
+          [`Tax (${Number(data.taxRate)}%)`,data.tax],["Original total",data.total],
+          ...(Number(sale.credited_total)>0?[["Credited",sale.credited_total!]]:[]),["Paid",data.paid],["Balance due",data.balance],
           ...(Number(data.refunded)>0?[["Refunded",data.refunded]]:[])].map(([label,value])=>
-          <div key={label} className={`flex justify-between gap-3 ${label==="Grand total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
+          <div key={label} className={`flex justify-between gap-3 ${label==="Original total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
       </dl>
     </section>}
+    {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
+      canDispatch={!sale.archived_at&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0}/>}
+    {refunds.length>0&&<section className={panelStyle}>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Refund history</h2>
+        <ActionLink href={`/sales/returns?sale=${id}`}>All credit notes</ActionLink></div>
+      <LedgerTable title="Sale refunds" columns={["Credit note","Date","Units","Payout","Details"]} rows={refunds.slice(0,50).map(refund=>[
+        refund.reference,formatDateTime(refund.posted_at),refund.units,money(refund.payout),
+        <ActionLink key="credit" href={`/sales/returns/${refund.id}`}>View credit note</ActionLink>,
+      ])}/>
+    </section>}
+    {sale.archived_at&&<p className="rounded-xl border bg-card p-4 text-sm"><strong>Archived {formatDateTime(sale.archived_at)}</strong>
+      {sale.archive_reason&&` · ${sale.archive_reason}`}</p>}
     {sale.reversal_reason&&<p className="rounded-xl border bg-card p-4 text-sm"><strong>Reversal reason</strong> · {sale.reversal_reason}{sale.refund_method&&` · ${sale.refund_method}`}</p>}
     {(payments.length>0||Number(data.balance)>0)&&<section className={panelStyle}>
       <h2 className="font-semibold">Payments</h2>

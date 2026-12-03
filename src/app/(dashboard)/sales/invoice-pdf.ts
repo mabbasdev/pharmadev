@@ -18,10 +18,12 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   const totals:[string,string][]=[
     ["Subtotal",money(data.subtotal)],
     ...(Number(data.discount)>0?[["Discount","-"+money(data.discount)] as [string,string]]:[]),
-    [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],["Grand total",money(data.total)],["Paid",money(data.paid)],
-    ...(Number(data.refunded)>0?[["Refunded",money(data.refunded)] as [string,string]]:[]),
+    [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],[data.originalReference?"Total credit":"Grand total",money(data.total)],...(data.originalReference?[]:[["Paid",money(data.paid)] as [string,string]]),
+    ...(data.originalReference||Number(data.refunded)>0?[[data.originalReference?"Payout":"Refunded",money(data.refunded)] as [string,string]]:[]),
+    ...(!data.originalReference&&Number(data.credited)>0?[["Credited",money(data.credited!)] as [string,string]]:[]),
+    ...(data.appliedCredit?[["Applied to balance",money(data.appliedCredit)] as [string,string]]:[]),
     ...(Number(data.change)>0?[["Cash change",money(data.change)] as [string,string]]:[]),
-    ["Balance due",money(data.balance)],
+    ...(data.originalReference?[]:[["Balance due",money(data.balance)] as [string,string]]),
   ];
   const receiptLength=Math.min(297,Math.max(80,70+totals.length*step+
     data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
@@ -56,7 +58,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   if(modern){
     box(margin,y-3,12,12,ink);
     font(9,true,"#c9f15a");text("PD",margin+6,"center");
-    font(10,true,detailColor);text("INVOICE",width-margin,"right");
+    font(10,true,detailColor);text((data.documentLabel||"Invoice").toUpperCase(),width-margin,"right");
     y+=7;font(20,true);text(data.reference,width-margin,"right");
     y+=7;font(9,false,detailColor);text(formatDate(data.date),width-margin,"right");
     y+=2;font(21,true);wrap(settings.merchant,usable*.58);
@@ -83,13 +85,14 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     font(12,true);wrap(settings.merchant,usable,true);
     font(8);for(const fact of facts)wrap(fact,usable,true);
     y+=2;divider();
-    font(9,true);wrap("SALES RECEIPT",usable,true);
+    font(9,true);wrap((data.documentLabel||"Sales receipt").toUpperCase(),usable,true);
     font(8,true);wrap(data.reference,usable,true);
     font();wrap(formatDate(data.date),usable,true);
     wrap(data.customer);wrap(data.warehouse);
     divider();
   }
 
+  if(data.originalReference){font();wrap(`Original invoice: ${data.originalReference}`);}
   const right=width-margin;
   function tableHeader() {
     fit(step*2);
@@ -121,7 +124,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   if(modern){y+=3;box(start,y-4,panel,totals.length*step+4);}
   else divider();
   for(const [label,value] of totals){
-    const total=label==="Grand total";
+    const total=label==="Grand total"||label==="Total credit";
     font(total&&modern?11:size,total);
     text(label,start+(modern?4:0));text(value,right-(modern?4:0),"right");
     y+=step;
@@ -134,6 +137,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     divider();font(8,true);text(data.status,width/2,"center");y+=step;
   }
   font(modern?9:8,false,detailColor);
+  if(data.documentNote)wrap(data.documentNote,usable,true);
   wrap(settings.footer,usable,true);
   doc.save(`${data.reference}.pdf`);
 }

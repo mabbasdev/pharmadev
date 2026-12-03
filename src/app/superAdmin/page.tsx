@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ChevronDown, Pill, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Pill, SlidersHorizontal, Settings2, ShieldCheck, Store } from "lucide-react";
 import { notFound } from "next/navigation";
 import { isDevelopment } from "@/lib/db/development";
 import { featureGroups, featurePolicy, featureState } from "@/lib/features/definitions";
@@ -10,11 +10,17 @@ import FeatureToggle from "./feature-toggle";
 import ThemeToggle from "./theme-toggle";
 
 export const metadata: Metadata = {
-  title: "Feature Manager",
+  title: "Super Admin",
   robots: { index: false, follow: false },
 };
 
 export const dynamic = "force-dynamic";
+
+const sections = [
+  { id:"operations", label:"Business operations", icon:Store, paths:["/inventory","/sales","/purchases","/customers","/prescriptions","/finance","/reports"] },
+  { id:"access", label:"Staff and access", icon:ShieldCheck, paths:["/staff","/auth"] },
+  { id:"workspace", label:"Workspace tools", icon:Settings2, paths:["/settings","/notifications","/help"] },
+];
 
 export default async function SuperAdminPage() {
   if (!isDevelopment()) notFound();
@@ -28,9 +34,11 @@ export default async function SuperAdminPage() {
           <div className="flex size-9 items-center justify-center rounded-lg bg-accent text-accent-foreground"><Pill className="size-5" /></div>
           <div><p className="font-bold text-white">PharmaDev</p><p className="text-xs">Super Admin</p></div>
         </div>
-        <nav aria-label="Super Admin">
-          <Link href="/superAdmin" aria-current="page" className="flex items-center gap-3 rounded-lg bg-white/10 px-3 py-2.5 text-sm font-medium text-white">
-            <SlidersHorizontal className="size-4" /> Feature Manager
+        <nav aria-label="Super Admin" className="grid gap-1">
+          {sections.map(({id,label,icon:Icon})=><Link key={id} href={`/superAdmin#${id}`}
+            className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10"><Icon className="size-4"/>{label}</Link>)}
+          <Link href="/superAdmin#configuration" className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">
+            <SlidersHorizontal className="size-4"/>Configuration
           </Link>
         </nav>
       </aside>
@@ -38,19 +46,21 @@ export default async function SuperAdminPage() {
       <main className="mx-auto w-full max-w-5xl space-y-6 px-4 py-6 text-foreground sm:px-8 sm:py-8">
         <header className="flex items-start justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold">Feature Manager</h1>
+            <h1 className="text-2xl font-bold">Super Admin</h1>
             {dashboard && <p className="mt-1 text-sm text-muted-foreground">Settings for {dashboard.distributorName}</p>}
           </div>
           <ThemeToggle />
         </header>
-        {dashboard && <CurrencySettings currency={dashboard.currency} />}
+        {dashboard && <section id="configuration" aria-label="Configuration"><CurrencySettings currency={dashboard.currency}/></section>}
         {dashboard ? (
           <section aria-label="Module access" className="space-y-3">
             <p className="text-sm leading-relaxed text-muted-foreground">Hide removes a feature from navigation and blocks its URL. Disable leaves the entry visible and directs users to their administrator. Module settings apply to their subfeatures.</p>
-            {featureGroups.map(({ feature, children }) => (
+            {sections.map(({id,label,paths})=><section key={id} id={id} className="space-y-3">
+              <h2 className="pt-2 text-lg font-bold">{label}</h2>
+              {featureGroups.filter(({feature})=>paths.includes(feature.path??"") || (id==="workspace"&&!sections.some(section=>section.paths.includes(feature.path??"")))).map(({ feature, children }) => (
               <article key={feature.key} className="rounded-xl border border-border bg-card">
                 <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
-                  <h2 className="font-semibold">{feature.label}</h2>
+                  <h3 className="font-semibold">{feature.label}</h3>
                   <FeatureToggle featureKey={feature.key} label={feature.label} policy={featurePolicy(feature.key, dashboard.policies)}
                     state={featureState(feature.key, dashboard.policies)} />
                 </div>
@@ -62,7 +72,7 @@ export default async function SuperAdminPage() {
                     <ul className="divide-y divide-border border-t border-border">
                       {children.map((child) => (
                         <li key={child.key} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
-                          <div><h3 className="text-sm font-medium">{child.label}</h3>
+                          <div><h4 className="text-sm font-medium">{child.label}</h4>
                             {child.description && <p className="mt-0.5 text-xs text-muted-foreground">{child.description}</p>}</div>
                           <FeatureToggle featureKey={child.key} label={child.label} policy={featurePolicy(child.key, dashboard.policies)}
                             state={featureState(child.key, dashboard.policies)} />
@@ -72,7 +82,8 @@ export default async function SuperAdminPage() {
                   </details>
                 )}
               </article>
-            ))}
+              ))}
+            </section>)}
           </section>
         ) : (
           <p role="alert" className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">

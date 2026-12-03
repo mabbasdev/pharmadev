@@ -1,5 +1,6 @@
 "use client";
 
+import { PanelLeftClose } from "lucide-react";
 import { availableNavigation, routeFeatureState } from "@/lib/features/definitions";
 
 import { useProjectSettings } from "@/components/providers/ProjectSettings";
@@ -84,7 +85,7 @@ function SidebarNavItem({ item, openMenu, setOpenMenu }: SidebarNavItemProps) {
   );
 }
 
-export default function AppSidebar() {
+export default function AppSidebar({onCollapse,overlay}: {onCollapse:()=>void;overlay:boolean}) {
   const { policies } = useProjectSettings();
   const pathname = usePathname();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -104,9 +105,9 @@ export default function AppSidebar() {
   }, [pathname]);
 
   return (
-    <aside className="fixed left-0 top-0 z-40 h-screen w-64 bg-sidebar flex flex-col">
+    <aside id="desktop-sidebar" aria-label="Main navigation" className={`fixed left-0 ${overlay?"top-14 sm:top-16 h-[calc(100dvh-4rem)] shadow-xl":"top-0 h-dvh"} z-40 w-64 bg-sidebar flex flex-col`}>
       {/* Logo */}
-      <Link href="/dashboard" className="flex items-center gap-3 px-4 h-16 shrink-0 border-b border-white/10 hover:bg-white/5 transition-colors">
+      <div className="flex shrink-0 items-center border-b border-white/10 pr-3"><Link href="/dashboard" className="flex flex-1 items-center gap-3 px-4 h-16 hover:bg-white/5 transition-colors">
         <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-accent shrink-0">
           <Pill className="h-5 w-5 text-sidebar" />
         </div>
@@ -119,6 +120,9 @@ export default function AppSidebar() {
           </span>
         </div>
       </Link>
+      <button type="button" aria-label={overlay?"Dismiss sidebar preview":"Collapse sidebar"} onClick={onCollapse}
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-sidebar-foreground hover:bg-white/10 hover:text-white"><PanelLeftClose className="size-4"/></button>
+      </div>
 
       {/* Navigation */}
       <nav className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1 scrollbar-thin">

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Layers, Tag, Tags, type LucideIcon } from "lucide-react";
+import { CreditCard, Layers, Tag, Tags, type LucideIcon } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
@@ -60,7 +60,7 @@ export function CatalogSelect({ label, id, name, value, defaultValue, placeholde
 }
 export const popupSurface = "rounded-xl border-border bg-card p-1.5 text-foreground shadow-xl shadow-black/15";
 export const popupItem = "min-h-9 rounded-lg transition-colors hover:bg-muted focus:bg-muted focus:text-foreground data-[highlighted]:bg-muted data-[highlighted]:text-foreground";
-const selectIcons: Partial<Record<string, LucideIcon>> = { "Filter by category": Tags, "Filter by brand": Tag, "Filter by stock status": Layers };
+const selectIcons: Partial<Record<string, LucideIcon>> = { "Filter by category": Tags, "Filter by brand": Tag, "Filter by stock status": Layers, "Payment status": CreditCard };
 
 export function Field({ label, name, children }: { label: string; name: string; children: ReactNode }) {
   return <div className="grid min-w-0 gap-2"><Label className="leading-5 text-foreground" htmlFor={name}>{label}</Label>{children}</div>;

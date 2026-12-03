@@ -1,14 +1,13 @@
 "use client";
 
 import { useFeatureAccess } from "@/components/providers/ProjectSettings";
-import { SearchInput } from "@/components/ui/search-input";
 import { useState } from "react";
 import { usePathname } from "next/navigation";
 import Link from "@/components/ui/feature-link";
 import Image from "next/image";
 import {
   Menu,
-  Search,
+  PanelLeftOpen,
   Bell,
   ChevronRight,
   Moon,
@@ -26,6 +25,9 @@ import { useTheme } from "@/components/providers/ThemeProvider";
 
 interface AppHeaderProps {
   onMobileMenuToggle: () => void;
+  collapsed: boolean;
+  onPreview: (open: boolean) => void;
+  onExpand: () => void;
 }
 
 const breadcrumbMap: Record<string, string> = {
@@ -85,10 +87,9 @@ const breadcrumbMap: Record<string, string> = {
   help: "Help & Support",
 };
 
-export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
+export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, onExpand }: AppHeaderProps) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
-  const [searchOpen, setSearchOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
@@ -116,6 +117,11 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
         <Menu className="h-5 w-5 text-foreground" />
       </button>
 
+      {collapsed && <button type="button" className="hidden size-9 shrink-0 place-items-center rounded-lg text-foreground hover:bg-muted lg:grid"
+        aria-label="Expand sidebar" aria-controls="desktop-sidebar" onPointerEnter={()=>onPreview(true)} onPointerLeave={()=>onPreview(false)} onClick={onExpand}>
+        <PanelLeftOpen className="size-5"/>
+      </button>}
+
       {/* Breadcrumbs */}
       <nav className="hidden md:flex items-center gap-1 text-sm min-w-0" aria-label="Breadcrumb">
         <Link
@@ -142,45 +148,6 @@ export default function AppHeader({ onMobileMenuToggle }: AppHeaderProps) {
       </nav>
 
       <div className="flex-1" />
-
-      {/* Search */}
-      <div className="relative hidden sm:block flex-1 max-w-md">
-        <SearchInput placeholder="Search PharmaDev…" aria-label="Search PharmaDev" />
-      </div>
-
-      {/* Mobile search */}
-      <button
-        onClick={() => setSearchOpen(!searchOpen)}
-        className="sm:hidden p-2 rounded-lg hover:bg-muted transition-colors"
-        aria-label="Open search"
-        type="button"
-      >
-        <Search className="h-5 w-5 text-foreground" />
-      </button>
-
-      {/* Mobile search overlay */}
-      {searchOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-40 bg-black/50 sm:hidden"
-            onClick={() => setSearchOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="fixed top-0 left-0 right-0 z-50 p-4 bg-card border-b border-border sm:hidden" role="dialog" aria-label="Search">
-            <div className="relative">
-              <SearchInput placeholder="Search PharmaDev…" aria-label="Search PharmaDev" autoFocus />
-              <button
-                onClick={() => setSearchOpen(false)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                aria-label="Close search"
-                type="button"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </>
-      )}
 
       {/* Theme toggle */}
       <button

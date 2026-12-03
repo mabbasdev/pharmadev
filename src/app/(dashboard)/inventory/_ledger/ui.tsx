@@ -22,11 +22,18 @@ export function Field({ label, children }: { label: string; children: ReactEleme
     <label htmlFor={id}>{label}</label>{cloneElement(children,{id})}
   </div>;
 }
+export const tableTheme = {
+  surface:"min-w-0 rounded-xl border border-border bg-card",
+  scroll:"overflow-x-auto rounded-t-xl",
+  header:"border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground",
+  row:"transition-colors hover:bg-muted/30",
+  trigger:"size-9 rounded-lg border border-border bg-background p-0 text-foreground hover:bg-muted hover:text-primary dark:text-foreground data-[state=open]:bg-muted",
+};
 export function LedgerTable({ title, columns, rows }: { title: string; columns: string[]; rows: ReactNode[][] }) {
-  return <div role="region" aria-label={title} tabIndex={0} className="overflow-x-auto rounded-xl border border-border bg-card">
+  return <div role="region" aria-label={title} tabIndex={0} className={`${tableTheme.surface} ${tableTheme.scroll}`}>
     <table className="w-full whitespace-nowrap text-left text-sm">
-      <thead className="border-b border-border bg-muted/35 text-xs text-muted-foreground"><tr>{columns.map(name => <th scope="col" key={name} className="px-4 py-3">{name}</th>)}</tr></thead>
-      <tbody className="divide-y divide-border">{rows.map((cells, index) => <tr key={index} className="hover:bg-muted/30">{cells.map((cell, i) => <td key={i} className="px-4 py-3">{cell}</td>)}</tr>)}
+      <thead className={tableTheme.header}><tr>{columns.map(name => <th scope="col" key={name} className={`px-4 py-3 ${name==="Actions"?"text-right":""}`}>{name}</th>)}</tr></thead>
+      <tbody className="divide-y divide-border">{rows.map((cells, index) => <tr key={index} className={tableTheme.row}>{cells.map((cell, i) => <td key={i} className={`px-4 py-3 ${columns[i]==="Actions"?"text-right":""}`}>{cell}</td>)}</tr>)}
       {!rows.length && <tr><td colSpan={columns.length} className="px-4 py-8 text-center text-muted-foreground">No records yet.</td></tr>}</tbody>
     </table>
   </div>;

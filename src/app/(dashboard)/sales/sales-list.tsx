@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { Columns3, Download, Eye, FileText, Search } from "lucide-react";
+import { useEffect, useState, useTransition } from "react";
+import { Columns3, Download, Eye, FileText } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
@@ -13,22 +13,34 @@ import type { InventoryDocument } from "@/lib/inventory/ledger-types";
 import { Header, LedgerTable } from "../inventory/_ledger/ui";
 import { CatalogSelect, popupSurface } from "../inventory/medicines/catalog-fields";
 import { SaleActionsMenu } from "./sale-actions-menu";
+import motion from "../inventory/medicines/catalog-motion.module.css";
 import { SaleStatus } from "./sale-status";
 import { PrintPicker } from "./print-picker";
 import { saveSaleColumns } from "./sales-actions";
 
-const statuses = ["Paid","Partial","Unpaid","Refunded"];
+const statuses = ["Paid","Partial","Unpaid","Partially refunded","Refunded"];
 const currencyFields=new Set<SaleColumn>(["net","tax","total","paid","balance"]);
 
-export function SalesList({rows,invoices,hidden:initialHidden,query,status,page,more}: {
-  rows:InventoryDocument[];invoices:boolean;hidden:SaleColumn[];query:string;status:string;page:number;more:boolean;
+export function SalesList({rows,invoices,history=false,hidden:initialHidden,query,status,page,more}: {
+  rows:InventoryDocument[];invoices:boolean;history?:boolean;hidden:SaleColumn[];query:string;status:string;page:number;more:boolean;
 }) {
   const router=useRouter();
   const [text,setText]=useState(query);
   const [hidden,setHidden]=useState(initialHidden);
   const [feedback,setFeedback]=useState("");
   const [pending,start]=useTransition();
-  const path=invoices?"/sales/invoices":"/sales/all";
+  const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
+  useEffect(()=>{
+    const next=text.trim();
+    if(next===query)return;
+    const task=window.setTimeout(()=>{
+      const params=new URLSearchParams();
+      if(next)params.set("q",next);
+      if(status)params.set("status",status);
+      router.replace(params.size?`${path}?${params}`:path,{scroll:false});
+    },250);
+    return ()=>window.clearTimeout(task);
+  },[text,query,path,status,router]);
   function url(next:{query?:string;status?:string;page?:number}) {
     const params=new URLSearchParams();
     const q=next.query??query,s=next.status??status,p=next.page??1;
@@ -49,19 +61,18 @@ export function SalesList({rows,invoices,hidden:initialHidden,query,status,page,
     }
   }
   return <main className="space-y-5">
-    <Header title={invoices?"Invoices":"All Sales"} description={invoices?"Find, view and print sales invoices.":"Review orders, payments and refunds."}
+    <Header title={history?"Sales History":invoices?"Invoices":"All Sales"} description={history?"Review posted and archived sales, invoices and refunds.":invoices?"Find, view and print sales invoices.":"Review orders, payments and refunds."}
       actions={invoices&&<Button variant="outline" asChild><Link href="/sales/invoices/export" download><Download/>Export All</Link></Button>}/>
     <div className="grid gap-2 rounded-xl border bg-card p-3 md:grid-cols-[1fr_auto_auto]">
-      <form className="flex gap-2" onSubmit={event=>{event.preventDefault();router.push(url({query:text.trim()}));}}>
-        <SearchInput aria-label={invoices?"Search invoices":"Search sales"} value={text} onChange={event=>{setText(event.target.value);if(!event.target.value&&query)router.push(url({query:""}));}}
+      <div className="min-w-0">
+        <SearchInput aria-label={invoices?"Search invoices":"Search sales"} value={text} onChange={event=>setText(event.target.value)}
           placeholder="Search invoice, customer or warehouse" maxLength={160} className="min-w-0"/>
-        <Button type="submit" variant="outline" aria-label="Search"><Search/></Button>
-      </form>
+      </div>
       <CatalogSelect label="Payment status" value={status||"all"} onChange={value=>router.push(url({status:value,query:text.trim()}))}
         items={[{value:"all",label:"All payment statuses"},...statuses.map(value=>({value,label:value}))]}/>
-      {!invoices&&<DropdownMenu>
-        <DropdownMenuTrigger asChild><Button variant="outline" aria-label="Sales columns"><Columns3/>Columns</Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className={popupSurface}>
+      {!invoices&&!history&&<DropdownMenu>
+        <DropdownMenuTrigger asChild><Button variant="outline" className="border-border bg-background text-foreground hover:bg-muted dark:text-foreground" aria-label="Sales columns"><Columns3/>Columns</Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className={`${popupSurface} ${motion.popup} min-w-56`}>
           {(Object.entries(saleColumns) as [SaleColumn,string][]).map(([key,label])=><DropdownMenuCheckboxItem key={key}
             className="focus:bg-muted focus:text-foreground" disabled={pending} checked={!hidden.includes(key)} onSelect={event=>event.preventDefault()}
             onCheckedChange={checked=>{
@@ -96,11 +107,11 @@ export function SalesList({rows,invoices,hidden:initialHidden,query,status,page,
       </div>
       {!rows.length&&<p className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">No invoices found.</p>}
     </> :
-      <LedgerTable title="Sales" columns={["Invoice",...visible.map(key=>saleColumns[key]),"Actions"]}
+      <LedgerTable title="Sales" columns={["Invoice",...visible.map(key=>saleColumns[key]),...(history?["Record"]:["Actions"])]}
         rows={rows.map(row=>[
           <Link key="invoice" href={`${path}/${row.id}`} className="font-semibold text-primary underline-offset-4 hover:underline">{row.reference}</Link>,
           ...visible.map(key=>cell(row,key)),
-          <SaleActionsMenu key="actions" id={row.id} invoice={row.reference} paid={row.paid} currency={row.currency} status={row.payment_status}/>,
+          history ? (row.archived_at?"Archived":"Active") : <SaleActionsMenu key="actions" id={row.id} invoice={row.reference} paid={row.paid} status={row.payment_status} archived={!!row.archived_at}/>,
         ])}/>}
     {(page>1||more)&&<nav aria-label="Sales pages" className="flex flex-wrap gap-2">
       {page>1&&<Button variant="outline" asChild><Link href={url({page:page-1})}>Previous</Link></Button>}

@@ -47,3 +47,53 @@ export async function readSaleReturns(offset:number) {
     JOIN sale_invoice_numbers n ON n.sale_id=s.sale_id WHERE d.code=${distributor} AND s.refunded_amount>0
     ORDER BY reversal.posted_at DESC,reversal.id DESC LIMIT 51 OFFSET ${offset}` as {id:string;invoice_number:string;currency:string;customer:string|null;posted_at:string;reason:string;refunded_amount:string;method:string;restocked:boolean}[];
 }
+
+export type RefundableLine={id:string;name:string;remaining:number;unit_price:string;lot:string|null};
+export async function readRefundableLines(saleId:string) {
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT l.id::text,coalesce(
+      (SELECT e->>'name' FROM jsonb_array_elements(i.result->'lines') e WHERE e->>'layerId'=l.layer_id::text LIMIT 1),m.name) AS name,
+    (-l.quantity_delta-coalesce(used.quantity,0))::int AS remaining,l.unit_selling_price::text AS unit_price,
+    CASE WHEN NOT b.unbatched THEN b.lot_number END AS lot
+    FROM inventory_ledger l JOIN distributors d ON d.id=l.distributor_id
+    JOIN inventory_documents i ON i.id=l.document_id AND i.kind='sale'
+    JOIN sale_invoice_numbers n ON n.sale_id=i.id AND n.archived_at IS NULL
+    JOIN inventory_cost_layers c ON c.id=l.layer_id
+    JOIN inventory_batches b ON b.id=c.batch_id JOIN medicines m ON m.id=b.medicine_id
+    LEFT JOIN LATERAL (SELECT sum(quantity) AS quantity FROM pos_item_refund_lines WHERE original_line=l.id) used ON true
+    WHERE d.code=${distributor} AND i.id=${saleId} AND -l.quantity_delta>coalesce(used.quantity,0)
+      AND NOT EXISTS(SELECT 1 FROM sale_reversals WHERE sale_id=i.id)
+    ORDER BY l.id` as RefundableLine[];
+}
+
+export type ItemRefund={id:string;sale_id:string;reference:string;reason:string;method:string|null;net:string;tax:string;payout:string;
+  posted_at:string;currency:string;customer:string|null;units:number};
+export async function readItemRefunds({saleId,refundId,offset=0}:{saleId?:string;refundId?:string;offset?:number}={}) {
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT r.id,r.sale_id,r.reference,r.reason,r.method,r.net::text,r.tax::text,r.payout::text,g.posted_at::text,g.currency,
+    s.details->>'customer' AS customer,(SELECT sum(l.quantity)::int FROM pos_item_refund_lines l WHERE l.refund_id=r.id) AS units
+    FROM pos_item_refunds r JOIN distributors d ON d.id=r.distributor_id
+    JOIN inventory_documents g ON g.id=r.id JOIN inventory_documents s ON s.id=r.sale_id
+    WHERE d.code=${distributor} AND (${saleId??null}::uuid IS NULL OR r.sale_id=${saleId??null}::uuid)
+       AND (${refundId??null}::uuid IS NULL OR r.id=${refundId??null}::uuid)
+    ORDER BY g.posted_at DESC,r.id DESC LIMIT 51 OFFSET ${offset}` as ItemRefund[];
+}
+
+export async function readRefundLines(id:string) {
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT l.name,l.quantity,l.net::text,l.restocked,g.unit_selling_price::text AS unit_price,
+      CASE WHEN NOT b.unbatched THEN b.lot_number END AS lot
+    FROM pos_item_refund_lines l JOIN pos_item_refunds r ON r.id=l.refund_id JOIN distributors d ON d.id=r.distributor_id
+    JOIN inventory_ledger g ON g.id=l.original_line JOIN inventory_cost_layers c ON c.id=g.layer_id JOIN inventory_batches b ON b.id=c.batch_id
+    WHERE d.code=${distributor} AND r.id=${id} ORDER BY l.original_line` as
+      {name:string;quantity:number;net:string;restocked:boolean;unit_price:string;lot:string|null}[];
+}
+
+export async function readDelivery(id:string) {
+  const {sql,distributor}=developmentConnection();
+  const [row]=await sql`SELECT p.destination::text,p.dispatched_at::text,(i.details->>'customerId') IS NOT NULL AS has_customer
+    FROM inventory_documents i JOIN distributors d ON d.id=i.distributor_id LEFT JOIN pos_delivery_dispatches p ON p.sale_id=i.id
+    WHERE d.code=${distributor} AND i.id=${id} AND i.kind='sale'`;
+  return {hasCustomer:row?.has_customer===true,dispatchedAt:row?.dispatched_at??null,
+    location:row?.destination?JSON.parse(row.destination) as import("./delivery").DeliveryLocation:null};
+}

@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { readOutstandingSales } from "@/lib/inventory/shop";
 import { z } from "zod";
 import { developmentConnection,isDevelopment } from "@/lib/db/development";
-import { routeFeatureState } from "@/lib/features/definitions";
+import { featureState, routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 
 const id=z.uuid();
@@ -59,20 +59,28 @@ export async function deleteWarehouse(key:string,version:string){
   }catch(e){return {error:resultError(e)};}
 }
 
-const customer=z.object({id,label,phone:z.string().trim().max(80),kind:z.enum(["individual","pharmacy"]),groupId:id.nullable(),create:z.boolean()});
+const customer=z.object({id,label,phone:z.string().trim().max(80),kind:z.enum(["individual","pharmacy"]),groupId:id.nullable(),create:z.boolean(),
+  location:z.object({address:z.string().trim().max(350),lat:z.number().min(-90).max(90).nullable(),lng:z.number().min(-180).max(180).nullable()})
+    .refine(value=>(value.lat===null)===(value.lng===null)).optional()});
 export async function savePOSCustomer(raw:unknown){
   const {data,success}=customer.safeParse(raw);
   if(!success)return {error:"Enter a name and choose a customer type."};
   try{
     if(!await allowed("/customers/all"))return {error:"Customer access is unavailable."};
+    if(data.location&&featureState("customer_delivery_locations",(await readFeatureSettings()).policies)!=="available")
+      return {error:"Delivery location access is unavailable."};
+    const location=data.location;
     const {sql,distributor}=developmentConnection();
     const [,rows]=await sql.transaction([
       sql`SELECT id FROM distributors WHERE code=${distributor} FOR UPDATE`,
-      data.create ? sql`INSERT INTO pos_customers(id,distributor_id,name,phone,kind,group_id)
-        SELECT ${data.id},id,${data.label},${data.phone},${data.kind},${data.groupId} FROM distributors WHERE code=${distributor}
-        ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name WHERE (pos_customers.distributor_id,pos_customers.name,pos_customers.phone,pos_customers.kind,pos_customers.group_id)
-          IS NOT DISTINCT FROM (EXCLUDED.distributor_id,EXCLUDED.name,EXCLUDED.phone,EXCLUDED.kind,EXCLUDED.group_id) RETURNING id` :
-        sql`UPDATE pos_customers c SET name=${data.label},phone=${data.phone},kind=${data.kind},group_id=${data.groupId}
+      data.create ? sql`INSERT INTO pos_customers(id,distributor_id,name,phone,kind,group_id,delivery_address,delivery_lat,delivery_lng)
+        SELECT ${data.id},id,${data.label},${data.phone},${data.kind},${data.groupId},${location?.address??""},${location?.lat??null},${location?.lng??null} FROM distributors WHERE code=${distributor}
+        ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name WHERE (pos_customers.distributor_id,pos_customers.name,pos_customers.phone,pos_customers.kind,pos_customers.group_id,pos_customers.delivery_address,pos_customers.delivery_lat,pos_customers.delivery_lng)
+          IS NOT DISTINCT FROM (EXCLUDED.distributor_id,EXCLUDED.name,EXCLUDED.phone,EXCLUDED.kind,EXCLUDED.group_id,EXCLUDED.delivery_address,EXCLUDED.delivery_lat,EXCLUDED.delivery_lng) RETURNING id` :
+        sql`UPDATE pos_customers c SET name=${data.label},phone=${data.phone},kind=${data.kind},group_id=${data.groupId},
+          delivery_address=CASE WHEN ${!!location} THEN ${location?.address??""} ELSE c.delivery_address END,
+          delivery_lat=CASE WHEN ${!!location} THEN ${location?.lat??null}::numeric ELSE c.delivery_lat END,
+          delivery_lng=CASE WHEN ${!!location} THEN ${location?.lng??null}::numeric ELSE c.delivery_lng END
           FROM distributors d WHERE d.id=c.distributor_id AND d.code=${distributor} AND c.id=${data.id} RETURNING c.id`,
     ]);
     if(!rows.length)return {error:"The customer is unavailable."};
