@@ -1,13 +1,26 @@
 import { readBatches } from "@/lib/inventory/ledger";
+import { readExpirySettings } from "@/lib/inventory/notifications";
+import { expiryMessage,expiryStatus,expiryLevels } from "@/lib/inventory/expiry";
 import { requireInventoryProject } from "../_ledger/page-data";
 import { ActionLink,Header,LedgerTable } from "../_ledger/ui";
+import { ExpiryFilter } from "./expiry-filter";
 
-export default async function Page() {
+export default async function Page({searchParams}:{searchParams:Promise<{status?:string}>}) {
   await requireInventoryProject();
-  const batches=(await readBatches()).filter(b=>Number(b.physical)>0 || Number(b.in_transit)>0);
-  return <main className="space-y-5"><Header title="Expiry Management" description="Lots with physical or in-transit stock, ordered by expiry date. Expired lots are excluded from POS."
-    />
-    <LedgerTable title="Batch expiry" columns={["Expiry","Medicine","Lot","On hand","Saleable","In transit","Details"]}
-      rows={batches.map(b=>[b.expires_on,b.medicine,b.lot_number,b.physical,b.saleable,b.in_transit,
-        <ActionLink key={b.id} href={`/inventory/expiry/${b.id}`}>View lot</ActionLink>])}/></main>;
+  const [lots,settings,search]=await Promise.all([readBatches(),readExpirySettings(),searchParams]);
+  const batches=lots.filter(lot=>Number(lot.physical)>0||Number(lot.in_transit)>0).map(lot=>({...lot,expiry:expiryStatus(lot.expires_on,settings.lead_days)}));
+  const status=typeof search.status==="string"&&Object.hasOwn(expiryLevels,search.status)?search.status:"all";
+  return <main className="space-y-5">
+    <Header title="Expiry Management" description="Track dated lots with stock on hand or in transit. Expired lots are excluded from POS."/>
+    <div className="grid gap-3 grid-cols-2 xl:grid-cols-4">{Object.entries(expiryLevels).map(([key,level])=><section key={key} className="rounded-xl border bg-card p-4">
+      <p className={`inline-block rounded-full px-2 py-1 text-xs font-semibold ${level.tone}`}>{level.label}</p>
+      <p className="mt-2 text-xl font-bold">{batches.filter(batch=>batch.expiry.level===key).length}</p>
+    </section>)}</div>
+    <ExpiryFilter status={status}/>
+    <LedgerTable title="Batch expiry" columns={["Expiry","Status","Medicine","Lot","On hand","Saleable","In transit","Details"]}
+      rows={batches.filter(batch=>status==="all"||batch.expiry.level===status).map(batch=>[batch.expires_on,
+        <span key="status" className={`rounded-full px-2 py-1 text-xs font-semibold ${batch.expiry.tone}`}>{expiryMessage(batch.expiry.days)}</span>,
+        batch.medicine,batch.lot_number,batch.physical,batch.saleable,batch.in_transit,
+        <ActionLink key={batch.id} href={`/inventory/expiry/${batch.id}`}>View lot</ActionLink>])}/>
+  </main>;
 }

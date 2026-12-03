@@ -27,7 +27,10 @@ export const featureGroups = navigation.filter(({ href }) => href !== "/dashboar
   const feature = routeFeature(item);
   const children = item.children?.map((child) => routeFeature(child, feature.key)) ?? [];
   if (item.href === "/auth") children.push(routeFeature({ href: "/reset-password", title: "Reset Password" }, feature.key));
-  if (item.href === "/customers") children.push({key:"customer_delivery_locations",label:"Delivery locations",parent:routeFeature({href:"/customers/all",title:"All Customers"},feature.key).key,
+  if (item.href === "/notifications") children.push({key:"expiry_email_alerts",label:"Expiry alert emails",parent:feature.key,
+    description:"Allow the workspace to send expiry reminder digests.",initial:{enabled:true,hidden:false}});
+  if (item.href === "/customers") children.push({key:"customer_public_statements",label:"Public statement links",parent:"route_customers_all",
+    description:"Allow 30-day read-only links to customer statement snapshots."},{key:"customer_delivery_locations",label:"Delivery locations",parent:routeFeature({href:"/customers/all",title:"All Customers"},feature.key).key,
     description:"Save delivery addresses and map coordinates."},{key:"customer_change_history",label:"Customer change history",parent:"route_customers_all",
     path:"/customers/all/history",description:"Review changes to customer profiles and locations."});
   if (item.href === "/sales") children.push({key:"rider_dispatch",label:"Rider dispatch",parent:feature.key,description:"Create Google Maps links for paid deliveries."});

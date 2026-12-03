@@ -81,7 +81,7 @@ export async function savePOSCustomer(raw:unknown){
           delivery_address=CASE WHEN ${!!location} THEN ${location?.address??""} ELSE c.delivery_address END,
           delivery_lat=CASE WHEN ${!!location} THEN ${location?.lat??null}::numeric ELSE c.delivery_lat END,
           delivery_lng=CASE WHEN ${!!location} THEN ${location?.lng??null}::numeric ELSE c.delivery_lng END
-          FROM distributors d WHERE d.id=c.distributor_id AND d.code=${distributor} AND c.id=${data.id} RETURNING c.id`,
+          FROM distributors d WHERE d.id=c.distributor_id AND d.code=${distributor} AND c.id=${data.id} AND c.archived_at IS NULL RETURNING c.id`,
     ]);
     if(!rows.length)return {error:"The customer is unavailable."};
     refresh();return {id:data.id};

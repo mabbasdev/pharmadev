@@ -18,8 +18,8 @@ export async function readWarehouses() {
   ` as Warehouse[];
 }
 
-export async function readBatches(id?: string) {
-  const { sql, distributor } = developmentConnection();
+export async function readBatches(id?: string,connection=developmentConnection()) {
+  const { sql, distributor } = connection;
   return await sql`
     SELECT b.id, b.medicine_id, m.name AS medicine, m.sku, b.lot_number,b.expires_on::text,b.selling_price::text,
            coalesce(b.selling_price,m.selling_price)::text AS effective_price, b.held,b.notes,b.updated_at::text AS version,
@@ -156,26 +156,15 @@ export async function readPurchaseDrafts(id?: string) {
 
 export async function readDashboardLedger() {
   const {sql,distributor}=developmentConnection();
-  const [totals,monthly]=await sql.transaction([
-    sql`SELECT
-      coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal')),0)::text AS revenue,
+  const [totals]=await sql`SELECT
+      coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal')
+        AND a.posted_at>=date_trunc('month',now() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi'
+        AND a.posted_at<((now() AT TIME ZONE 'Asia/Karachi')::date+1)::timestamp AT TIME ZONE 'Asia/Karachi'),0)::text AS revenue,
       CASE WHEN count(a.result->>'profit') FILTER(WHERE a.kind IN ('sale','sale_reversal'))=count(*) FILTER(WHERE a.kind IN ('sale','sale_reversal')) THEN coalesce(sum((a.result->>'profit')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal')),0)::text END AS profit,
       coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal') AND (a.posted_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date),0)::text AS today,
       (SELECT coalesce(sum(l.quantity_received*l.unit_cost),0)::text FROM inventory_cost_layers l JOIN inventory_documents r ON (r.distributor_id,r.id)=(l.distributor_id,l.receipt_id) WHERE l.distributor_id=d.id AND r.details->>'mode'='purchase') AS purchases
-      FROM distributors d LEFT JOIN inventory_documents a ON a.distributor_id=d.id WHERE d.code=${distributor} GROUP BY d.id`,
-    sql`WITH source AS (
-      SELECT a.posted_at,(a.result->>'net')::numeric AS sales,0::numeric AS purchases
-      FROM inventory_documents a JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor} AND a.kind IN ('sale','sale_reversal')
-      UNION ALL
-      SELECT a.posted_at,0::numeric,l.unit_cost*l.quantity_received FROM inventory_cost_layers l
-      JOIN inventory_documents a ON (a.distributor_id,a.id)=(l.distributor_id,l.receipt_id)
-      JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor} AND a.details->>'mode'='purchase'
-    ) SELECT to_char(date_trunc('month',posted_at AT TIME ZONE 'Asia/Karachi'),'YYYY-MM') AS month,
-      sum(sales)::float8 AS sales,sum(purchases)::float8 AS purchases
-      FROM source GROUP BY 1 ORDER BY 1 DESC LIMIT 12`,
-  ]);
-  return { totals: totals[0] as { revenue: string; profit: string | null; today: string; purchases: string },
-    monthly: monthly.reverse() as {month:string; sales:number; purchases:number}[] };
+      FROM distributors d LEFT JOIN inventory_documents a ON a.distributor_id=d.id WHERE d.code=${distributor} GROUP BY d.id`;
+  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string}};
 }
 
 export async function readWarehouseMedicines(warehouse:string) {

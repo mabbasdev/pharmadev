@@ -44,6 +44,7 @@ export default function InventoryChart({ data }: InventoryChartProps) {
               outerRadius={80}
               paddingAngle={3}
               dataKey="value"
+              nameKey="category"
             >
               {data.map((_, index) => (
                 <Cell

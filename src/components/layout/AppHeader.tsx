@@ -12,7 +12,6 @@ import {
   ChevronRight,
   Moon,
   Sun,
-  X,
   User,
   Settings,
   LogOut,
@@ -21,6 +20,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { NotificationBell } from "./WorkspaceNotifications";
 import { useTheme } from "@/components/providers/ThemeProvider";
 
 interface AppHeaderProps {
@@ -90,7 +90,6 @@ const breadcrumbMap: Record<string, string> = {
 export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, onExpand }: AppHeaderProps) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   const access = useFeatureAccess();
@@ -165,76 +164,7 @@ export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, on
       {notifications === "disabled" && (
         <Link href="/notifications" aria-label="Notifications" className="rounded-lg p-2 text-muted-foreground hover:bg-muted"><Bell className="size-5" /></Link>
       )}
-      {notifications === "available" && <div className="relative">
-        <button
-          aria-label="Notifications"
-          onClick={() => setNotificationsOpen(!notificationsOpen)}
-          className="relative p-2 rounded-lg hover:bg-muted transition-colors"
-        >
-          <Bell className="h-5 w-5 text-foreground" />
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-destructive rounded-full" />
-        </button>
-        {notificationsOpen && (
-          <>
-            <div
-              className="fixed inset-0 z-40"
-              onClick={() => setNotificationsOpen(false)}
-            />
-            <div className="absolute right-0 top-full mt-2 w-80 bg-card rounded-xl border border-border shadow-lg z-50 overflow-hidden">
-              <div className="flex items-center justify-between p-4 border-b border-border">
-                <h3 className="font-semibold text-foreground">Notifications</h3>
-                <button
-                  onClick={() => setNotificationsOpen(false)}
-                  className="text-muted-foreground hover:text-foreground"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="max-h-80 overflow-y-auto">
-                {access("/inventory/stock") === "available" && (
-                  <div className="p-4 border-b border-border bg-accent/5">
-                    <p className="text-sm font-medium text-foreground">
-                      Low Stock Alert
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Amoxicillin 500mg is running low (12 units remaining)
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-2">2 min ago</p>
-                  </div>
-                )}
-                {access("/inventory/expiry") === "available" && (
-                  <div className="p-4 border-b border-border">
-                    <p className="text-sm font-medium text-foreground">
-                      Expiry Warning
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      5 batches expiring within 30 days
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-2">1 hour ago</p>
-                  </div>
-                )}
-                {access("/purchases/orders") === "available" && (
-                  <div className="p-4">
-                    <p className="text-sm font-medium text-foreground">
-                      New Purchase Order
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      PO-2024-0012 approved by admin
-                    </p>
-                    <p className="text-xs text-muted-foreground mt-2">3 hours ago</p>
-                  </div>
-                )}
-              </div>
-              <Link
-                href="/notifications"
-                className="block p-3 text-center text-sm font-medium text-accent-foreground bg-accent/10 hover:bg-accent/20 transition-colors"
-              >
-                View All Notifications
-              </Link>
-            </div>
-          </>
-        )}
-      </div>}
+      {notifications === "available" && <NotificationBell/>}
 
       {userMenuVisible && <div className="relative">
         <button

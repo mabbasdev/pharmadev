@@ -115,3 +115,15 @@ Save a delivery address or a precise latitude and longitude on a private custome
 Choose **Issue Refund** from the sale menu. Set the quantities for the items being returned and select Restock only for eligible units. The return credits the outstanding balance first, with any excess recorded as a payout. Each return saves a numbered credit note linked to the original invoice and posts its revenue and stock changes. Issue any payout using your payment channel and record it here. A partially refunded sale remains active until all remaining items are reversed.
 
 **Super Admin** groups controls for business operations, staff and access, workspace tools, and configuration. Customer locations, customer history, rider dispatch and sales history can be controlled separately.
+
+## Categories, customer statements, reporting and expiry alerts
+
+Apply migration `013_customer_statements_reporting_expiry.sql` after 012 and install dependencies with `npm ci`. The category screen now uses the default distributor’s real records. A category referenced by a medicine is protected from deletion to preserve that relationship. Reassign the medicine first. Category images are optional PNG, JPEG or WebP files up to 250 KB.
+
+Customer records can be archived from their profile and found again in **All Customers → Show archived**. Statements retain posted invoices, payments, credits and payouts for archived profiles. The selected period shows opening and closing balances. Public links share a read-only snapshot of the selected dates for up to 30 days. Replacing a link, revoking it, or archiving its customer cancels access. Copy the link when it is created. It is reachable only from devices that can open the app's host.
+
+Sales, Purchase, Customer and Inventory reports export PDF and XLSX for the selected dates. Use a shorter date range if an export exceeds 5,000 rows. Inventory reports show stock movements. The dashboard reports gross posted sales before refunds, purchase receipt cost, and net sales revenue after refunds, excluding sales tax. Dates use Pakistan time. Revenue in the dashboard card is month-to-date regardless of the chart period.
+
+Expiry alerts use the dated-lot inventory, including quantities in transit. In **Settings → Notifications**, enter the recipient and lead days and enable the digest. Super Admin can turn off **Expiry alert emails** under Notifications. The workspace bell and notifications page use the same saved read status.
+
+To send expiry emails, configure `SMTP_URL`, `EXPIRY_EMAIL_FROM` and an `EXPIRY_CRON_SECRET` of at least 24 characters. Schedule an HTTPS **POST** to `/api/expiry-email` once daily with `Authorization: Bearer <EXPIRY_CRON_SECRET>`. The job sends only if the workspace and recipient opt in and there are active expiry alerts. It records one delivery attempt per distributor per Pakistan calendar day to avoid duplicate digests. Keep mail credentials and the cron secret server-side.

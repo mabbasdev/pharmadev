@@ -2,6 +2,8 @@
 
 import { useCurrencyFormatter, useFeatureAccess } from "@/components/providers/ProjectSettings";
 import StatCard from "@/components/dashboard/StatCard";
+import type { TimeRange } from "@/lib/business-period";
+import type { ChartPoint } from "@/lib/reporting/data";
 import SalesChart from "@/components/charts/SalesChart";
 import InventoryChart from "@/components/charts/InventoryChart";
 import { ActionLink,LedgerTable } from "../inventory/_ledger/ui";
@@ -25,8 +27,8 @@ const statCards = [
     iconColor: "text-accent-foreground",
   },
   {
-    title: "Total Revenue",
-    path: "/finance/income",
+    title: "Revenue This Month",
+    path: "/reports/sales",
     icon: DollarSign,
     iconBg: "bg-success/10",
     iconColor: "text-success",
@@ -75,17 +77,19 @@ function RestrictedCard({ title }: { title: string }) {
   </div>;
 }
 
-export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry }: {
+export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend }: {
   catalogCounts: Partial<Record<string, number>>;
   categoryData: { category: string; value: number }[];
-  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string}; monthly: {month:string;sales:number;purchases:number}[] } | null;
+  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string}} | null;
+  range:TimeRange;
+  trend:ChartPoint[]|null;
   sales: InventoryDocument[];
   expiry: Batch[];
 }) {
   const formatCurrency = useCurrencyFormatter();
   const access = useFeatureAccess();
   const financial: Record<string,string | undefined> = {
-    "Today's Sales":ledger?.totals.today,"Total Revenue":ledger?.totals.revenue,
+    "Today's Sales":ledger?.totals.today,"Revenue This Month":ledger?.totals.revenue,
     "Total Purchases":ledger?.totals.purchases,"Gross Profit":ledger?.totals.profit??undefined,
   };
   return (
@@ -117,11 +121,11 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {access("/sales/all") !== "hidden" && (
           access("/sales/all") === "disabled" ? <RestrictedCard title="Sales overview" /> :
-            <SalesChart data={ledger?.monthly ?? []} showPurchases={access("/purchases/all") === "available"} />
+            <SalesChart data={trend} range={range} showPurchases={access("/purchases/all") === "available"} />
         )}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {access("/inventory/medicines") !== "hidden" && (
           access("/inventory/medicines") === "disabled" ? <RestrictedCard title="Inventory overview" /> :
             <InventoryChart data={categoryData} />

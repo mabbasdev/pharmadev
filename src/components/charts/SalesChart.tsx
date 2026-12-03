@@ -1,127 +1,53 @@
 "use client";
 
+import { useId,useState } from "react";
+import { AreaChart,Area,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis } from "recharts";
 import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
-import {
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
-} from "recharts";
-import { useState } from "react";
+import { PeriodFilter } from "@/components/ui/period-filter";
+import type { TimeRange } from "@/lib/business-period";
+import type { ChartPoint } from "@/lib/reporting/data";
 import { cn } from "@/lib/utils";
-import { useTheme } from "@/components/providers/ThemeProvider";
 
-interface ChartData {
-  month: string;
-  sales: number;
-  purchases: number;
-}
+const series=[
+  {key:"sales",label:"Sales before refunds",color:"#2563eb"},
+  {key:"purchases",label:"Purchases",color:"#b47412"},
+  {key:"revenue",label:"Revenue after refunds",color:"#15946b"},
+] as const;
+type Series=typeof series[number]["key"];
 
-interface SalesChartProps {
-  data: ChartData[];
-  showPurchases?: boolean;
-}
-
-const periods = ["Daily", "Weekly", "Monthly", "Yearly"];
-
-export default function SalesChart({ data, showPurchases = true }: SalesChartProps) {
-  const formatCurrency = useCurrencyFormatter();
-  const [activePeriod, setActivePeriod] = useState("Monthly");
-  const { theme } = useTheme();
-  const isDark = theme === "dark";
-
-  return (
-    <div className="bg-card rounded-xl border border-border p-4 sm:p-5">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4 sm:mb-6">
-        <div>
-          <h3 className="font-semibold text-foreground">
-            {showPurchases ? "Sales & Purchase Overview" : "Sales Overview"}
-          </h3>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {showPurchases ? "Revenue and expenditure comparison" : "Sales revenue over time"}
-          </p>
-        </div>
-        <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
-          {periods.map((period) => (
-            <button
-              key={period}
-              onClick={() => setActivePeriod(period)}
-              className={cn(
-                "px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-all",
-                activePeriod === period
-                  ? "bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {period}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="h-64 sm:h-72">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={data} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
-            <defs>
-              <linearGradient id="colorSales" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#C9F15A" stopOpacity={0.3} />
-                <stop offset="95%" stopColor="#C9F15A" stopOpacity={0} />
-              </linearGradient>
-              <linearGradient id="colorPurchases" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor={isDark ? "#60A5FA" : "#003032"} stopOpacity={0.15} />
-                <stop offset="95%" stopColor={isDark ? "#60A5FA" : "#003032"} stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke={isDark ? "#253031" : "#E8ECEB"} />
-            <XAxis
-              dataKey="month"
-              tick={{ fontSize: 12, fill: isDark ? "#8A9BA0" : "#7A8998" }}
-              tickLine={false}
-              axisLine={{ stroke: isDark ? "#253031" : "#E8ECEB" }}
-            />
-            <YAxis
-              tick={{ fontSize: 12, fill: isDark ? "#8A9BA0" : "#7A8998" }}
-              tickLine={false}
-              axisLine={false}
-              tickFormatter={(value) =>
-                formatCurrency(Number(value))
-              }
-            />
-            <Tooltip
-              contentStyle={{
-                backgroundColor: isDark ? "#161E1F" : "#fff",
-                border: `1px solid ${isDark ? "#253031" : "#E8ECEB"}`,
-                borderRadius: "8px",
-                fontSize: "12px",
-                color: isDark ? "#E8ECEB" : "#172B2C",
-              }}
-              formatter={(value) => [formatCurrency(Number(value)), ""]}
-            />
-            <Legend />
-            <Area
-              type="monotone"
-              dataKey="sales"
-              name="Sales Revenue"
-              stroke="#C9F15A"
-              strokeWidth={2}
-              fillOpacity={1}
-              fill="url(#colorSales)"
-            />
-            {showPurchases && <Area
-              type="monotone"
-              dataKey="purchases"
-              name="Purchase Expenditure"
-              stroke={isDark ? "#60A5FA" : "#003032"}
-              strokeWidth={2}
-              fillOpacity={1}
-              fill="url(#colorPurchases)"
-            />}
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
+export default function SalesChart({data,range,showPurchases=true}:{data:ChartPoint[]|null;range:TimeRange;showPurchases?:boolean}) {
+  const formatCurrency=useCurrencyFormatter(),id=useId();
+  const [hidden,setHidden]=useState<Series[]>([]);
+  const visible=series.filter(s=>s.key!=="purchases"||showPurchases);
+  const total=(key:Series)=>data?.reduce((sum,point)=>sum+point[key],0)??0;
+  return <section className="space-y-5 rounded-xl border bg-card p-4 sm:p-6" aria-label="Sales, purchases and revenue trend">
+    <div className="flex flex-wrap items-start justify-between gap-4">
+      <div><h2 className="text-lg font-bold">Sales & Purchase Overview</h2>
+        <p className="text-sm text-muted-foreground">Posted activity · {range.from} to {range.to} · PKT</p></div>
+      <PeriodFilter key={`${range.key}:${range.from}:${range.to}`} range={range} path="/dashboard" showAll={false}/>
     </div>
-  );
+    <div className="flex flex-wrap gap-2">
+      {visible.map(item=><button key={item.key} type="button" aria-pressed={!hidden.includes(item.key)}
+        onClick={()=>setHidden(current=>current.includes(item.key)?current.filter(key=>key!==item.key):[...current,item.key])}
+        className={cn("flex items-center gap-2 rounded-xl border px-3 py-2 text-xs transition-colors hover:bg-muted",hidden.includes(item.key)?"opacity-55":"bg-background")}>
+        <span className="size-2 rounded-full" style={{background:item.color}}/><span>{item.label}</span>
+        {data&&<strong>{formatCurrency(total(item.key))}</strong>}
+      </button>)}
+    </div>
+    {!data?<p className="text-sm text-muted-foreground">Chart data is unavailable.</p>:<div className="h-72 min-w-0 sm:h-96">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data} margin={{top:10,right:15,left:2,bottom:4}}>
+          <defs>{visible.map(item=><linearGradient key={item.key} id={id+item.key} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={item.color} stopOpacity={.26}/><stop offset="100%" stopColor={item.color} stopOpacity={0}/>
+          </linearGradient>)}</defs>
+          <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" vertical={false}/>
+          <XAxis dataKey="period" tick={{fontSize:11,fill:"var(--muted-foreground)"}} minTickGap={12} tickLine={false} axisLine={false}/>
+          <YAxis width={88} tick={{fontSize:11,fill:"var(--muted-foreground)"}} tickLine={false} axisLine={false} tickFormatter={value=>formatCurrency(Number(value))}/>
+          <Tooltip formatter={(value)=>formatCurrency(Number(value))} contentStyle={{background:"var(--card)",borderColor:"var(--border)",borderRadius:10,color:"var(--foreground)"}}/>
+          {visible.map(item=><Area key={item.key} dataKey={item.key} name={item.label} hide={hidden.includes(item.key)}
+            type="monotone" strokeWidth={2} stroke={item.color} fill={`url(#${id+item.key})`} isAnimationActive={false}/>)}
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>}
+  </section>;
 }
