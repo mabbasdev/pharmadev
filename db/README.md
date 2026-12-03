@@ -135,3 +135,11 @@ Apply `db/migrations/014_expiry_stock_sales_profiles.sql` after migration 013, b
 Set the recipient and alert intervals in **Settings → Notifications**. Schedule an HTTPS **POST** to `/api/expiry-email` every 15 minutes using the existing `Authorization: Bearer <EXPIRY_CRON_SECRET>` header. Each workspace interval allows one email attempt and the job sends only enabled alert types. Existing `SMTP_URL` and `EXPIRY_EMAIL_FROM` values remain supported. The optional split `SMTP_*` settings are shown in `.env.example`.
 
 Set `APP_PUBLIC_URL` to the app origin when using a reverse proxy so exported references point to the public deployment. New statement links can be copied again after a refresh. Use a stable, random, server-only `STATEMENT_LINK_SECRET` before generating them if you expect to rotate database credentials. Previously generated statement links remain valid until expiry or revocation and must be replaced once for the profile to recover the URL.
+
+### Migration 015 — Purchase workflow and stock expiry assignments
+
+Apply `db/migrations/015_purchase_workflow_expiry_assignment.sql` after migration 014. Purchase receipts become the source of record for All Purchases. Existing receipts appear automatically and show unpaid until supplier payments are recorded. Returns post stock reductions and purchase credits, and refund receipts are recorded separately. Deleting an unreceived draft preserves it in order history. Revoking a partially received order closes its remaining quantities and preserves the receipts.
+
+Use **Expiry Management → Assign expiry** to move selected units into dated lots. Assignment preserves stock totals and unit costs, and it retains the original supplier receipt for later returns.
+
+To send a one-off test email, save an alert recipient and enable at least one email alert in Settings. Run `curl -sS -X POST "http://localhost:3000/api/expiry-email?test=1" -H "Authorization: Bearer YOUR_EXPIRY_CRON_SECRET"`. A successful response reports `test-sent`. This sends to the saved recipient and leaves the scheduled digest interval untouched.

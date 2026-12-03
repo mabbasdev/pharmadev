@@ -13,4 +13,4 @@ export type SaleQuote = {
   lines: { layerId: string; name: string; lot: string; quantity: number; unitPrice: string; revenue: string }[];
   net: string; tax: string; total: string; cost: string | null; profit: string | null;
 };
-export type PurchaseDraft = { group_code: string | null; group_name: string | null; currency: string; id: string; supplier_id: string; supplier: string; reference: string; items: TemplateItem[]; remaining: TemplateItem[]; created_at: string; receipt_count: number };
+export type PurchaseDraft = { version:string; closed_at:string|null; close_action:"revoke"|"delete"|null; group_code: string | null; group_name: string | null; currency: string; id: string; supplier_id: string; supplier: string; reference: string; items: TemplateItem[]; remaining: TemplateItem[]; created_at: string; receipt_count: number };

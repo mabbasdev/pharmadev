@@ -100,7 +100,7 @@ export async function readCustomerProfile(id:string,includeAvatar=false) {
   return customer as import("@/lib/inventory/shop-types").POSCustomer & {archived_at:string|null;deleted_at:string|null;notes:string;avatar:string} | undefined;
 }
 
-export type SalesReportFilters={query:string;warehouse:string;event:string;shipment:string};
+export type SalesReportFilters={query:string;warehouse:string;event:string;shipment:string;sort:"latest"|"earliest"|"warehouse"};
 export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string};
 export async function readSalesReport(range:TimeRange,filters:SalesReportFilters,offset:number,limit:number) {
   const {sql,distributor}=developmentConnection();
@@ -120,7 +120,8 @@ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters
     ), page AS (
       SELECT entry_id,to_char(posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
         reference,event_type AS kind,warehouse,customer_name AS detail,currency,net::text,shipment,reason,sale_id,refund_id,
-        tax::text,cost::text FROM scoped ORDER BY posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
+        tax::text,cost::text FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
+        CASE WHEN ${filters.sort}='earliest' THEN posted_at END ASC,posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
     )
     SELECT coalesce((SELECT json_agg(totals)::text FROM totals),'[]') AS totals,
       coalesce((SELECT json_agg(page)::text FROM page),'[]') AS rows`;
@@ -144,9 +145,9 @@ export async function readOperationTotals(kind:"inventory"|"purchases",range:Tim
         AND i.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone}`;
     return [["Movements",totals.entries],["Units added",Number(totals.incoming)],["Units removed",Number(totals.outgoing)]];
   }
-  const totals=await sql`SELECT e.currency,count(*)::int AS receipts,sum(e.purchases)::text AS amount FROM operations_report_entries e
+  const totals=await sql`SELECT e.currency,count(*) FILTER (WHERE e.kind='Purchase receipt')::int AS receipts,sum(e.purchases)::text AS amount FROM operations_report_entries e
     JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases'
     AND e.posted_at>=${range.from}::date::timestamp AT TIME ZONE ${businessZone}
     AND e.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone} GROUP BY e.currency ORDER BY e.currency`;
-  return [["Receipts",totals.reduce((count,row)=>count+row.receipts,0)],...totals.map(row=>[`Purchase cost (${row.currency})`,Number(row.amount)] as [string,number])];
+  return [["Receipts",totals.reduce((count,row)=>count+row.receipts,0)],...totals.map(row=>[`Net purchase cost (${row.currency})`,Number(row.amount)] as [string,number])];
 }

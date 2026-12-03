@@ -8,6 +8,7 @@ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from 
 import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
 import { mapsDirections } from "@/lib/inventory/delivery";
 import { CustomerForm } from "./customer-form";
+import Link from "@/components/ui/feature-link";
 import { Header,Field,inputStyle,LedgerTable,ActionLink } from "../../inventory/_ledger/ui";
 import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
 import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
@@ -30,7 +31,7 @@ export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];gr
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>Show archived</label>
     </div>
     <LedgerTable title="Customer directory" columns={["Name","Type","Phone","Group","Discount","Delivery","Actions"]}
-      rows={rows.map(c=>[<ActionLink key="profile" href={`/customers/all/${c.id}`}>{c.name}</ActionLink>,c.kind==="pharmacy"?"Pharmacy":"Individual",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+      rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.kind==="pharmacy"?"Pharmacy":"Individual",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
         !c.archived_at&&<Button key={c.id} size="sm" variant="outline" onClick={()=>setDraft(c)}>Edit</Button>])}/>
     <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>

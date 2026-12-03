@@ -1,0 +1,2422 @@
+diff --git a/db/README.md b/db/README.md
+index 640ca5b..3075f1f 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -135,3 +135,11 @@ Apply `db/migrations/014_expiry_stock_sales_profiles.sql` after migration 013, b
+ Set the recipient and alert intervals in **Settings → Notifications**. Schedule an HTTPS **POST** to `/api/expiry-email` every 15 minutes using the existing `Authorization: Bearer <EXPIRY_CRON_SECRET>` header. Each workspace interval allows one email attempt and the job sends only enabled alert types. Existing `SMTP_URL` and `EXPIRY_EMAIL_FROM` values remain supported. The optional split `SMTP_*` settings are shown in `.env.example`.
+ 
+ Set `APP_PUBLIC_URL` to the app origin when using a reverse proxy so exported references point to the public deployment. New statement links can be copied again after a refresh. Use a stable, random, server-only `STATEMENT_LINK_SECRET` before generating them if you expect to rotate database credentials. Previously generated statement links remain valid until expiry or revocation and must be replaced once for the profile to recover the URL.
++
++### Migration 015 — Purchase workflow and stock expiry assignments
++
++Apply `db/migrations/015_purchase_workflow_expiry_assignment.sql` after migration 014. Purchase receipts become the source of record for All Purchases. Existing receipts appear automatically and show unpaid until supplier payments are recorded. Returns post stock reductions and purchase credits, and refund receipts are recorded separately. Deleting an unreceived draft preserves it in order history. Revoking a partially received order closes its remaining quantities and preserves the receipts.
++
++Use **Expiry Management → Assign expiry** to move selected units into dated lots. Assignment preserves stock totals and unit costs, and it retains the original supplier receipt for later returns.
++
++To send a one-off test email, save an alert recipient and enable at least one email alert in Settings. Run `curl -sS -X POST "http://localhost:3000/api/expiry-email?test=1" -H "Authorization: Bearer YOUR_EXPIRY_CRON_SECRET"`. A successful response reports `test-sent`. This sends to the saved recipient and leaves the scheduled digest interval untouched.
+diff --git a/db/migrations/015_purchase_workflow_expiry_assignment.sql b/db/migrations/015_purchase_workflow_expiry_assignment.sql
+new file mode 100644
+index 0000000..b27439c
+--- /dev/null
++++ b/db/migrations/015_purchase_workflow_expiry_assignment.sql
+@@ -0,0 +1,454 @@
++BEGIN;
++
++ALTER TABLE inventory_documents DROP CONSTRAINT inventory_documents_kind_check;
++ALTER TABLE inventory_documents ADD CONSTRAINT inventory_documents_kind_check CHECK (kind IN (
++  'receipt','adjustment','dispatch','transfer_receipt','transfer_return','sale','stock_count','sale_reversal','purchase_return','expiry_assignment'
++));
++ALTER TABLE inventory_cost_layers ADD COLUMN source_layer_id uuid;
++ALTER TABLE inventory_cost_layers ADD FOREIGN KEY(distributor_id,source_layer_id) REFERENCES inventory_cost_layers(distributor_id,id);
++CREATE INDEX inventory_layer_origin ON inventory_cost_layers(distributor_id,source_layer_id);
++CREATE UNIQUE INDEX purchase_third_party_reference ON inventory_documents
++  (distributor_id,lower(details->>'vendorName'),lower(reference))
++  WHERE kind='receipt' AND details->>'mode'='purchase' AND details->>'vendorName' IS NOT NULL;
++
++ALTER TABLE inventory_order_drafts ADD COLUMN updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
++  ADD COLUMN closed_at timestamptz, ADD COLUMN close_action text CHECK(close_action IN ('revoke','delete'));
++ALTER TABLE inventory_order_drafts ADD UNIQUE(distributor_id,id);
++CREATE TABLE purchase_order_history (
++  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++  distributor_id uuid NOT NULL, order_id uuid NOT NULL,
++  action text NOT NULL, reason text, snapshot jsonb NOT NULL, posted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
++  FOREIGN KEY(distributor_id,order_id) REFERENCES inventory_order_drafts(distributor_id,id)
++);
++INSERT INTO purchase_order_history(distributor_id,order_id,action,snapshot,posted_at)
++SELECT distributor_id,id,'Created',to_jsonb(o),created_at FROM inventory_order_drafts o;
++CREATE TRIGGER purchase_order_history_immutable BEFORE UPDATE OR DELETE ON purchase_order_history
++FOR EACH ROW EXECUTE FUNCTION prevent_inventory_rewrite();
++DROP TRIGGER inventory_order_immutable ON inventory_order_drafts;
++CREATE TRIGGER inventory_order_immutable BEFORE DELETE ON inventory_order_drafts
++FOR EACH ROW EXECUTE FUNCTION prevent_inventory_rewrite();
++CREATE FUNCTION capture_purchase_order() RETURNS trigger LANGUAGE plpgsql AS $$
++BEGIN
++  IF TG_OP='INSERT' THEN
++    INSERT INTO purchase_order_history(distributor_id,order_id,action,snapshot)
++      VALUES(NEW.distributor_id,NEW.id,'Created',to_jsonb(NEW));
++  END IF;
++  RETURN NEW;
++END $$;
++CREATE TRIGGER capture_purchase_order AFTER INSERT ON inventory_order_drafts FOR EACH ROW EXECUTE FUNCTION capture_purchase_order();
++
++CREATE FUNCTION change_purchase_order(tenant_code text,target uuid,version timestamptz,operation text,payload jsonb)
++RETURNS void LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; previous inventory_order_drafts%ROWTYPE; current_order inventory_order_drafts%ROWTYPE; has_receipts boolean; checked_items jsonb; note text;
++BEGIN
++  SELECT id INTO tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++  SELECT * INTO previous FROM inventory_order_drafts WHERE distributor_id=tenant AND id=target;
++  IF NOT FOUND OR previous.updated_at IS DISTINCT FROM version OR previous.closed_at IS NOT NULL
++    THEN RAISE EXCEPTION 'Order changed or is already closed. Reload before continuing'; END IF;
++  SELECT EXISTS(SELECT 1 FROM inventory_documents WHERE distributor_id=tenant AND kind='receipt' AND details->>'orderId'=target::text) INTO has_receipts;
++  IF operation='edit' THEN
++    IF has_receipts THEN RAISE EXCEPTION 'Orders with receipts retain their original quantities and terms'; END IF;
++    IF NOT EXISTS(SELECT 1 FROM suppliers WHERE distributor_id=tenant AND id=(payload->>'supplierId')::uuid)
++      THEN RAISE EXCEPTION 'Choose a supplier'; END IF;
++    SELECT jsonb_agg(e.value||jsonb_build_object('medicineName',m.name,'sku',m.sku,'unit',u.name) ORDER BY e.ordinality)
++      INTO checked_items FROM jsonb_array_elements(payload->'items') WITH ORDINALITY e(value,ordinality)
++      JOIN medicines m ON m.distributor_id=tenant AND m.id=(e.value->>'medicineId')::uuid AND m.archived_at IS NULL
++      JOIN medicine_units u ON u.id=m.base_unit_id AND u.distributor_id=tenant
++      WHERE (e.value->>'quantity')::int BETWEEN 1 AND 1000000 AND (e.value->>'unitPrice')::numeric>=0;
++    IF checked_items IS NULL OR jsonb_array_length(checked_items)<>jsonb_array_length(payload->'items')
++      THEN RAISE EXCEPTION 'Select valid medicines, quantities and prices'; END IF;
++    UPDATE inventory_order_drafts SET reference=btrim(payload->>'reference'),supplier_id=(payload->>'supplierId')::uuid,
++      items=checked_items,group_code=NULL,group_name=NULL,updated_at=clock_timestamp() WHERE id=target RETURNING * INTO current_order;
++  ELSIF operation IN ('revoke','delete') THEN
++    IF operation='delete' AND has_receipts THEN RAISE EXCEPTION 'Orders with receipts can only be revoked'; END IF;
++    note:=btrim(coalesce(payload->>'reason',''));
++    IF length(note)<3 THEN RAISE EXCEPTION 'Enter a reason'; END IF;
++    UPDATE inventory_order_drafts SET closed_at=clock_timestamp(),close_action=operation,updated_at=clock_timestamp()
++      WHERE id=target RETURNING * INTO current_order;
++  ELSE RAISE EXCEPTION 'Unknown order change';
++  END IF;
++  INSERT INTO purchase_order_history(distributor_id,order_id,action,reason,snapshot)
++    VALUES(tenant,target,CASE operation WHEN 'edit' THEN 'Edited' WHEN 'revoke' THEN 'Revoked' ELSE 'Deleted' END,
++      note,to_jsonb(current_order));
++END $$;
++
++CREATE FUNCTION guard_purchase_order_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
++BEGIN
++  IF NEW.kind='receipt' AND NEW.details->>'orderId' IS NOT NULL AND EXISTS(
++    SELECT 1 FROM inventory_order_drafts WHERE distributor_id=NEW.distributor_id AND id=(NEW.details->>'orderId')::uuid AND closed_at IS NOT NULL)
++  THEN RAISE EXCEPTION 'This purchase order is closed'; END IF;
++  RETURN NEW;
++END $$;
++CREATE TRIGGER guard_purchase_order_receipt BEFORE INSERT ON inventory_documents FOR EACH ROW EXECUTE FUNCTION guard_purchase_order_receipt();
++
++CREATE TABLE purchase_returns (
++  id uuid PRIMARY KEY, distributor_id uuid NOT NULL, purchase_id uuid NOT NULL,
++  revoked boolean NOT NULL, reason text NOT NULL, amount numeric NOT NULL CHECK(amount>=0),
++  refund_due numeric NOT NULL CHECK(refund_due>=0 AND refund_due<=amount),
++  FOREIGN KEY(distributor_id,id) REFERENCES inventory_documents(distributor_id,id),
++  FOREIGN KEY(distributor_id,purchase_id) REFERENCES inventory_documents(distributor_id,id)
++);
++CREATE INDEX purchase_returns_receipt ON purchase_returns(distributor_id,purchase_id);
++CREATE UNIQUE INDEX purchase_revoke_once ON purchase_returns(distributor_id,purchase_id) WHERE revoked;
++CREATE TRIGGER purchase_returns_immutable BEFORE UPDATE OR DELETE ON purchase_returns FOR EACH ROW EXECUTE FUNCTION prevent_inventory_rewrite();
++
++CREATE TABLE purchase_settlements (
++  id uuid PRIMARY KEY, distributor_id uuid NOT NULL, document_id uuid NOT NULL,
++  amount numeric(26,4) NOT NULL CHECK(amount>0), method text NOT NULL CHECK(method IN ('Cash','Bank transfer','Card','Other')),
++  posted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
++  FOREIGN KEY(distributor_id,document_id) REFERENCES inventory_documents(distributor_id,id)
++);
++CREATE INDEX purchase_settlement_document ON purchase_settlements(distributor_id,document_id);
++CREATE TRIGGER purchase_settlements_immutable BEFORE UPDATE OR DELETE ON purchase_settlements FOR EACH ROW EXECUTE FUNCTION prevent_inventory_rewrite();
++
++CREATE VIEW purchase_accounts AS
++SELECT i.id,i.distributor_id,i.warehouse_id,i.currency,i.reference,i.posted_at,i.details,
++  coalesce(nullif(i.details->>'vendorName',''),s.name,'Unspecified supplier') AS supplier,
++  coalesce(cost.amount,0) AS total,coalesce(cost.units,0) AS units,
++  coalesce(payment.amount,0) AS paid,coalesce(returns.credit,0) AS credit,coalesce(returns.payout,0) AS refunded,
++  coalesce(returns.refund_due,0) AS refund_due,coalesce(returns.revoked,false) AS revoked
++FROM inventory_documents i LEFT JOIN suppliers s ON s.distributor_id=i.distributor_id AND s.id::text=i.details->>'supplierId'
++LEFT JOIN LATERAL (SELECT sum(l.quantity_received*l.unit_cost) AS amount,sum(l.quantity_received) AS units
++  FROM inventory_cost_layers l WHERE l.distributor_id=i.distributor_id AND l.receipt_id=i.id) cost ON true
++LEFT JOIN LATERAL (SELECT sum(p.amount) AS amount FROM purchase_settlements p WHERE p.distributor_id=i.distributor_id AND p.document_id=i.id) payment ON true
++LEFT JOIN LATERAL (SELECT sum(r.amount) AS credit,sum(r.refund_due) AS refund_due,sum(coalesce(p.amount,0)) AS payout,bool_or(r.revoked) AS revoked
++  FROM purchase_returns r LEFT JOIN LATERAL (SELECT sum(x.amount) AS amount FROM purchase_settlements x WHERE x.document_id=r.id) p ON true
++  WHERE r.distributor_id=i.distributor_id AND r.purchase_id=i.id) returns ON true
++WHERE i.kind='receipt' AND i.details->>'mode'='purchase';
++
++CREATE FUNCTION record_purchase_settlement(tenant_code text,request_id uuid,document uuid,value numeric,channel text,is_refund boolean)
++RETURNS void LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; previous purchase_settlements%ROWTYPE; outstanding numeric;
++BEGIN
++  SELECT id INTO tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++  SELECT * INTO previous FROM purchase_settlements WHERE id=request_id;
++  IF FOUND THEN
++    IF (previous.distributor_id,previous.document_id,previous.amount,previous.method) IS DISTINCT FROM (tenant,document,value,channel)
++      THEN RAISE EXCEPTION 'Payment reference was reused'; END IF;
++    RETURN;
++  END IF;
++  IF NOT is_refund THEN
++    SELECT total-credit-paid+refund_due INTO outstanding FROM purchase_accounts WHERE distributor_id=tenant AND id=document;
++  ELSE
++    SELECT r.refund_due-coalesce(sum(p.amount),0) INTO outstanding FROM purchase_returns r LEFT JOIN purchase_settlements p ON p.document_id=r.id
++      WHERE r.id=document AND r.distributor_id=tenant GROUP BY r.id;
++  END IF;
++  IF outstanding IS NULL OR value IS NULL OR value<=0 OR value>outstanding THEN RAISE EXCEPTION 'Amount exceeds the outstanding balance'; END IF;
++  INSERT INTO purchase_settlements(id,distributor_id,document_id,amount,method) VALUES(request_id,tenant,document,value,channel);
++END $$;
++
++CREATE FUNCTION post_purchase_return(tenant_code text,request_id uuid,purchase uuid,operation text,explanation text,lines jsonb)
++RETURNS void LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; source purchase_accounts%ROWTYPE; prior inventory_documents%ROWTYPE;
++  draft jsonb; selected record; credit numeric:=0; owed numeric; already_returned bigint; revoke boolean:=operation='revoke';
++BEGIN
++  SELECT id INTO tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++  SELECT * INTO prior FROM inventory_documents WHERE id=request_id;
++  draft:=jsonb_build_object('purchaseId',purchase,'reason',explanation,'operation',operation,'lines',lines);
++  IF FOUND THEN
++    IF prior.distributor_id IS DISTINCT FROM tenant OR prior.kind<>'purchase_return' OR prior.details<>draft
++      THEN RAISE EXCEPTION 'Return reference was reused'; END IF;
++    RETURN;
++  END IF;
++  SELECT * INTO source FROM purchase_accounts WHERE id=purchase AND distributor_id=tenant;
++  IF NOT FOUND OR source.revoked OR operation NOT IN ('return','revoke') OR length(btrim(coalesce(explanation,'')))<3
++    THEN RAISE EXCEPTION 'Purchase is unavailable or the reason is missing'; END IF;
++  IF revoke THEN
++    IF EXISTS(SELECT 1 FROM purchase_returns WHERE purchase_id=purchase)
++      THEN RAISE EXCEPTION 'This purchase has previous returns. Return its remaining eligible units separately'; END IF;
++    SELECT jsonb_agg(jsonb_build_object('layerId',b.layer_id,'quantity',b.quantity)) INTO lines
++    FROM inventory_layer_balances b JOIN inventory_cost_layers l ON l.id=b.layer_id
++      JOIN inventory_cost_layers root ON root.id=coalesce(l.source_layer_id,l.id)
++    WHERE root.receipt_id=purchase AND b.warehouse_id=source.warehouse_id AND b.quantity>0;
++    IF coalesce((SELECT sum((j->>'quantity')::int) FROM jsonb_array_elements(lines) j),0)<>source.units
++      THEN RAISE EXCEPTION 'Revoking requires all received units in the original warehouse. Return eligible units instead'; END IF;
++  END IF;
++  IF jsonb_array_length(lines) IS NULL OR jsonb_array_length(lines)=0 OR
++     (SELECT count(DISTINCT j->>'layerId') FROM jsonb_array_elements(lines) j)<>jsonb_array_length(lines)
++    THEN RAISE EXCEPTION 'Select at least one available stock line'; END IF;
++  INSERT INTO inventory_documents(id,distributor_id,kind,warehouse_id,currency,reference,details)
++    VALUES(request_id,tenant,'purchase_return',source.warehouse_id,source.currency,'PR-'||upper(left(request_id::text,12)),draft);
++  FOR selected IN SELECT j.value AS item, b.quantity,root.receipt_id,root.id AS root_id,root.quantity_received,l.id,l.unit_cost
++    FROM jsonb_array_elements(lines) j(value)
++    LEFT JOIN inventory_cost_layers l ON l.id=(j.value->>'layerId')::uuid AND l.distributor_id=tenant
++    LEFT JOIN inventory_cost_layers root ON root.id=coalesce(l.source_layer_id,l.id)
++    LEFT JOIN inventory_layer_balances b ON b.layer_id=l.id AND b.distributor_id=tenant AND b.warehouse_id=source.warehouse_id
++  LOOP
++    IF selected.receipt_id IS DISTINCT FROM purchase OR coalesce((selected.item->>'quantity')::int,0)<1
++      OR (selected.item->>'quantity')::int>coalesce(selected.quantity,0) THEN RAISE EXCEPTION 'Return quantity exceeds available units from this receipt'; END IF;
++    SELECT coalesce(sum(-g.quantity_delta),0) INTO already_returned FROM inventory_ledger g
++      JOIN inventory_cost_layers layer ON layer.distributor_id=g.distributor_id AND layer.id=g.layer_id
++      WHERE g.distributor_id=tenant AND coalesce(layer.source_layer_id,layer.id)=selected.root_id
++        AND (g.document_id=request_id OR EXISTS(SELECT 1 FROM purchase_returns r WHERE r.id=g.document_id AND r.purchase_id=purchase));
++    IF already_returned+(selected.item->>'quantity')::int>selected.quantity_received
++      THEN RAISE EXCEPTION 'Returned units cannot exceed the original receipt quantity'; END IF;
++    credit:=credit+(selected.item->>'quantity')::int*selected.unit_cost;
++    INSERT INTO inventory_ledger(distributor_id,document_id,warehouse_id,layer_id,quantity_delta)
++      VALUES(tenant,request_id,source.warehouse_id,selected.id,-(selected.item->>'quantity')::int);
++  END LOOP;
++  owed:=greatest(0,source.paid-source.refund_due-(source.total-source.credit-credit));
++  INSERT INTO purchase_returns VALUES(request_id,tenant,purchase,revoke,explanation,credit,owed);
++  UPDATE inventory_documents SET result=jsonb_build_object('credit',credit,'refundDue',owed) WHERE id=request_id;
++END $$;
++
++CREATE FUNCTION assign_stock_expiry(tenant_code text,request_id uuid,warehouse uuid,lines jsonb)
++RETURNS void LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; currency_code text; prior inventory_documents%ROWTYPE; draft jsonb; entry jsonb; source record; batch_key uuid; new_layer uuid;
++  units integer; label text; expiry_date date; expiry_time time;
++BEGIN
++  SELECT id,currency INTO tenant,currency_code FROM distributors WHERE code=tenant_code FOR UPDATE;
++  draft:=jsonb_build_object('items',lines,'warehouseId',warehouse);
++  SELECT * INTO prior FROM inventory_documents WHERE id=request_id;
++  IF FOUND THEN
++    IF prior.distributor_id IS DISTINCT FROM tenant OR prior.kind<>'expiry_assignment' OR prior.details<>draft
++      THEN RAISE EXCEPTION 'Assignment reference was reused'; END IF;
++    RETURN;
++  END IF;
++  IF NOT EXISTS(SELECT 1 FROM warehouses WHERE distributor_id=tenant AND id=warehouse AND active)
++    OR coalesce(jsonb_array_length(lines),0) NOT BETWEEN 1 AND 100 THEN RAISE EXCEPTION 'Select a warehouse and stock lines'; END IF;
++  INSERT INTO inventory_documents(id,distributor_id,kind,warehouse_id,currency,reference,details)
++    VALUES(request_id,tenant,'expiry_assignment',warehouse,currency_code,'EXP-'||upper(left(request_id::text,12)),draft);
++  FOR entry IN SELECT value FROM jsonb_array_elements(lines) LOOP
++    units:=(entry->>'quantity')::int;
++    expiry_date:=(entry->>'expiryDate')::date;
++    expiry_time:=(entry->>'expiryTime')::time;
++    label:=coalesce(nullif(btrim(entry->>'lot'),''),'EXP-'||upper(left(gen_random_uuid()::text,12)));
++    SELECT l.*,b.medicine_id,b.held,b.selling_price,balances.quantity INTO source
++    FROM inventory_cost_layers l JOIN inventory_batches b ON b.id=l.batch_id
++    JOIN inventory_layer_balances balances ON balances.distributor_id=tenant AND balances.layer_id=l.id AND balances.warehouse_id=warehouse
++    WHERE l.distributor_id=tenant AND l.id=(entry->>'layerId')::uuid AND l.receipt_id<>request_id;
++    IF NOT FOUND OR coalesce(units,0)<1 OR units>source.quantity OR expiry_date IS NULL
++      THEN RAISE EXCEPTION 'Expiry assignment exceeds available stock or is missing an expiry date'; END IF;
++    INSERT INTO inventory_batches(distributor_id,medicine_id,lot_number,expires_on,expires_time,held,selling_price)
++      VALUES(tenant,source.medicine_id,label,expiry_date,expiry_time,source.held,source.selling_price)
++      ON CONFLICT(distributor_id,medicine_id,lower(lot_number)) WHERE NOT unbatched DO NOTHING RETURNING id INTO batch_key;
++    IF batch_key IS NULL THEN
++      SELECT id INTO batch_key FROM inventory_batches WHERE distributor_id=tenant AND medicine_id=source.medicine_id
++        AND NOT unbatched AND lower(lot_number)=lower(label) AND expires_on=expiry_date AND expires_time IS NOT DISTINCT FROM expiry_time
++        AND held=source.held AND selling_price IS NOT DISTINCT FROM source.selling_price;
++      IF NOT FOUND THEN RAISE EXCEPTION 'That lot already exists with different expiry or pricing. Use a different lot label'; END IF;
++    END IF;
++    IF batch_key=source.batch_id THEN RAISE EXCEPTION 'Choose a new expiry lot for these units'; END IF;
++    INSERT INTO inventory_cost_layers(distributor_id,batch_id,receipt_id,quantity_received,unit_cost,cost_known,source_layer_id)
++      VALUES(tenant,batch_key,request_id,units,source.unit_cost,source.cost_known,coalesce(source.source_layer_id,source.id)) RETURNING id INTO new_layer;
++    INSERT INTO inventory_ledger(distributor_id,document_id,warehouse_id,layer_id,quantity_delta)
++      VALUES(tenant,request_id,warehouse,source.id,-units),(tenant,request_id,warehouse,new_layer,units);
++    batch_key:=NULL;
++  END LOOP;
++END $$;
++
++CREATE VIEW purchase_order_received_units AS
++SELECT distributor_id,order_id,medicine_id,sum(quantity)::bigint AS quantity FROM (
++  SELECT i.distributor_id,(i.details->>'orderId')::uuid AS order_id,b.medicine_id,l.quantity_received AS quantity
++  FROM inventory_documents i JOIN inventory_cost_layers l ON l.distributor_id=i.distributor_id AND l.receipt_id=i.id
++  JOIN inventory_batches b ON b.distributor_id=l.distributor_id AND b.id=l.batch_id
++  WHERE i.kind='receipt' AND i.details->>'orderId' IS NOT NULL
++  UNION ALL
++  SELECT i.distributor_id,(i.details->>'orderId')::uuid,b.medicine_id,g.quantity_delta
++  FROM purchase_returns r JOIN inventory_documents i ON i.id=r.purchase_id
++  JOIN inventory_ledger g ON g.distributor_id=r.distributor_id AND g.document_id=r.id
++  JOIN inventory_cost_layers l ON l.distributor_id=g.distributor_id AND l.id=g.layer_id
++  JOIN inventory_batches b ON b.distributor_id=l.distributor_id AND b.id=l.batch_id
++  WHERE i.details->>'orderId' IS NOT NULL
++) quantities GROUP BY distributor_id,order_id,medicine_id;
++
++CREATE OR REPLACE FUNCTION post_inventory_document(tenant_code text, request_id uuid, operation text, payload jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
++DECLARE
++    tenant distributors%ROWTYPE;
++    existing inventory_documents%ROWTYPE;
++    dispatch inventory_documents%ROWTYPE;
++    batch inventory_batches%ROWTYPE;
++    line jsonb;
++    warehouse uuid := (payload->>'warehouseId')::uuid;
++    destination uuid := (payload->>'destinationId')::uuid;
++    dispatch_key uuid := (payload->>'dispatchId')::uuid;
++    supplier uuid := (payload->>'supplierId')::uuid;
++    medicine uuid;
++    layer uuid;
++    amount integer;
++    balance bigint;
++    legacy integer;
++    purchase_order inventory_order_drafts%ROWTYPE;
++    trans record;
++    output jsonb;
++    selected_group inventory_order_templates%ROWTYPE;
++    selection jsonb;
++BEGIN
++    -- All writers acquire the distributor row first, including metadata edits.
++    SELECT * INTO tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++    IF NOT FOUND THEN RAISE EXCEPTION 'Distributor unavailable'; END IF;
++    SELECT * INTO existing FROM inventory_documents WHERE id=request_id;
++    IF FOUND THEN
++        IF existing.distributor_id<>tenant.id OR existing.kind<>operation OR (existing.details<>payload AND NOT (operation='receipt' AND jsonb_strip_nulls(existing.details)=jsonb_strip_nulls(payload)))
++        THEN RAISE EXCEPTION 'Request reference was already used with different details'; END IF;
++        RETURN existing.result;
++    END IF;
++    IF operation IN ('transfer_receipt','transfer_return') THEN
++        SELECT * INTO dispatch FROM inventory_documents WHERE distributor_id=tenant.id AND id=dispatch_key AND kind='dispatch';
++        IF NOT FOUND OR EXISTS (SELECT 1 FROM inventory_documents WHERE dispatch_id=dispatch_key)
++        THEN RAISE EXCEPTION 'Dispatch unavailable or already received'; END IF;
++        warehouse := CASE WHEN operation='transfer_return' THEN dispatch.warehouse_id ELSE dispatch.destination_id END;
++    END IF;
++    IF NOT EXISTS (SELECT 1 FROM warehouses WHERE distributor_id=tenant.id AND id=warehouse AND active)
++    THEN RAISE EXCEPTION 'Warehouse is unavailable'; END IF;
++    IF operation='dispatch' AND (destination=warehouse OR NOT EXISTS (
++        SELECT 1 FROM warehouses WHERE distributor_id=tenant.id AND id=destination AND active))
++    THEN RAISE EXCEPTION 'Select a different active destination warehouse'; END IF;
++
++    IF operation='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_shipment_requests r WHERE r.id=request_id AND r.distributor_id=tenant.id AND r.state='approved' AND r.selection=payload)
++    THEN RAISE EXCEPTION 'Submit this shipment for approval first'; END IF;
++
++    INSERT INTO inventory_documents(id,distributor_id,kind,warehouse_id,destination_id,dispatch_id,currency,reference,details)
++    VALUES(request_id,tenant.id,operation,warehouse,destination,dispatch_key,tenant.currency,coalesce(payload->>'reference',''),payload);
++    output := jsonb_build_object('id',request_id);
++
++    IF operation='receipt' THEN
++        IF payload->>'orderId' IS NOT NULL THEN
++            SELECT * INTO purchase_order FROM inventory_order_drafts WHERE distributor_id=tenant.id AND id=(payload->>'orderId')::uuid;
++            IF NOT FOUND OR payload->>'mode'<>'purchase' OR purchase_order.supplier_id IS DISTINCT FROM supplier
++            THEN RAISE EXCEPTION 'The receiving supplier does not match the referenced draft order'; END IF;
++            IF EXISTS (
++                WITH incoming AS (SELECT i->>'medicineId' medicine_id, sum((i->>'quantity')::integer) AS quantity
++                    FROM jsonb_array_elements(payload->'items') i GROUP BY 1),
++                received AS (SELECT medicine_id::text AS medicine_id,quantity FROM purchase_order_received_units
++                    WHERE distributor_id=tenant.id AND order_id=purchase_order.id)
++                SELECT 1 FROM incoming n LEFT JOIN received r USING(medicine_id)
++                LEFT JOIN LATERAL (SELECT (i->>'quantity')::integer AS quantity FROM jsonb_array_elements(purchase_order.items) i
++                    WHERE i->>'medicineId'=n.medicine_id) ordered ON true
++                WHERE ordered.quantity IS NULL OR n.quantity+coalesce(r.quantity,0)>ordered.quantity
++            ) THEN RAISE EXCEPTION 'Receipt exceeds the remaining ordered quantity or includes an unordered medicine'; END IF;
++        END IF;
++        IF coalesce(btrim(payload->>'reference'),'')='' OR payload->>'mode' NOT IN ('purchase','opening','reconcile') OR jsonb_array_length(payload->'items') NOT BETWEEN 1 AND 100 OR
++           (payload->>'mode'='purchase' AND NOT (
++             (supplier IS NOT NULL AND payload->>'vendorName' IS NULL AND EXISTS(SELECT 1 FROM suppliers WHERE distributor_id=tenant.id AND id=supplier))
++             OR (supplier IS NULL AND length(btrim(coalesce(payload->>'vendorName','')))>=2 AND payload->>'orderId' IS NULL)
++           ))
++        THEN RAISE EXCEPTION 'Select a supplier and at least one receipt line'; END IF;
++        FOR line IN SELECT value FROM jsonb_array_elements(payload->'items') LOOP
++            medicine := (line->>'medicineId')::uuid;
++            amount := (line->>'quantity')::integer;
++            IF amount NOT BETWEEN 1 AND 1000000 OR NOT EXISTS(
++                SELECT 1 FROM medicines WHERE distributor_id=tenant.id AND id=medicine AND archived_at IS NULL)
++            THEN RAISE EXCEPTION 'Invalid receipt medicine or quantity'; END IF;
++            IF nullif(btrim(line->>'lot'),'') IS NULL THEN
++                batch.id := inventory_plain_batch(tenant.id, medicine);
++            ELSE
++                SELECT * INTO batch FROM inventory_batches WHERE distributor_id=tenant.id AND medicine_id=medicine
++                    AND NOT unbatched AND lower(lot_number)=lower(btrim(line->>'lot'));
++                IF FOUND THEN
++                    IF batch.expires_on<>(line->>'expiresOn')::date OR (line->>'expiresTime' IS NOT NULL AND batch.expires_time IS DISTINCT FROM (line->>'expiresTime')::time) THEN RAISE EXCEPTION 'Lot expiry conflicts with the existing record'; END IF;
++                ELSE
++                    INSERT INTO inventory_batches(distributor_id,medicine_id,lot_number,expires_on,selling_price,expires_time)
++                    VALUES(tenant.id,medicine,btrim(line->>'lot'),(line->>'expiresOn')::date,(line->>'sellingPrice')::numeric,(line->>'expiresTime')::time) RETURNING * INTO batch;
++                END IF;
++            END IF;
++            IF payload->>'mode'='opening' AND EXISTS (
++                SELECT 1 FROM medicine_warehouse_stock WHERE distributor_id=tenant.id AND medicine_id=medicine
++                  AND warehouse_id=warehouse AND available_quantity>0
++            ) THEN RAISE EXCEPTION 'Unassigned stock exists. Use the reconcile receipt type for existing stock'; END IF;
++            IF payload->>'mode'='reconcile' THEN
++                SELECT available_quantity INTO legacy FROM medicine_warehouse_stock
++                    WHERE distributor_id=tenant.id AND medicine_id=medicine AND warehouse_id=warehouse FOR UPDATE;
++                IF coalesce(legacy,0)<amount THEN RAISE EXCEPTION 'Opening quantity exceeds the unassigned legacy stock'; END IF;
++                UPDATE medicine_warehouse_stock SET available_quantity=legacy-amount,updated_at=clock_timestamp()
++                    WHERE distributor_id=tenant.id AND medicine_id=medicine AND warehouse_id=warehouse;
++            END IF;
++            INSERT INTO inventory_cost_layers(distributor_id,batch_id,receipt_id,quantity_received,unit_cost)
++                VALUES(tenant.id,batch.id,request_id,amount,(line->>'unitCost')::numeric) RETURNING id INTO layer;
++            INSERT INTO inventory_ledger(distributor_id,document_id,warehouse_id,layer_id,quantity_delta)
++                VALUES(tenant.id,request_id,warehouse,layer,amount);
++        END LOOP;
++    ELSIF operation='stock_count' THEN
++        medicine := (payload->>'medicineId')::uuid;
++        amount := (payload->>'quantity')::integer;
++        IF amount>0 THEN
++            INSERT INTO inventory_cost_layers(distributor_id,batch_id,receipt_id,quantity_received,unit_cost,cost_known)
++            VALUES(tenant.id,inventory_plain_batch(tenant.id,medicine),request_id,amount,0,false) RETURNING id INTO layer;
++            INSERT INTO inventory_ledger(distributor_id,document_id,warehouse_id,layer_id,quantity_delta)
++            VALUES(tenant.id,request_id,warehouse,layer,amount);
++        ELSE
++            PERFORM allocate_inventory_units(tenant.id,warehouse,request_id,medicine,-amount,true);
++        END IF;
++    ELSIF operation='dispatch' AND (payload->>'groupId' IS NOT NULL OR payload->'items' IS NOT NULL) THEN
++        IF payload->>'groupId' IS NOT NULL THEN
++            SELECT * INTO selected_group FROM inventory_order_templates WHERE distributor_id=tenant.id
++                AND id=(payload->>'groupId')::uuid AND kind='group' AND archived_at IS NULL;
++            IF NOT FOUND OR selected_group.updated_at IS DISTINCT FROM (payload->>'groupVersion')::timestamptz
++            THEN RAISE EXCEPTION 'This batch changed. Reload before dispatching'; END IF;
++            selection := selected_group.items;
++            output := output || jsonb_build_object('groupCode',selected_group.group_code,'groupName',selected_group.name);
++        ELSE
++            selection := payload->'items';
++            output := output || jsonb_strip_nulls(jsonb_build_object('groupCode',payload->>'groupCode','groupName',payload->>'groupName'));
++        END IF;
++        PERFORM validate_inventory_items(tenant.id,selection);
++        FOR line IN SELECT value FROM jsonb_array_elements(selection) LOOP
++            PERFORM allocate_inventory_units(tenant.id,warehouse,request_id,(line->>'medicineId')::uuid,(line->>'quantity')::integer,false);
++        END LOOP;
++    ELSIF operation IN ('adjustment','dispatch') THEN
++        layer := (payload->>'layerId')::uuid;
++        amount := (payload->>'quantity')::integer;
++        IF operation='dispatch' THEN
++            IF coalesce(amount,0)<=0 THEN RAISE EXCEPTION 'Enter a positive transfer quantity'; END IF;
++            amount := -amount;
++        END IF;
++        SELECT quantity INTO balance FROM inventory_layer_balances WHERE distributor_id=tenant.id AND warehouse_id=warehouse AND layer_id=layer;
++        IF balance IS NULL OR balance+amount<0 OR amount=0 THEN RAISE EXCEPTION 'Movement exceeds the recorded balance or has no existing receipt layer'; END IF;
++        IF payload->>'expectedQuantity' IS NOT NULL AND balance<>(payload->>'expectedQuantity')::bigint
++        THEN RAISE EXCEPTION 'This stock balance changed. Reload the form and verify the quantity again'; END IF;
++        INSERT INTO inventory_ledger(distributor_id,document_id,warehouse_id,layer_id,quantity_delta)
++            VALUES(tenant.id,request_id,warehouse,layer,amount);
++    ELSIF operation IN ('transfer_receipt','transfer_return') THEN
++        output := output || jsonb_strip_nulls(jsonb_build_object('groupCode',dispatch.result->>'groupCode','groupName',dispatch.result->>'groupName'));
++        INSERT INTO inventory_ledger(distributor_id,document_id,warehouse_id,layer_id,quantity_delta)
++            SELECT tenant.id,request_id,warehouse,g.layer_id,-g.quantity_delta FROM inventory_ledger g
++            WHERE g.distributor_id=tenant.id AND g.document_id=dispatch_key;
++    ELSIF operation='sale' THEN
++        PERFORM 1 FROM medicines m WHERE m.distributor_id=tenant.id AND m.id IN (
++            SELECT (i->>'medicineId')::uuid FROM jsonb_array_elements(payload->'items') i
++        ) ORDER BY m.id FOR SHARE;
++        output := quote_inventory_sale(tenant.id,warehouse,payload);
++        IF output->'lines' IS DISTINCT FROM payload->'quotedLines' OR output->'total' IS DISTINCT FROM payload->'quotedTotal'
++        THEN RAISE EXCEPTION 'Stock allocations or prices changed. Review a new quote'; END IF;
++        IF NOT (payload ? 'paidAmount') AND payload->>'payment'='cash' AND coalesce((payload->>'amountReceived')::numeric,-1)<(output->>'total')::numeric
++        THEN RAISE EXCEPTION 'Insufficient cash received'; END IF;
++        FOR trans IN SELECT * FROM jsonb_to_recordset(output->'lines') AS x("layerId" uuid, quantity integer, "unitPrice" numeric, revenue numeric)
++        LOOP
++            INSERT INTO inventory_ledger(distributor_id,document_id,warehouse_id,layer_id,quantity_delta,unit_selling_price,revenue)
++                VALUES(tenant.id,request_id,warehouse,trans."layerId",-trans.quantity,trans."unitPrice",trans.revenue);
++        END LOOP;
++        output := output || jsonb_build_object('id',request_id,'currency',tenant.currency);
++    ELSE
++        RAISE EXCEPTION 'Unknown inventory operation';
++    END IF;
++    UPDATE inventory_documents SET result=output WHERE id=request_id;
++    RETURN output;
++END;
++$$;
++
++CREATE OR REPLACE VIEW operations_report_entries AS
++SELECT i.id::text AS entry_id,i.id AS document_id,i.distributor_id,i.posted_at,i.currency,
++  coalesce(n.invoice_number,nullif(i.reference,''),left(i.id::text,8)) AS reference,
++  CASE WHEN i.kind='sale' THEN 'Sale' ELSE 'Credit / reversal' END AS kind,
++  w.name AS warehouse,coalesce(i.details->>'customer','') AS detail,
++  coalesce((i.result->>'net')::numeric,0) AS net,
++  CASE WHEN i.kind='sale' THEN coalesce((i.result->>'net')::numeric,0) ELSE 0 END AS sales,
++  0::numeric AS purchases,'sales'::text AS report
++FROM inventory_documents i JOIN warehouses w ON w.id=i.warehouse_id
++LEFT JOIN sale_invoice_numbers n ON n.sale_id=i.id
++WHERE i.kind IN ('sale','sale_reversal')
++UNION ALL
++SELECT i.id::text,i.id,i.distributor_id,i.posted_at,i.currency,coalesce(nullif(i.reference,''),left(i.id::text,8)),'Purchase receipt',
++       w.name,coalesce(nullif(i.details->>'vendorName',''),s.name,''),0,0,p.amount,'purchases'
++FROM inventory_documents i JOIN warehouses w ON w.id=i.warehouse_id
++LEFT JOIN suppliers s ON s.distributor_id=i.distributor_id AND s.id::text=i.details->>'supplierId'
++CROSS JOIN LATERAL (SELECT coalesce(sum(quantity_received*unit_cost),0) AS amount FROM inventory_cost_layers l
++  WHERE l.distributor_id=i.distributor_id AND l.receipt_id=i.id) p
++WHERE i.kind='receipt' AND i.details->>'mode'='purchase'
++UNION ALL
++SELECT i.id::text,i.id,i.distributor_id,i.posted_at,i.currency,i.reference,CASE WHEN r.revoked THEN 'Purchase revoked' ELSE 'Purchase return' END,
++       w.name,a.supplier,0,0,-r.amount,'purchases'
++FROM purchase_returns r JOIN inventory_documents i ON i.id=r.id JOIN warehouses w ON w.id=i.warehouse_id
++JOIN purchase_accounts a ON a.id=r.purchase_id;
++
++COMMIT;
+diff --git a/src/app/(dashboard)/customers/_directory/directory.tsx b/src/app/(dashboard)/customers/_directory/directory.tsx
+index efda402..eb10d78 100644
+--- a/src/app/(dashboard)/customers/_directory/directory.tsx
++++ b/src/app/(dashboard)/customers/_directory/directory.tsx
+@@ -8,6 +8,7 @@ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from
+ import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
+ import { mapsDirections } from "@/lib/inventory/delivery";
+ import { CustomerForm } from "./customer-form";
++import Link from "@/components/ui/feature-link";
+ import { Header,Field,inputStyle,LedgerTable,ActionLink } from "../../inventory/_ledger/ui";
+ import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
+ import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
+@@ -30,7 +31,7 @@ export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];gr
+       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>Show archived</label>
+     </div>
+     <LedgerTable title="Customer directory" columns={["Name","Type","Phone","Group","Discount","Delivery","Actions"]}
+-      rows={rows.map(c=>[<ActionLink key="profile" href={`/customers/all/${c.id}`}>{c.name}</ActionLink>,c.kind==="pharmacy"?"Pharmacy":"Individual",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
++      rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.kind==="pharmacy"?"Pharmacy":"Individual",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
+         !c.archived_at&&<Button key={c.id} size="sm" variant="outline" onClick={()=>setDraft(c)}>Edit</Button>])}/>
+     <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>
+diff --git a/src/app/(dashboard)/inventory/_ledger/actions.ts b/src/app/(dashboard)/inventory/_ledger/actions.ts
+index d850578..fc4ca9f 100644
+--- a/src/app/(dashboard)/inventory/_ledger/actions.ts
++++ b/src/app/(dashboard)/inventory/_ledger/actions.ts
+@@ -27,7 +27,7 @@ const cart = z.object({
+ });
+ const documents = {
+   receipt: { path: "/purchases/goods-received", schema: storage.extend({
+-    reference: reference.min(1), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), orderId: id.nullable().optional(),
++    reference: reference.min(1), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), vendorName:z.string().trim().min(2).max(160).nullable().optional(), orderId: id.nullable().optional(),
+     items: z.array(item.extend({ lot: z.string().trim().max(80), expiresOn: z.iso.date().nullable(), expiresTime:z.iso.time({precision:-1}).nullable().optional(),
+       unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn && (!i.expiresTime||!!i.expiresOn))).min(1).max(100),
+   }) },
+diff --git a/src/app/(dashboard)/inventory/_ledger/forms.tsx b/src/app/(dashboard)/inventory/_ledger/forms.tsx
+index 40c088b..c8edb02 100644
+--- a/src/app/(dashboard)/inventory/_ledger/forms.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/forms.tsx
+@@ -70,13 +70,14 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
+   const {submit,error,pending} = usePosting();
+   const [template,setTemplate] = useState("");
+   const [mode,setMode] = useState("purchase");
++  const [source,setSource]=useState("supplier");
+   function onSubmit(event: FormEvent<HTMLFormElement>) {
+     event.preventDefault();
+     const data = new FormData(event.currentTarget);
+     const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), times = data.getAll("expiresTime"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
+     submit(async id => {
+       const result = await saveInventoryDocument("receipt",id,{
+-        warehouseId: val(data,"warehouseId"), reference: val(data,"reference"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null,
++        warehouseId: val(data,"warehouseId"), reference: val(data,"reference"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null, vendorName:val(data,"vendorName").trim()||null,
+         items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, expiresTime: String(times[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
+       });
+       return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/purchases/goods-received/${id}`};
+@@ -88,7 +89,11 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
+       <Field label="Receipt type"><select className={inputStyle} value={mode} disabled={!!order} onChange={e => setMode(e.target.value)}>
+         <option value="purchase">Supplier receipt</option><option value="opening">New opening balance</option>
+       </select></Field>
+-      {mode === "purchase" && <Field label="Supplier"><select name="supplierId" className={inputStyle} required defaultValue={order?.supplier_id}><Options options={order ? suppliers.filter(s=>s.id===order.supplier_id) : suppliers}/></select></Field>}
++      {mode==="purchase"&&!order&&<Field label="Purchase source"><select className={inputStyle} value={source} onChange={e=>setSource(e.target.value)}>
++        <option value="supplier">Registered supplier</option><option value="vendor">Third-party vendor</option>
++      </select></Field>}
++      {mode==="purchase"&&source==="vendor"&&<Field label="Third-party vendor"><input name="vendorName" className={inputStyle} required minLength={2} maxLength={160}/></Field>}
++      {mode === "purchase" && source==="supplier" && <Field label="Supplier"><select name="supplierId" className={inputStyle} required defaultValue={order?.supplier_id}><Options options={order ? suppliers.filter(s=>s.id===order.supplier_id) : suppliers}/></select></Field>}
+       <Field label="Source document reference"><input name="reference" className={inputStyle} required maxLength={100} /></Field>
+       {!order && templates.length > 0 && <Field label="Saved item list (replaces line entries)"><select className={inputStyle} value={template} onChange={e => setTemplate(e.target.value)}><Options options={templates} /></select></Field>}
+     </div>
+diff --git a/src/app/(dashboard)/inventory/_ledger/group-forms.tsx b/src/app/(dashboard)/inventory/_ledger/group-forms.tsx
+index 4f9a53a..902dadc 100644
+--- a/src/app/(dashboard)/inventory/_ledger/group-forms.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/group-forms.tsx
+@@ -4,9 +4,10 @@ import { useState, type FormEvent } from "react";
+ import { Boxes, Plus, Trash2 } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import { CatalogSelect } from "../medicines/catalog-fields";
+-import type { OrderTemplate, TemplateItem } from "@/lib/inventory/ledger-types";
++import type { OrderTemplate, PurchaseDraft, TemplateItem } from "@/lib/inventory/ledger-types";
+ import { itemTotal } from "@/lib/inventory/group-pricing";
+ import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
++import { saveOrderChange } from "../../purchases/actions";
+ import { saveInventoryEntity } from "./actions";
+ import { usePosting } from "./forms";
+ import { QuantityInput } from "./quantity-input";
+@@ -47,7 +48,7 @@ function MedicinesInput({medicines,initial,requirePrice=false,priced=true}:{
+     })}
+     <div className="flex flex-wrap items-center justify-between gap-3">
+       <Button type="button" variant="outline" disabled={rows.length>=100} onClick={()=>{setRows([...rows,{...blank,key:sequence}]);setSequence(sequence+1);}}><Plus/> Add medicine</Button>
+-      {priced && preview!==null && <p className="text-sm font-semibold">Total {currency(preview)}</p>}
++      {priced && preview!==null && <p className="text-sm font-semibold">Grand total {currency(preview)}</p>}
+     </div>
+   </div>;
+ }
+@@ -70,7 +71,7 @@ function ListPreview({list,medicines,priced=true}:{list:OrderTemplate;medicines:
+         return [m?.name??"Unavailable medicine",`${i.quantity} ${m?.unit??""}`,
+           ...(priced?[i.unitPrice===null?"—":currency(i.unitPrice),i.unitPrice===null?"—":currency(itemTotal([i])!)]:[])];
+       })}/>
+-    {priced && <p className="text-right text-sm font-semibold">Total {total===null?"—":currency(total)}</p>}
++    {priced && <p className="text-right text-sm font-semibold">Grand total {total===null?"—":currency(total)}</p>}
+   </div>;
+ }
+ 
+@@ -99,8 +100,8 @@ export function GroupEditor({kind,list,medicines}:{kind:"group"|"template";list?
+   </form>;
+ }
+ 
+-export function OrderEntry({medicines,suppliers,lists,selected}:{
+-  medicines:GroupMedicine[];suppliers:Supplier[];lists:OrderTemplate[];selected?:string;
++export function OrderEntry({medicines,suppliers,lists,selected,order}:{
++  medicines:GroupMedicine[];suppliers:Supplier[];lists:OrderTemplate[];selected?:string;order?:PurchaseDraft;
+ }){
+   const {submit,error,pending}=usePosting();
+   const [listId,setListId]=useState(selected && lists.some(l=>l.id===selected)?selected:"manual");
+@@ -109,20 +110,20 @@ export function OrderEntry({medicines,suppliers,lists,selected}:{
+     event.preventDefault();
+     const form=new FormData(event.currentTarget);
+     submit(async id=>{
+-      const result=await saveInventoryEntity("order",id,{templateId:list?.id??null,sourceVersion:list?.version??null,
++      const result=order?await saveOrderChange({id:order.id,version:order.version,edit:{operation:"edit",reference:values(form,"reference"),supplierId:values(form,"supplierId"),items:formItems(form)}}):await saveInventoryEntity("order",id,{templateId:list?.id??null,sourceVersion:list?.version??null,
+         sourceKind:list ? list.group_code ? "group":"template" : null,reference:values(form,"reference"),supplierId:values(form,"supplierId"),items:list?[]:formItems(form)});
+-      return {error:result.error,next:`/purchases/orders/${id}`};
++      return {error:result.error,next:`/purchases/orders/${order?.id??id}`};
+     });
+   }}><fieldset disabled={pending} className="space-y-4">
+     <div className="grid gap-4 sm:grid-cols-3">
+-      <Field label="Order reference"><input className={inputStyle} name="reference" maxLength={100} required/></Field>
+-      <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
+-      <div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
++      <Field label="Order reference"><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference} required/></Field>
++      <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
++      {!order&&<div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
+         <CatalogSelect label="Add medicines from" value={listId} onChange={setListId} items={[{value:"manual",label:"Select medicines individually"},
+-          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></div>
++          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></div>}
+     </div>
+-    {list ? <ListPreview list={list} medicines={medicines}/> : <MedicinesInput medicines={medicines} requirePrice/>}
++    {list ? <ListPreview list={list} medicines={medicines}/> : <MedicinesInput medicines={medicines} initial={order?.items} requirePrice/>}
+     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+-    <Button type="submit" disabled={pending}>{pending?"Saving…":"Create purchase order"}</Button>
++    <Button type="submit" disabled={pending}>{pending?"Saving…":order?"Save changes":"Create purchase order"}</Button>
+   </fieldset></form>;
+ }
+diff --git a/src/app/(dashboard)/inventory/_ledger/ui.tsx b/src/app/(dashboard)/inventory/_ledger/ui.tsx
+index 29b027e..be6b0fc 100644
+--- a/src/app/(dashboard)/inventory/_ledger/ui.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/ui.tsx
+@@ -38,7 +38,7 @@ export function LedgerTable({ title, columns, rows }: { title: string; columns:
+     </table>
+   </div>;
+ }
+-export const movementLabels: Record<string, string> = { receipt: "Receipt", adjustment: "Adjustment", dispatch: "Transfer dispatch", transfer_receipt: "Transfer received", transfer_return: "Transfer returned", sale: "Sale", stock_count: "Stock count", sale_reversal: "Sale reversal" };
++export const movementLabels: Record<string, string> = { purchase_return:"Purchase return",expiry_assignment:"Expiry reassignment", receipt: "Receipt", adjustment: "Adjustment", dispatch: "Transfer dispatch", transfer_receipt: "Transfer received", transfer_return: "Transfer returned", sale: "Sale", stock_count: "Stock count", sale_reversal: "Sale reversal" };
+ export function MovementTable({ rows }: { rows: Movement[] }) {
+   const hasLot=rows.some(r=>r.lot);
+   const hasGroup=rows.some(r=>r.group_code);
+diff --git a/src/app/(dashboard)/inventory/expiry/assign/form.tsx b/src/app/(dashboard)/inventory/expiry/assign/form.tsx
+new file mode 100644
+index 0000000..f70805e
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/expiry/assign/form.tsx
+@@ -0,0 +1,54 @@
++"use client";
++import { useRef,useState } from "react";
++import { Plus,Trash2 } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { SearchInput } from "@/components/ui/search-input";
++import { saveStockExpiry } from "@/app/(dashboard)/purchases/actions";
++import type { Layer,Warehouse } from "@/lib/inventory/ledger-types";
++import { CatalogSelect } from "../../medicines/catalog-fields";
++import { Field,inputStyle,panelStyle } from "../../_ledger/ui";
++import { usePosting } from "../../_ledger/forms";
++
++export function AssignExpiryForm({warehouses,layers,initial}:{warehouses:Warehouse[];layers:Layer[];initial?:Layer}){
++  const [warehouse,setWarehouse]=useState(initial?.warehouse_id??warehouses[0]?.id??"");
++  const [rows,setRows]=useState([{key:0,layer:initial?.id??""}]);
++  const [search,setSearch]=useState("");
++  const next=useRef(1);
++  const {submit,error,pending}=usePosting();
++  const available=layers.filter(layer=>layer.warehouse_id===warehouse);
++  const matches=available.filter(layer=>[layer.medicine,layer.lot,layer.receipt_reference].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())));
++  return <form className={panelStyle} onSubmit={event=>{
++    event.preventDefault();const data=new FormData(event.currentTarget);
++    submit(async request=>({...await saveStockExpiry(request,{warehouse,lines:rows.map(({key,layer})=>({
++      layerId:layer,quantity:data.get(`quantity-${key}`),expiryDate:data.get(`expiry-${key}`),expiryTime:data.get(`time-${key}`)||null,lot:data.get(`lot-${key}`),
++    }))}),next:"/inventory/expiry"}));
++  }}>
++    <fieldset disabled={pending} className="space-y-4">
++      <div className="grid items-end gap-3 sm:grid-cols-2">
++        <Field label="Warehouse"><CatalogSelect label="Warehouse" value={warehouse} items={warehouses.map(w=>({value:w.id,label:w.name}))}
++          onChange={value=>{setWarehouse(value);setRows([{key:next.current++,layer:""}]);}}/></Field>
++        <SearchInput placeholder="Filter by medicine, lot, or receipt" value={search} onChange={event=>setSearch(event.target.value)}/>
++      </div>
++      <p className="text-sm text-muted-foreground">Only the units you enter move into the new expiry lot. Stock quantity and original unit cost stay the same.</p>
++      {rows.map(row=>{
++        const layer=available.find(entry=>entry.id===row.layer);
++        return <div className="space-y-3 rounded-lg border bg-background/40 p-3" key={row.key}>
++          <Field label="Medicine and source lot"><CatalogSelect label="Medicine and source lot" value={row.layer} placeholder="Choose stock"
++            items={(layer&&!matches.includes(layer)?[layer,...matches]:matches).map(entry=>({value:entry.id,label:`${entry.medicine} · ${entry.lot||"No expiry lot"} · ${entry.quantity} on hand · ${entry.receipt_reference}`}))}
++            onChange={value=>setRows(current=>current.map(r=>r.key===row.key?{...r,layer:value}:r))}/></Field>
++          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
++            <Field label="Units"><input className={inputStyle} name={`quantity-${row.key}`} type="number" min={1} max={layer?.quantity} required/></Field>
++            <Field label="Expiry date"><input className={inputStyle} name={`expiry-${row.key}`} type="date" required/></Field>
++            <Field label="Expiry time (PKT)"><input className={inputStyle} name={`time-${row.key}`} type="time"/></Field>
++            <Field label="New lot label (optional)"><input className={inputStyle} name={`lot-${row.key}`} maxLength={80}/></Field>
++          </div>
++          {rows.length>1&&<Button type="button" variant="ghost" onClick={()=>setRows(current=>current.filter(r=>r.key!==row.key))}><Trash2/>Remove row</Button>}
++        </div>;
++      })}
++      {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
++      <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={!available.length||rows.length>=100}
++        onClick={()=>{const key=next.current++;setRows(current=>[...current,{key,layer:""}]);}}><Plus/>Add stock line</Button>
++        <Button disabled={pending||!warehouse||rows.some(row=>!row.layer)}>{pending?"Assigning…":"Assign expiry"}</Button></div>
++    </fieldset>
++  </form>;
++}
+diff --git a/src/app/(dashboard)/inventory/expiry/assign/page.tsx b/src/app/(dashboard)/inventory/expiry/assign/page.tsx
+new file mode 100644
+index 0000000..cd8f8dc
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/expiry/assign/page.tsx
+@@ -0,0 +1,15 @@
++import { readLayers,readWarehouses } from "@/lib/inventory/ledger";
++import { requireInventoryProject } from "../../_ledger/page-data";
++import { Header,ActionLink } from "../../_ledger/ui";
++import { AssignExpiryForm } from "./form";
++
++export default async function Page({searchParams}:{searchParams:Promise<{lot?:string}>}){
++  await requireInventoryProject();
++  const search=await searchParams;
++  const [warehouses,layers]=await Promise.all([readWarehouses(),readLayers()]);
++  const initial=layers.find(layer=>layer.batch_id===search.lot&&Number(layer.quantity)>0&&warehouses.some(w=>w.id===layer.warehouse_id&&w.active));
++  return <main className="space-y-5"><Header title="Assign Stock Expiry" description="Choose quantities from one warehouse. Each row can have its own expiry date and time."
++    actions={<ActionLink href="/inventory/expiry">Back to expiry</ActionLink>}/>
++    <AssignExpiryForm warehouses={warehouses.filter(w=>w.active)} layers={layers.filter(l=>Number(l.quantity)>0)} initial={initial}/>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/inventory/expiry/page.tsx b/src/app/(dashboard)/inventory/expiry/page.tsx
+index 68667a8..81081c2 100644
+--- a/src/app/(dashboard)/inventory/expiry/page.tsx
++++ b/src/app/(dashboard)/inventory/expiry/page.tsx
+@@ -1,26 +1,38 @@
+-import { readBatches } from "@/lib/inventory/ledger";
++import { readBatches,readWarehouses } from "@/lib/inventory/ledger";
+ import { readExpirySettings } from "@/lib/inventory/notifications";
+ import { formatExpiryCutoff,lotExpiryStatus,expiryLevels } from "@/lib/inventory/expiry";
+ import { requireInventoryProject } from "../_ledger/page-data";
+ import { ActionLink,Header,LedgerTable } from "../_ledger/ui";
+-import { ExpiryFilter } from "./expiry-filter";
++import { CatalogSelect } from "../medicines/catalog-fields";
++import { SearchInput } from "@/components/ui/search-input";
++import { Button } from "@/components/ui/button";
++import { z } from "zod";
+ 
+-export default async function Page({searchParams}:{searchParams:Promise<{status?:string}>}) {
++export default async function Page({searchParams}:{searchParams:Promise<{status?:string;q?:string;warehouse?:string}>}) {
+   await requireInventoryProject();
+-  const [lots,settings,search]=await Promise.all([readBatches(),readExpirySettings(),searchParams]);
+-  const batches=lots.filter(lot=>Number(lot.physical)>0||Number(lot.in_transit)>0).map(lot=>({...lot,expiry:lotExpiryStatus(lot.expiry_cutoff,settings.lead_minutes)}));
++  const search=await searchParams;
++  const warehouse=z.uuid().safeParse(search.warehouse).data;
++  const q=typeof search.q==="string"?search.q.slice(0,160):"";
++  const [lots,settings,warehouses]=await Promise.all([readBatches(undefined,undefined,warehouse),readExpirySettings(),readWarehouses()]);
++  const batches=lots.filter(lot=>(Number(lot.physical)>0||Number(lot.in_transit)>0)&&[lot.medicine,lot.sku,lot.lot_number].some(value=>value.toLowerCase().includes(q.trim().toLowerCase()))).map(lot=>({...lot,expiry:lotExpiryStatus(lot.expiry_cutoff,settings.lead_minutes)}));
+   const status=typeof search.status==="string"&&Object.hasOwn(expiryLevels,search.status)?search.status:"all";
+   return <main className="space-y-5">
+-    <Header title="Expiry Management" description="Track dated lots with stock on hand or in transit. Expired lots are excluded from POS."/>
++    <Header title="Expiry Management" description="Track dated lots with stock on hand or in transit. Expired lots are excluded from POS." actions={<ActionLink primary href="/inventory/expiry/assign">Assign expiry</ActionLink>}/>
+     <div className="grid gap-3 grid-cols-2 xl:grid-cols-4">{Object.entries(expiryLevels).map(([key,level])=><section key={key} className="rounded-xl border bg-card p-4">
+       <p className={`inline-block rounded-full px-2 py-1 text-xs font-semibold ${level.tone}`}>{level.label}</p>
+       <p className="mt-2 text-xl font-bold">{batches.filter(batch=>batch.expiry.level===key).length}</p>
+     </section>)}</div>
+-    <ExpiryFilter status={status}/>
++    <form className="flex flex-wrap gap-3 rounded-xl border bg-card p-4">
++      <SearchInput className="min-w-48 flex-1" name="q" placeholder="Search by medicine, SKU, or lot" defaultValue={q}/>
++      <CatalogSelect label="Warehouse" name="warehouse" defaultValue={warehouse??"all"} items={[{value:"all",label:"All warehouses"},...warehouses.map(w=>({value:w.id,label:w.name}))]}/>
++      <CatalogSelect label="Expiry status" name="status" defaultValue={status} items={[{value:"all",label:"All expiry statuses"},...Object.entries(expiryLevels).map(([value,item])=>({value,label:item.label}))]}/>
++      <Button>Apply filters</Button>
++    </form>
+     <LedgerTable title="Batch expiry" columns={["Expiry","Status","Medicine","Lot","On hand","Saleable","In transit","Details"]}
+       rows={batches.filter(batch=>status==="all"||batch.expiry.level===status).map(batch=>[formatExpiryCutoff(batch.expiry_cutoff),
+         <span key="status" className={`rounded-full px-2 py-1 text-xs font-semibold ${batch.expiry.tone}`}>{batch.expiry.message}</span>,
+         batch.medicine,batch.lot_number,batch.physical,batch.saleable,batch.in_transit,
+-        <ActionLink key={batch.id} href={`/inventory/expiry/${batch.id}`}>View lot</ActionLink>])}/>
++        <div key={batch.id} className="flex gap-2"><ActionLink href={`/inventory/expiry/${batch.id}`}>View lot</ActionLink>
++          {Number(batch.physical)>0&&<ActionLink href={`/inventory/expiry/assign?lot=${batch.id}`}>Reassign units</ActionLink>}</div>])}/>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/actions.ts b/src/app/(dashboard)/purchases/actions.ts
+new file mode 100644
+index 0000000..61eda63
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/actions.ts
+@@ -0,0 +1,77 @@
++"use server";
++import { z } from "zod";
++import { revalidatePath } from "next/cache";
++import { developmentConnection,isDevelopment } from "@/lib/db/development";
++import { routeFeatureState } from "@/lib/features/definitions";
++import { readFeatureSettings } from "@/lib/features/settings";
++
++const id=z.uuid();
++const reason=z.string().trim().min(3).max(500);
++const quantity=z.coerce.number().int().min(1).max(1000000);
++const money=z.string().regex(/^\d{1,18}(\.\d{1,4})?$/);
++const settlement=z.object({document:id,amount:money,method:z.enum(["Cash","Bank transfer","Card","Other"]),refund:z.boolean()});
++const returned=z.object({id,operation:z.enum(["return","revoke"]),reason,lines:z.array(z.object({layerId:id,quantity})).max(150)});
++const expiry=z.object({warehouse:id,lines:z.array(z.object({layerId:id,quantity,expiryDate:z.iso.date(),
++  expiryTime:z.iso.time({precision:-1}).nullable(),lot:z.string().trim().max(80)})).min(1).max(100)});
++const order=z.object({id,version:z.string().max(80),edit:z.discriminatedUnion("operation",[
++  z.object({operation:z.literal("edit"),reference:z.string().trim().min(1).max(100),supplierId:id,
++    items:z.array(z.object({medicineId:id,quantity,unitPrice:money})).min(1).max(100)
++      .refine(items=>new Set(items.map(item=>item.medicineId)).size===items.length)}),
++  z.object({operation:z.enum(["revoke","delete"]),reason}),
++])});
++
++async function write(path:string,run:(db:ReturnType<typeof developmentConnection>)=>Promise<unknown>){
++  try{
++    if(!isDevelopment()||routeFeatureState(path,(await readFeatureSettings()).policies)!=="available")return {error:"Contact your administrator for access."};
++    await run(developmentConnection());
++    for(const section of ["/inventory","/purchases","/reports","/sales","/dashboard"])revalidatePath(section,"layout");
++    return {};
++  }catch(error){
++    const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
++    if(code==="P0001"&&error instanceof Error)return {error:error.message};
++    if(code==="23505")return {error:"That reference already exists."};
++    return {error:"Could not confirm the change. Check your connection and migration 015 before retrying.",
++      uncertain:!code||code.startsWith("08")||code==="40003"};
++  }
++}
++
++export async function savePurchaseSettlement(request:string,raw:unknown){
++  const data=settlement.safeParse(raw);
++  if(!data.success||!id.safeParse(request).success)return {error:"Enter a valid amount and payment method."};
++  const {document,amount,method,refund}=data.data;
++  return write(refund?"/purchases/returns":"/purchases/all",async({sql,distributor})=>{
++    await sql`SELECT record_purchase_settlement(${distributor},${request},${document},${amount}::numeric,${method},${refund})`;
++  });
++}
++export async function savePurchaseReturn(request:string,raw:unknown){
++  const data=returned.safeParse(raw);
++  if(!data.success||!id.safeParse(request).success)return {error:"Choose quantities and enter a reason."};
++  const entry=data.data;
++  return write(entry.operation==="revoke"?"/purchases/all":"/purchases/returns",async({sql,distributor})=>{
++    await sql`SELECT post_purchase_return(${distributor},${request},${entry.id},${entry.operation},${entry.reason},${JSON.stringify(entry.lines)}::jsonb)`;
++  });
++}
++export async function saveOrderChange(raw:unknown){
++  const data=order.safeParse(raw);
++  if(!data.success)return {error:"Check the required fields and use each medicine once."};
++  return write("/purchases/orders",async({sql,distributor})=>{
++    const {id,version,edit}=data.data;
++    await sql`SELECT change_purchase_order(${distributor},${id},${version}::timestamptz,${edit.operation},${JSON.stringify(edit)}::jsonb)`;
++  });
++}
++export async function saveStockExpiry(request:string,raw:unknown){
++  const data=expiry.safeParse(raw);
++  if(!data.success||!id.safeParse(request).success)return {error:"Choose a stock line, quantity and expiry date for each entry."};
++  return write("/inventory/expiry",async({sql,distributor})=>{
++    await sql`SELECT assign_stock_expiry(${distributor},${request},${data.data.warehouse},${JSON.stringify(data.data.lines)}::jsonb)`;
++  });
++}
++
++export async function addPurchaseSupplier(raw:unknown){
++  const name=z.string().trim().min(2).max(160).safeParse(raw);
++  if(!name.success)return {error:"Enter a supplier name."};
++  return write("/purchases/suppliers",async({sql,distributor})=>{
++    await sql`INSERT INTO suppliers(distributor_id,name) SELECT id,${name.data} FROM distributors WHERE code=${distributor}
++      ON CONFLICT(distributor_id,name) DO NOTHING`;
++  });
++}
+diff --git a/src/app/(dashboard)/purchases/all/[id]/page.tsx b/src/app/(dashboard)/purchases/all/[id]/page.tsx
+new file mode 100644
+index 0000000..a1afa09
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/all/[id]/page.tsx
+@@ -0,0 +1,42 @@
++import { notFound } from "next/navigation";
++import Link from "@/components/ui/feature-link";
++import { readPurchases,readPurchaseLines,readPurchaseHistory,readPurchaseReturns } from "@/lib/inventory/purchases";
++import { formatCurrency,formatDateTime } from "@/lib/utils";
++import { requireInventoryProject } from "../../../inventory/_ledger/page-data";
++import { ActionLink,Header,LedgerTable,panelStyle } from "../../../inventory/_ledger/ui";
++import { PurchaseChange,PurchaseSettlementForm,PurchaseStatus } from "../../purchase-controls";
++
++export default async function Page({params}:{params:Promise<{id:string}>}){
++  const {id}=await params;await requireInventoryProject(id);
++  const [[purchase],lines,available,payments,returns]=await Promise.all([
++    readPurchases(id),readPurchaseLines(id),readPurchaseLines(id,true),readPurchaseHistory(id),readPurchaseReturns(null,id),
++  ]);
++  if(!purchase)notFound();
++  const money=(value:string|number)=>formatCurrency(value,purchase.currency);
++  return <main className="space-y-5">
++    <Header title={purchase.reference} description={`${purchase.supplier} · ${purchase.warehouse} · ${formatDateTime(purchase.posted_at)}`}
++      actions={<><ActionLink href="/purchases/all">Back to purchases</ActionLink><ActionLink href={`/purchases/goods-received/${id}`}>Goods receipt</ActionLink>
++        {purchase.order_id&&<ActionLink href={`/purchases/orders/${purchase.order_id}`}>Purchase order</ActionLink>}</>}/>
++    <div className="flex flex-wrap items-center gap-3"><PurchaseStatus value={purchase.status}/>
++      <span className="text-sm text-muted-foreground">{purchase.vendor?"Third-party vendor":"Registered supplier"}</span>
++      {purchase.supplier_id&&<Link href={`/purchases/suppliers/${purchase.supplier_id}`} className="text-sm font-medium underline">Supplier profile</Link>}</div>
++    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{[
++      ["Grand total",purchase.total],["Paid",purchase.paid],["Credits",purchase.credit],["Refunds received",purchase.refunded],["Balance due",purchase.balance],
++    ].map(([label,value])=><div className="rounded-xl border bg-card p-4" key={label}><div className="text-sm text-muted-foreground">{label}</div><div className="mt-1 text-lg font-semibold">{money(value)}</div></div>)}</div>
++    <section className={panelStyle}>
++      <h2 className="font-semibold">Medicines received</h2>
++      <LedgerTable title="Medicines received" columns={["Medicine","SKU","Lot","Units","Unit cost","Line total"]}
++        rows={lines.map(line=>[line.name,line.sku,line.lot,line.units,money(line.unit_cost),money(Number(line.unit_cost)*line.units)])}/>
++      {!purchase.revoked&&<PurchaseChange id={id} lines={available} currency={purchase.currency}/>}
++    </section>
++    <section className={panelStyle}><h2 className="font-semibold">Purchase history</h2>
++      <LedgerTable title="Payments and credits" columns={["Date","Action","Status / method","Amount","Details"]} rows={[
++        [formatDateTime(purchase.posted_at),"Goods received","Posted",money(purchase.total),"—"],
++        ...payments.map(p=>[formatDateTime(p.posted_at),"Payment",p.method,money(p.amount),"—"]),
++        ...returns.map(r=>[formatDateTime(r.posted_at),r.revoked?"Revoked":"Returned",<PurchaseStatus key={r.id} value={r.status}/>,money(r.amount),
++          <Link key="return" href={`/purchases/returns/${r.id}`} className="text-primary underline">{r.reference}</Link>]),
++      ]}/>
++      {Number(purchase.balance)>0&&<PurchaseSettlementForm id={id} limit={purchase.balance}/>}
++    </section>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/all/page.tsx b/src/app/(dashboard)/purchases/all/page.tsx
+index a056fab..62d62bf 100644
+--- a/src/app/(dashboard)/purchases/all/page.tsx
++++ b/src/app/(dashboard)/purchases/all/page.tsx
+@@ -1,208 +1,44 @@
+-"use client";
+-
++import { cookies } from "next/headers";
++import { readPurchases } from "@/lib/inventory/purchases";
++import { readWarehouses } from "@/lib/inventory/ledger";
++import { formatCurrency,formatDateTime } from "@/lib/utils";
++import Link from "@/components/ui/feature-link";
+ import { SearchInput } from "@/components/ui/search-input";
+-import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+-import { useState } from "react";
+-import { cn, formatDate } from "@/lib/utils";
+ import { Button } from "@/components/ui/button";
+-import { Download, Eye, ChevronLeft, ChevronRight, Edit, Trash2 } from "lucide-react";
+-import ActionMenu from "@/components/ui/action-menu";
+-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+-import { Input } from "@/components/ui/input";
+-import { Label } from "@/components/ui/label";
+-import { toast } from "sonner";
+-
+-interface Purchase {
+-  id: string;
+-  purchaseNumber: string;
+-  supplierName: string;
+-  invoiceNumber: string;
+-  date: string;
+-  items: number;
+-  subtotal: number;
+-  tax: number;
+-  total: number;
+-  paymentStatus: string;
+-  receiveStatus: string;
+-}
+-
+-const purchasesData: Purchase[] = [
+-  { id: "1", purchaseNumber: "PUR-2024-001", supplierName: "PharmaCorp Distribution", invoiceNumber: "INV-PC-2024-001", date: "2024-12-15", items: 12, subtotal: 7727.27, tax: 772.73, total: 8500.00, paymentStatus: "paid", receiveStatus: "received" },
+-  { id: "2", purchaseNumber: "PUR-2024-002", supplierName: "GlobalMed Supply", invoiceNumber: "INV-GM-2024-002", date: "2024-12-14", items: 8, subtotal: 4727.73, tax: 472.77, total: 5200.50, paymentStatus: "partial", receiveStatus: "partial" },
+-  { id: "3", purchaseNumber: "PUR-2024-003", supplierName: "HealthFirst Pharmacy", invoiceNumber: "INV-HF-2024-003", date: "2024-12-13", items: 15, subtotal: 11181.82, tax: 1118.18, total: 12300.00, paymentStatus: "unpaid", receiveStatus: "pending" },
+-  { id: "4", purchaseNumber: "PUR-2024-004", supplierName: "MediCare Distributors", invoiceNumber: "INV-MC-2024-004", date: "2024-12-12", items: 6, subtotal: 3090.91, tax: 309.09, total: 3400.00, paymentStatus: "unpaid", receiveStatus: "pending" },
+-  { id: "5", purchaseNumber: "PUR-2024-005", supplierName: "PharmaCorp Distribution", invoiceNumber: "INV-PC-2024-005", date: "2024-12-11", items: 10, subtotal: 7090.91, tax: 709.09, total: 7800.00, paymentStatus: "paid", receiveStatus: "received" },
+-  { id: "6", purchaseNumber: "PUR-2024-006", supplierName: "GlobalMed Supply", invoiceNumber: "INV-GM-2024-006", date: "2024-12-10", items: 5, subtotal: 2272.73, tax: 227.27, total: 2500.00, paymentStatus: "paid", receiveStatus: "received" },
+-  { id: "7", purchaseNumber: "PUR-2024-007", supplierName: "NutriPharm Supplies", invoiceNumber: "INV-NP-2024-007", date: "2024-12-09", items: 8, subtotal: 4090.91, tax: 409.09, total: 4500.00, paymentStatus: "partial", receiveStatus: "received" },
+-];
+-
+-const paymentColors: Record<string, string> = {
+-  paid: "bg-success/10 text-success border-success/20",
+-  partial: "bg-warning/10 text-warning border-warning/20",
+-  unpaid: "bg-destructive/10 text-destructive border-destructive/20",
+-};
+-
+-const receiveColors: Record<string, string> = {
+-  received: "bg-success/10 text-success border-success/20",
+-  partial: "bg-warning/10 text-warning border-warning/20",
+-  pending: "bg-info/10 text-info border-info/20",
+-};
+-
+-export default function AllPurchasesPage() {
+-  const formatCurrency = useCurrencyFormatter();
+-  const [search, setSearch] = useState("");
+-  const [statusFilter, setStatusFilter] = useState("all");
+-  const [currentPage, setCurrentPage] = useState(1);
+-  const [openMenu, setOpenMenu] = useState<string | null>(null);
+-  const [viewItem, setViewItem] = useState<Purchase | null>(null);
+-  const [editItem, setEditItem] = useState<Purchase | null>(null);
+-  const [deleteItem, setDeleteItem] = useState<Purchase | null>(null);
+-  const itemsPerPage = 8;
+-
+-  const filtered = purchasesData.filter((p) => {
+-    const matchSearch =
+-      p.purchaseNumber.toLowerCase().includes(search.toLowerCase()) ||
+-      p.supplierName.toLowerCase().includes(search.toLowerCase()) ||
+-      p.invoiceNumber.toLowerCase().includes(search.toLowerCase());
+-    const matchStatus = statusFilter === "all" || p.paymentStatus === statusFilter;
+-    return matchSearch && matchStatus;
+-  });
+-
+-  const totalPages = Math.ceil(filtered.length / itemsPerPage);
+-  const paginated = filtered.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+-  const totalAmount = filtered.reduce((sum, p) => sum + p.total, 0);
+-
+-  return (
+-    <div className="space-y-6">
+-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+-        <div>
+-          <h1 className="text-2xl font-bold text-foreground">All Purchases</h1>
+-          <p className="text-muted-foreground mt-1">View and manage all purchase records ({filtered.length} purchases)</p>
+-        </div>
+-        <div className="flex gap-2">
+-          <Button variant="outline"><Download className="h-4 w-4 mr-2" /> Export</Button>
+-        </div>
+-      </div>
+-
+-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Purchases</p><p className="text-2xl font-bold text-foreground mt-1">{formatCurrency(totalAmount)}</p></div>
+-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Paid</p><p className="text-2xl font-bold text-success mt-1">{purchasesData.filter((p) => p.paymentStatus === "paid").length}</p></div>
+-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Unpaid</p><p className="text-2xl font-bold text-destructive mt-1">{purchasesData.filter((p) => p.paymentStatus === "unpaid").length}</p></div>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border p-4">
+-        <div className="flex flex-col sm:flex-row gap-3">
+-          <div className="relative flex-1">
+-            <SearchInput placeholder="Search by purchase #, supplier, or invoice..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
+-          </div>
+-          <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
+-            <option value="all">All Status</option><option value="paid">Paid</option><option value="partial">Partial</option><option value="unpaid">Unpaid</option>
+-          </select>
+-        </div>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border overflow-hidden">
+-        <div className="overflow-x-auto">
+-          <table className="w-full">
+-            <thead><tr className="border-b border-border">
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Purchase #</th>
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Supplier</th>
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3 hidden md:table-cell">Invoice</th>
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3 hidden lg:table-cell">Date</th>
+-              <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3 hidden sm:table-cell">Items</th>
+-              <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Total</th>
+-              <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Payment</th>
+-              <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3 hidden sm:table-cell">Receive</th>
+-              <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Actions</th>
+-            </tr></thead>
+-            <tbody className="divide-y divide-border">
+-              {paginated.map((p) => (
+-                <tr key={p.id} className="hover:bg-muted/30 transition-colors">
+-                  <td className="px-5 py-3.5"><span className="text-sm font-medium text-foreground">{p.purchaseNumber}</span></td>
+-                  <td className="px-5 py-3.5"><span className="text-sm text-foreground">{p.supplierName}</span></td>
+-                  <td className="px-5 py-3.5 hidden md:table-cell"><span className="text-sm font-mono text-muted-foreground">{p.invoiceNumber}</span></td>
+-                  <td className="px-5 py-3.5 hidden lg:table-cell"><span className="text-sm text-muted-foreground">{formatDate(p.date)}</span></td>
+-                  <td className="px-5 py-3.5 text-center hidden sm:table-cell"><span className="text-sm text-foreground">{p.items}</span></td>
+-                  <td className="px-5 py-3.5 text-right"><span className="text-sm font-semibold text-foreground">{formatCurrency(p.total)}</span></td>
+-                  <td className="px-5 py-3.5 text-center"><span className={cn("inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border capitalize", paymentColors[p.paymentStatus])}>{p.paymentStatus}</span></td>
+-                  <td className="px-5 py-3.5 text-center hidden sm:table-cell"><span className={cn("inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border capitalize", receiveColors[p.receiveStatus])}>{p.receiveStatus}</span></td>
+-                  <td className="px-5 py-3.5 text-right">
+-                    <ActionMenu activeMenu={openMenu} menuId={p.id} setActiveMenu={setOpenMenu} items={[
+-                      { label: "View", icon: Eye, onClick: () => setViewItem(p) },
+-                      { label: "Edit", icon: Edit, onClick: () => setEditItem(p) },
+-                      { label: "Delete", icon: Trash2, onClick: () => setDeleteItem(p), destructive: true },
+-                    ]} />
+-                  </td>
+-                </tr>
+-              ))}
+-            </tbody>
+-          </table>
+-        </div>
+-        <div className="flex items-center justify-between px-5 py-3 border-t border-border">
+-          <p className="text-sm text-muted-foreground">Showing {(currentPage - 1) * itemsPerPage + 1} to {Math.min(currentPage * itemsPerPage, filtered.length)} of {filtered.length}</p>
+-          <div className="flex items-center gap-1">
+-            <button onClick={() => setCurrentPage(Math.max(1, currentPage - 1))} disabled={currentPage === 1} className="p-2 rounded-lg hover:bg-muted disabled:opacity-50"><ChevronLeft className="h-4 w-4" /></button>
+-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
+-              <button key={page} onClick={() => setCurrentPage(page)} className={cn("w-8 h-8 rounded-lg text-sm font-medium transition-colors", currentPage === page ? "bg-accent text-accent-foreground" : "hover:bg-muted text-foreground")}>{page}</button>
+-            ))}
+-            <button onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))} disabled={currentPage === totalPages} className="p-2 rounded-lg hover:bg-muted disabled:opacity-50"><ChevronRight className="h-4 w-4" /></button>
+-          </div>
+-        </div>
+-      </div>
+-
+-      {/* View Dialog */}
+-      <Dialog open={!!viewItem} onOpenChange={() => setViewItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Purchase Details</DialogTitle></DialogHeader>
+-          {viewItem && (
+-            <div className="space-y-4">
+-              <div className="grid grid-cols-2 gap-4">
+-                <div><p className="text-xs text-muted-foreground">Purchase #</p><p className="text-sm font-semibold">{viewItem.purchaseNumber}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Supplier</p><p className="text-sm font-medium">{viewItem.supplierName}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Invoice #</p><p className="text-sm font-mono">{viewItem.invoiceNumber}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Date</p><p className="text-sm font-medium">{formatDate(viewItem.date)}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Items</p><p className="text-sm font-semibold">{viewItem.items}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Payment Status</p><p className="text-sm font-medium capitalize">{viewItem.paymentStatus}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Subtotal</p><p className="text-sm font-medium">{formatCurrency(viewItem.subtotal)}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Tax</p><p className="text-sm font-medium">{formatCurrency(viewItem.tax)}</p></div>
+-              </div>
+-              <div className="border-t border-border pt-4"><p className="text-xs text-muted-foreground">Total</p><p className="text-xl font-bold">{formatCurrency(viewItem.total)}</p></div>
+-              <DialogFooter><Button variant="outline" onClick={() => setViewItem(null)}>Close</Button></DialogFooter>
+-            </div>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Edit Dialog */}
+-      <Dialog open={!!editItem} onOpenChange={() => setEditItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Edit Purchase</DialogTitle></DialogHeader>
+-          {editItem && (
+-            <form onSubmit={(e) => { e.preventDefault(); toast.success("Purchase updated!"); setEditItem(null); }}>
+-              <div className="grid grid-cols-2 gap-4 py-4">
+-                <div><Label>Supplier</Label><Input defaultValue={editItem.supplierName} required /></div>
+-                <div><Label>Invoice #</Label><Input defaultValue={editItem.invoiceNumber} required /></div>
+-                <div><Label>Date</Label><Input type="date" defaultValue={editItem.date} required /></div>
+-                <div><Label>Total</Label><Input type="number" step="0.01" defaultValue={editItem.total} required /></div>
+-              </div>
+-              <DialogFooter><Button type="button" variant="outline" onClick={() => setEditItem(null)}>Cancel</Button><Button type="submit">Update</Button></DialogFooter>
+-            </form>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Delete Dialog */}
+-      <Dialog open={!!deleteItem} onOpenChange={() => setDeleteItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Delete Purchase</DialogTitle></DialogHeader>
+-          {deleteItem && (
+-            <div className="space-y-4">
+-              <p className="text-sm text-muted-foreground">Are you sure you want to delete <span className="font-semibold text-foreground">{deleteItem.purchaseNumber}</span>?</p>
+-              <DialogFooter><Button variant="outline" onClick={() => setDeleteItem(null)}>Cancel</Button><Button variant="destructive" onClick={() => { toast.success("Purchase deleted!"); setDeleteItem(null); }}>Delete</Button></DialogFooter>
+-            </div>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-    </div>
+-  );
++import { requireInventoryProject,pageOffset } from "../../inventory/_ledger/page-data";
++import { ActionLink,Header } from "../../inventory/_ledger/ui";
++import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
++import { PurchaseActions,PurchaseColumnsTable,PurchaseStatus } from "../purchase-controls";
++
++const columns=["Purchase","Supplier / vendor","Warehouse","Posted","Units received","Grand total","Paid","Credits","Refunded","Balance","Payment status","Actions"];
++export default async function Page({searchParams}:{searchParams:Promise<Record<string,string|undefined>>}){
++  await requireInventoryProject();
++  const search=await searchParams,offset=pageOffset(search.page);
++  const q=typeof search.q==="string"?search.q.slice(0,160):"",warehouse=search.warehouse==="all"?"":search.warehouse??"",status=search.status==="all"?"":search.status??"";
++  const selection=search.columns??(await cookies()).get("pharmadev_purchase_columns")?.value??"";
++  let selected=selection;
++  try{selected=decodeURIComponent(selection);}catch{}
++  const [data,warehouses]=await Promise.all([readPurchases(null,q,warehouse,status,null,offset),readWarehouses()]);
++  const query=new URLSearchParams({q,warehouse,status,...(selected?{columns:selected}:{})});
++  const visible=data.slice(0,50);
++  return <main className="space-y-5">
++    <Header title="All Purchases" description="Posted goods receipts, supplier credits and payment balances."
++      actions={<ActionLink href="/purchases/goods-received/new" primary>Receive goods</ActionLink>}/>
++    <form className="flex flex-wrap gap-3 rounded-xl border bg-card p-4">
++      <SearchInput className="min-w-48 flex-1" name="q" defaultValue={q} placeholder="Search reference, supplier or warehouse"/>
++      {selected&&<input type="hidden" name="columns" value={selected}/>}
++      <CatalogSelect label="Warehouse" name="warehouse" defaultValue={warehouse||"all"} items={[{value:"all",label:"All warehouses"},...warehouses.map(w=>({value:w.id,label:w.name}))]}/>
++      <CatalogSelect label="Payment status" name="status" defaultValue={status||"all"} items={[{value:"all",label:"All payment statuses"},...["Paid","Partially paid","Unpaid","Fully credited","Revoked"].map(value=>({value,label:value}))]}/>
++      <Button type="submit">Apply filters</Button>
++    </form>
++    <PurchaseColumnsTable columns={columns} query={query.toString()} selection={selected} rows={visible.map(p=>{
++      const href=`/purchases/all/${p.id}`;const money=(value:string)=>formatCurrency(value,p.currency);
++      return [<Link key="ref" className="font-semibold text-primary underline-offset-4 hover:underline" href={href}>{p.reference}</Link>,
++        <span key="supplier">{p.supplier}{p.vendor&&<span className="block text-xs text-muted-foreground">Third-party vendor</span>}</span>,
++        p.warehouse,formatDateTime(p.posted_at),p.units,money(p.total),money(p.paid),money(p.credit),money(p.refunded),money(p.balance),
++        <PurchaseStatus key="status" value={p.status}/>,<PurchaseActions key="actions" href={href} returns={!p.revoked?href+"#changes":undefined}/>];
++    })}/>
++    <div className="flex gap-2">{offset>0&&<ActionLink href={`?${query}&page=${offset/50}`}>Previous</ActionLink>}
++      {data.length>50&&<ActionLink href={`?${query}&page=${offset/50+2}`}>Next</ActionLink>}</div>
++  </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx b/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
+index 03a22d5..ef34e18 100644
+--- a/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
+@@ -1,5 +1,15 @@
+ import { DocumentDetail } from "@/app/(dashboard)/inventory/_ledger/documents";
++import { readPurchases } from "@/lib/inventory/purchases";
++import { requireInventoryProject } from "@/app/(dashboard)/inventory/_ledger/page-data";
++import { ActionLink } from "@/app/(dashboard)/inventory/_ledger/ui";
++
+ export const dynamic = "force-dynamic";
+ export default async function Page({params}:{params:Promise<{id:string}>}) {
+-  return <DocumentDetail id={(await params).id} path="/purchases/goods-received" kinds={["receipt"]}/>;
++  const {id}=await params;
++  await requireInventoryProject(id);
++  const [purchase]=await readPurchases(id);
++  return <>
++    {purchase&&<div className="mb-4 flex justify-end print:hidden"><ActionLink href={`/purchases/all/${id}`}>Purchase and payment details</ActionLink></div>}
++    <DocumentDetail id={id} path="/purchases/goods-received" kinds={["receipt"]}/>
++  </>;
+ }
+diff --git a/src/app/(dashboard)/purchases/goods-received/new/page.tsx b/src/app/(dashboard)/purchases/goods-received/new/page.tsx
+index 82f4d11..874f144 100644
+--- a/src/app/(dashboard)/purchases/goods-received/new/page.tsx
++++ b/src/app/(dashboard)/purchases/goods-received/new/page.tsx
+@@ -12,7 +12,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{order?:
+   if(order && (!z.uuid().safeParse(order).success || routeFeatureState("/purchases/orders",project.policies)!=="available")) notFound();
+   const [warehouseData,catalog,templates,orders]=await Promise.all([readWarehouses(),readCatalog(),
+     routeFeatureState("/inventory/templates",project.policies)==="available" ? readTemplates() : [], order ? readPurchaseDrafts(order) : []]);
+-  if(order && !orders[0]?.remaining.length) notFound();
++  if(order && (!orders[0]?.remaining.length||orders[0].closed_at)) notFound();
+   return <main className="space-y-5"><Header title="New Goods Receipt" actions={<ActionLink href="/purchases/goods-received">Back to receipts</ActionLink>}/>
+     <ReceiptForm medicines={catalog.medicines.map(m=>({id:m.id,name:m.name+" · "+m.sku+" · "+m.base_unit}))} suppliers={catalog.options.filter(o=>o.kind==="supplier")} warehouses={warehouseData} templates={templates} order={orders[0]}/></main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/orders/[id]/edit/page.tsx b/src/app/(dashboard)/purchases/orders/[id]/edit/page.tsx
+new file mode 100644
+index 0000000..aa4a8da
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/orders/[id]/edit/page.tsx
+@@ -0,0 +1,17 @@
++import { notFound } from "next/navigation";
++import { readCatalog } from "@/lib/inventory/catalog";
++import { readPurchaseDrafts } from "@/lib/inventory/ledger";
++import { OrderEntry } from "@/app/(dashboard)/inventory/_ledger/group-forms";
++import { requireInventoryProject } from "@/app/(dashboard)/inventory/_ledger/page-data";
++import { Header,ActionLink } from "@/app/(dashboard)/inventory/_ledger/ui";
++
++export default async function Page({params}:{params:Promise<{id:string}>}){
++  const {id}=await params;await requireInventoryProject(id);
++  const [[order],catalog]=await Promise.all([readPurchaseDrafts(id),readCatalog()]);
++  if(!order||order.closed_at||order.receipt_count)notFound();
++  return <main className="space-y-5"><Header title={`Edit ${order.reference}`} description="Update the draft quantities, unit costs and supplier."
++    actions={<ActionLink href={`/purchases/orders/${id}`}>Back to order</ActionLink>}/>
++    <OrderEntry order={order} medicines={catalog.medicines.map(m=>({id:m.id,name:m.name+" · "+m.sku,unit:m.base_unit,price:m.purchase_price}))}
++      lists={[]} suppliers={catalog.options.filter(o=>o.kind==="supplier")}/>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/orders/[id]/page.tsx b/src/app/(dashboard)/purchases/orders/[id]/page.tsx
+index 6418ed2..a4a7d10 100644
+--- a/src/app/(dashboard)/purchases/orders/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/orders/[id]/page.tsx
+@@ -1,3 +1,6 @@
++import Link from "@/components/ui/feature-link";
++import { readOrderHistory,readPurchases } from "@/lib/inventory/purchases";
++import { PurchaseChange,PurchaseStatus } from "../../purchase-controls";
+ import { notFound } from "next/navigation";
+ import { readPurchaseDrafts } from "@/lib/inventory/ledger";
+ import { readCatalog } from "@/lib/inventory/catalog";
+@@ -5,16 +8,16 @@ import { itemTotal } from "@/lib/inventory/group-pricing";
+ import { formatCurrency,formatDateTime } from "@/lib/utils";
+ import { PrintInvoice } from "@/app/(dashboard)/inventory/_ledger/print";
+ import { requireInventoryProject } from "@/app/(dashboard)/inventory/_ledger/page-data";
+-import { ActionLink,Header,LedgerTable } from "@/app/(dashboard)/inventory/_ledger/ui";
++import { ActionLink,Header,LedgerTable,panelStyle } from "@/app/(dashboard)/inventory/_ledger/ui";
+ 
+ export default async function Page({params}:{params:Promise<{id:string}>}) {
+   const {id}=await params; await requireInventoryProject(id);
+-  const [[order],catalog]=await Promise.all([readPurchaseDrafts(id),readCatalog(undefined,true)]);
++  const [[order],catalog,history,receipts]=await Promise.all([readPurchaseDrafts(id),readCatalog(undefined,true),readOrderHistory(id),readPurchases(null,"","","",null,0,id)]);
+   if(!order) notFound();
+   const money=(amount:string|null)=>amount===null?"—":formatCurrency(amount,order.currency);
+   return <main className="space-y-5"><Header title={order.reference} description={`Purchase order · ${order.supplier} · ${formatDateTime(order.created_at)}`}/>
+-    <div className="flex flex-wrap gap-2 print:hidden"><ActionLink href="/purchases/orders">Back to orders</ActionLink>
+-      <PrintInvoice label="Print purchase order"/>{order.remaining.length>0 && <ActionLink href={`/purchases/goods-received/new?order=${id}`} primary>Receive items</ActionLink>}</div>
++    <div className="flex flex-wrap gap-2 print:hidden"><ActionLink href={order.closed_at?"/purchases/orders?closed=yes":"/purchases/orders"}>Back to orders</ActionLink>
++      <PrintInvoice label="Print purchase order"/>{!order.closed_at&&!order.receipt_count&&<ActionLink href={`/purchases/orders/${id}/edit`}>Edit draft</ActionLink>}{!order.closed_at&&order.remaining.length>0 && <ActionLink href={`/purchases/goods-received/new?order=${id}`} primary>Receive items</ActionLink>}</div>
+     {order.group_code && <p className="rounded-lg bg-primary/8 p-3 text-sm"><strong>Batch {order.group_code}</strong>{order.group_name ? ` · ${order.group_name}` : ""}</p>}
+     <LedgerTable title="Purchase order lines" columns={["Medicine","SKU","Unit","Quantity","Price per unit","Line total","Remaining"]}
+       rows={order.items.map(i=>{
+@@ -22,6 +25,23 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
+         return [i.medicineName??m?.name??i.medicineId,i.sku??m?.sku??"—",i.unit??m?.base_unit??"—",
+           i.quantity,money(i.unitPrice??null),money(itemTotal([i])),order.remaining.find(r=>r.medicineId===i.medicineId)?.quantity??0];
+       })}/>
+-    <p className="text-right font-semibold">Order total {money(itemTotal(order.items))}</p>
++    <section className={panelStyle}>
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <PurchaseStatus value={order.closed_at?(order.close_action==="delete"?"Deleted":"Revoked"):order.remaining.length===0?"Received":order.receipt_count?"Part received":"Open"}/>
++        <p className="text-right font-semibold">Grand total {money(itemTotal(order.items))}</p>
++      </div>
++      {!order.closed_at&&order.remaining.length>0&&<PurchaseChange id={id} version={order.version} allowDelete={!order.receipt_count}/>}
++    </section>
++    {receipts.length>0&&<section className={panelStyle}><h2 className="font-semibold">Goods received</h2>
++      <LedgerTable title="Goods received for order" columns={["Receipt","Warehouse","Posted","Units","Total","Status"]}
++        rows={receipts.map(r=>[<Link key="receipt" href={`/purchases/all/${r.id}`} className="text-primary underline">{r.reference}</Link>,r.warehouse,
++          formatDateTime(r.posted_at),r.units,formatCurrency(r.total,r.currency),<PurchaseStatus key="status" value={r.status}/>])}/>
++    </section>}
++    <section className={panelStyle}><h2 className="font-semibold">Order history</h2>
++      <LedgerTable title="Order history" columns={["Date","Action","Reference","Total","Details"]}
++        rows={history.map(h=>[formatDateTime(h.posted_at),h.action,h.reference,money(h.total),<details key={h.posted_at} className="whitespace-normal"><summary className="cursor-pointer">View snapshot{h.reason?" and reason":""}</summary>
++          {h.reason&&<p className="my-2 text-sm">{h.reason}</p>}
++          <ul className="my-2 space-y-1">{h.items.map(line=><li key={line.medicineId}>{line.medicineName??line.sku??line.medicineId} · {line.quantity} × {money(line.unitPrice??null)}</li>)}</ul></details>])}/>
++    </section>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/orders/page.tsx b/src/app/(dashboard)/purchases/orders/page.tsx
+index 33f3516..478d661 100644
+--- a/src/app/(dashboard)/purchases/orders/page.tsx
++++ b/src/app/(dashboard)/purchases/orders/page.tsx
+@@ -1,23 +1,31 @@
+ import { readPurchaseDrafts } from "@/lib/inventory/ledger";
+ import { itemTotal } from "@/lib/inventory/group-pricing";
+ import { formatCurrency,formatDateTime } from "@/lib/utils";
++import Link from "@/components/ui/feature-link";
+ import { requireInventoryProject } from "@/app/(dashboard)/inventory/_ledger/page-data";
+ import { ActionLink,Header,LedgerTable } from "@/app/(dashboard)/inventory/_ledger/ui";
++import { SearchInput } from "@/components/ui/search-input";
++import { Button } from "@/components/ui/button";
++import { PurchaseActions,PurchaseStatus } from "../purchase-controls";
+ 
+-export default async function Page() {
+-  await requireInventoryProject();
+-  const orders=await readPurchaseDrafts();
+-  const showBatch=orders.some(o=>o.group_code);
+-  return <main className="space-y-5"><Header title="Purchase Orders" description="Review order quantities, costs and receipts."
+-    actions={<ActionLink href="/purchases/orders/new" primary>New purchase order</ActionLink>}/>
+-    <LedgerTable title="Purchase orders" columns={["Order","Supplier",...(showBatch?["Batch number"]:[]),"Created","Items","Ordered units","Remaining","Total","Status","Actions"]}
++export default async function Page({searchParams}:{searchParams:Promise<{q?:string;closed?:string}>}) {
++  await requireInventoryProject();const search=await searchParams;const q=typeof search.q==="string"?search.q.trim().slice(0,160):"";
++  const closed=search.closed==="yes";
++  const orders=(await readPurchaseDrafts()).filter(o=>Boolean(o.closed_at)===closed&&[o.reference,o.supplier,o.group_code??""].some(value=>value.toLowerCase().includes(q.toLowerCase())));
++  return <main className="space-y-5"><Header title={closed?"Closed Purchase Orders":"Purchase Orders"} description="Review order quantities, costing and goods receipts."
++    actions={<><ActionLink href={closed?"/purchases/orders":"/purchases/orders?closed=yes"}>{closed?"Current orders":"Revoked and deleted"}</ActionLink>
++      <ActionLink href="/purchases/orders/new" primary>New purchase order</ActionLink></>}/>
++    <form className="flex gap-3 rounded-xl border bg-card p-4">
++      {closed&&<input type="hidden" name="closed" value="yes"/>}<SearchInput name="q" defaultValue={q} placeholder="Search order, supplier or batch"/><Button>Search</Button>
++    </form>
++    <LedgerTable title="Purchase orders" columns={["Order","Supplier","Created","Ordered units","Remaining","Grand total","Status","Actions"]}
+       rows={orders.map(o=>{
+-        const total=itemTotal(o.items);
+-        return [o.reference,o.supplier,...(showBatch?[o.group_code??""]:[]),formatDateTime(o.created_at),o.items.length,
+-          o.items.reduce((n,i)=>n+i.quantity,0),o.remaining.reduce((n,i)=>n+i.quantity,0),
+-          total===null?"—":formatCurrency(total,o.currency),<span key="status" className="rounded-full bg-primary/8 px-2.5 py-1 text-xs font-medium text-primary">
+-            {o.remaining.length===0?"Received":o.receipt_count?"Part received":"Open"}</span>,
+-          <ActionLink key={o.id} href={`/purchases/orders/${o.id}`}>View order</ActionLink>];
++        const href=`/purchases/orders/${o.id}`,total=itemTotal(o.items);
++        const status=o.closed_at?(o.close_action==="delete"?"Deleted":"Revoked"):o.remaining.length===0?"Received":o.receipt_count?"Part received":"Open";
++        return [<Link key="order" href={href} className="font-semibold text-primary hover:underline">{o.reference}{o.group_code&&<span className="block text-xs text-muted-foreground">{o.group_code}</span>}</Link>,
++          o.supplier,formatDateTime(o.created_at),o.items.reduce((n,i)=>n+i.quantity,0),o.remaining.reduce((n,i)=>n+i.quantity,0),total===null?"—":formatCurrency(total,o.currency),
++          <PurchaseStatus key="status" value={status}/>,<PurchaseActions key="actions" href={href} edit={!o.closed_at&&!o.receipt_count?href+"/edit":undefined}
++            receive={!o.closed_at&&o.remaining.length?`/purchases/goods-received/new?order=${o.id}`:undefined} returns={!o.closed_at&&o.remaining.length?href+"#changes":undefined}/>];
+       })}/>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/purchase-controls.tsx b/src/app/(dashboard)/purchases/purchase-controls.tsx
+new file mode 100644
+index 0000000..c81e52e
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/purchase-controls.tsx
+@@ -0,0 +1,108 @@
++"use client";
++import { useRouter } from "next/navigation";
++import { useState,type FormEvent,type ReactNode } from "react";
++import { Columns3,Ellipsis,Eye,Pencil,RotateCcw } from "lucide-react";
++import Link from "@/components/ui/feature-link";
++import { Button } from "@/components/ui/button";
++import { DropdownMenu,DropdownMenuCheckboxItem,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
++import { Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle } from "@/components/ui/dialog";
++import { CatalogSelect,popupSurface } from "../inventory/medicines/catalog-fields";
++import motion from "../inventory/medicines/catalog-motion.module.css";
++import { Field,LedgerTable,inputStyle,tableTheme } from "../inventory/_ledger/ui";
++import { usePosting } from "../inventory/_ledger/forms";
++import { saveOrderChange,savePurchaseReturn,savePurchaseSettlement } from "./actions";
++import { formatCurrency } from "@/lib/utils";
++import type { PurchaseLine } from "@/lib/inventory/purchases";
++
++export function PurchaseActions({href,edit,returns,receive}:{href:string;edit?:string;returns?:string;receive?:string}){
++  return <DropdownMenu>
++    <DropdownMenuTrigger asChild><Button variant="ghost" className={tableTheme.trigger} aria-label="Purchase actions"><Ellipsis/></Button></DropdownMenuTrigger>
++    <DropdownMenuContent align="end" className={`${popupSurface} ${motion.popup}`}>
++      <DropdownMenuLabel>Purchase actions</DropdownMenuLabel>
++      <DropdownMenuItem asChild><Link href={href}><Eye/>View details</Link></DropdownMenuItem>
++      {edit&&<DropdownMenuItem asChild><Link href={edit}><Pencil/>Edit order</Link></DropdownMenuItem>}
++      {receive&&<DropdownMenuItem asChild><Link href={receive}>Receive goods</Link></DropdownMenuItem>}
++      {returns&&<DropdownMenuItem asChild><Link href={returns}><RotateCcw/>{edit||receive?"Manage order":"Return or revoke"}</Link></DropdownMenuItem>}
++    </DropdownMenuContent>
++  </DropdownMenu>;
++}
++export function PurchaseColumnsTable({columns,rows,selection,query}:{columns:string[];rows:ReactNode[][];selection:string;query:string}){
++  const router=useRouter();
++  const keys=selection?selection.split(","):columns;
++  const selected=columns.map((column,index)=>({column,index})).filter(({column,index})=>index===0||column==="Actions"||keys.includes(column));
++  return <div className="space-y-3">
++    <div className="flex justify-end"><DropdownMenu>
++      <DropdownMenuTrigger asChild><Button variant="outline"><Columns3/>Columns</Button></DropdownMenuTrigger>
++      <DropdownMenuContent className={`${popupSurface} ${motion.popup}`} align="end">
++        <DropdownMenuLabel>Visible columns</DropdownMenuLabel>
++        {columns.slice(1,-1).map(label=><DropdownMenuCheckboxItem key={label} checked={keys.includes(label)} onCheckedChange={checked=>{
++          const params=new URLSearchParams(query);
++          params.set("columns",(checked?[...keys,label]:keys.filter(key=>key!==label)).join(","));
++          document.cookie=`pharmadev_purchase_columns=${encodeURIComponent(params.get("columns")??"")}; Path=/purchases/all; Max-Age=31536000; SameSite=Lax`;
++          router.replace(`?${params}`,{scroll:false});
++        }}>{label}</DropdownMenuCheckboxItem>)}
++      </DropdownMenuContent>
++    </DropdownMenu></div>
++    <LedgerTable title="Purchases" columns={selected.map(({column})=>column)} rows={rows.map(row=>selected.map(({index})=>row[index]))}/>
++  </div>;
++}
++export function PurchaseStatus({value}:{value:string}){
++  const tone=["Paid","Received","Refunded"].includes(value)?"bg-success/10 text-success":
++    ["Revoked","Deleted","Unpaid"].includes(value)?"bg-destructive/10 text-destructive":
++    /Part|due/.test(value)?"bg-warning/10 text-warning":"bg-muted text-foreground";
++  return <span className={`rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>{value}</span>;
++}
++const reasons=["Duplicate entry","Incorrect supplier or invoice","Wrong item or quantity","Damaged or expired goods"];
++export function PurchaseChange({id,version,lines=[],currency="",allowDelete=false}:{id:string;version?:string;lines?:PurchaseLine[];currency?:string;allowDelete?:boolean}){
++  const [operation,setOperation]=useState<"return"|"revoke"|"delete"|null>(null);
++  const [reason,setReason]=useState("");
++  const {submit,error,pending}=usePosting();
++  function change(event:FormEvent<HTMLFormElement>){
++    event.preventDefault();if(!operation)return;
++    const data=new FormData(event.currentTarget);
++    submit(async request=>{
++      const next=version?"/purchases/orders?closed=yes":`/purchases/returns/${request}`;
++      const result=version?await saveOrderChange({id,version,edit:{operation,reason}}):await savePurchaseReturn(request,{
++        id,operation,reason,lines:operation==="return"?lines.map(line=>({layerId:line.id,quantity:Number(data.get(line.id))})).filter(line=>line.quantity>0):[],
++      });
++      return {...result,next};
++    });
++  }
++  return <div id="changes" className="flex flex-wrap gap-2">
++    {!version&&lines.length>0&&<Button variant="outline" onClick={()=>{setReason("");setOperation("return");}}>Return items</Button>}
++    <Button variant="outline" className="text-destructive" onClick={()=>{setReason("");setOperation("revoke");}}>{version?"Revoke order":"Revoke purchase"}</Button>
++    {version&&allowDelete&&<Button variant="ghost" className="text-destructive" onClick={()=>{setReason("");setOperation("delete");}}>Delete draft</Button>}
++    <Dialog open={!!operation} onOpenChange={open=>{if(!open&&!pending)setOperation(null);}}>
++      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
++        <DialogHeader><DialogTitle>{operation==="return"?"Return items":operation==="delete"?"Delete draft":"Revoke "+(version?"order":"purchase")}</DialogTitle>
++          <DialogDescription>{version?"The order and reason stay in its history. Posted receipts are retained.":operation==="return"?"Return units that are still in the original warehouse.":"Revoke a receipt if all its units are still in the original warehouse. A supplier credit will be posted."}</DialogDescription></DialogHeader>
++        <form className="space-y-4" onSubmit={change}>
++          {operation==="return"&&<LedgerTable title="Return quantities" columns={["Medicine","Lot","Available","Unit cost","Return quantity"]}
++            rows={lines.map(line=>[line.name,line.lot,line.available,formatCurrency(line.unit_cost,currency),
++              <input key={line.id} name={line.id} aria-label={`Return quantity for ${line.name} lot ${line.lot}`} className={`${inputStyle} w-24`} type="number" min={0} max={line.available} defaultValue={0} required/>])}/>}
++          <div className="flex flex-wrap gap-2">{reasons.map(value=><Button key={value} type="button" size="sm" variant="outline" onClick={()=>setReason(value)}>{value}</Button>)}</div>
++          <Field label="Reason"><textarea className={`${inputStyle} h-auto py-2`} rows={3} required minLength={3} maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></Field>
++          {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
++          <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={pending} onClick={()=>setOperation(null)}>Cancel</Button>
++            <Button variant={operation==="return"?"default":"destructive"} disabled={pending}>{pending?"Saving…":"Confirm "+operation}</Button></div>
++        </form>
++      </DialogContent>
++    </Dialog>
++  </div>;
++}
++
++export function PurchaseSettlementForm({id,limit,refund=false}:{id:string;limit:string;refund?:boolean}){
++  const {submit,error,pending}=usePosting();
++  return <form className="space-y-3 border-t pt-4" onSubmit={event=>{
++    event.preventDefault();const data=new FormData(event.currentTarget);
++    submit(async request=>({...await savePurchaseSettlement(request,{document:id,amount:data.get("amount"),method:data.get("method"),refund}),
++      next:`/purchases/${refund?"returns":"all"}/${id}`}));
++  }}>
++    <div className="flex flex-wrap items-end gap-3">
++      <Field label={refund?"Refund received":"Payment amount"}><input name="amount" className={inputStyle} type="number" min="0.0001" max={limit} step="0.0001" required/></Field>
++      <Field label="Method"><CatalogSelect label="Method" name="method" defaultValue="Bank transfer" items={["Bank transfer","Cash","Card","Other"].map(value=>({value,label:value}))}/></Field>
++      <Button disabled={pending}>{pending?"Recording…":refund?"Record refund":"Record payment"}</Button>
++    </div>
++    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
++  </form>;
++}
+diff --git a/src/app/(dashboard)/purchases/returns/[id]/page.tsx b/src/app/(dashboard)/purchases/returns/[id]/page.tsx
+new file mode 100644
+index 0000000..0f26c0a
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/returns/[id]/page.tsx
+@@ -0,0 +1,28 @@
++import { notFound } from "next/navigation";
++import { readPurchaseReturns,readPurchaseHistory } from "@/lib/inventory/purchases";
++import { allDocumentMovements } from "../../../inventory/_ledger/documents";
++import { formatCurrency,formatDateTime } from "@/lib/utils";
++import { requireInventoryProject } from "../../../inventory/_ledger/page-data";
++import { ActionLink,Header,LedgerTable,panelStyle } from "../../../inventory/_ledger/ui";
++import { PurchaseSettlementForm,PurchaseStatus } from "../../purchase-controls";
++
++export default async function Page({params}:{params:Promise<{id:string}>}){
++  const {id}=await params;await requireInventoryProject(id);
++  const [[returned],refunds,items]=await Promise.all([readPurchaseReturns(id),readPurchaseHistory(id),allDocumentMovements(id)]);
++  if(!returned)notFound();
++  const money=(value:string)=>formatCurrency(value,returned.currency);
++  return <main className="space-y-5">
++    <Header title={returned.reference} description={`${returned.revoked?"Purchase revocation":"Purchase return"} · ${returned.supplier}`}
++      actions={<><ActionLink href="/purchases/returns">All returns</ActionLink><ActionLink href={`/purchases/all/${returned.purchase_id}`}>Original purchase</ActionLink></>}/>
++    <section className={panelStyle}><PurchaseStatus value={returned.status}/><p>{returned.reason}</p>
++      <dl className="grid gap-3 sm:grid-cols-3">{[["Supplier credit",returned.amount],["Refund received",returned.paid],["Refund outstanding",returned.balance]].map(([label,value])=>
++        <div className="rounded-lg border p-3" key={label}><dt className="text-sm text-muted-foreground">{label}</dt><dd className="font-semibold">{money(value)}</dd></div>)}</dl>
++      <LedgerTable title="Returned medicines" columns={["Medicine","Lot","Units returned"]}
++        rows={items.map(item=>[item.medicine,item.lot||"—",Math.abs(item.delta)])}/>
++    </section>
++    <section className={panelStyle}><h2 className="font-semibold">Refund history</h2>
++      <LedgerTable title="Refunds received" columns={["Date","Method","Amount"]} rows={refunds.map(r=>[formatDateTime(r.posted_at),r.method,money(r.amount)])}/>
++      {Number(returned.balance)>0&&<PurchaseSettlementForm id={id} limit={returned.balance} refund/>}
++    </section>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/returns/page.tsx b/src/app/(dashboard)/purchases/returns/page.tsx
+index 168f52b..698d57c 100644
+--- a/src/app/(dashboard)/purchases/returns/page.tsx
++++ b/src/app/(dashboard)/purchases/returns/page.tsx
+@@ -1,227 +1,23 @@
+-"use client";
+-
++import { readPurchaseReturns } from "@/lib/inventory/purchases";
++import { formatCurrency,formatDateTime } from "@/lib/utils";
++import Link from "@/components/ui/feature-link";
+ import { SearchInput } from "@/components/ui/search-input";
+-import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+-import { useState } from "react";
+-import { cn, formatDate } from "@/lib/utils";
+ import { Button } from "@/components/ui/button";
+-import { Plus, Download, Eye, ChevronLeft, ChevronRight, Edit, Trash2 } from "lucide-react";
+-import ActionMenu from "@/components/ui/action-menu";
+-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+-import { Input } from "@/components/ui/input";
+-import { Label } from "@/components/ui/label";
+-import { Textarea } from "@/components/ui/textarea";
+-import { toast } from "sonner";
+-
+-interface PurchaseReturn {
+-  id: string;
+-  returnNumber: string;
+-  purchaseNumber: string;
+-  supplierName: string;
+-  medicineName: string;
+-  quantity: number;
+-  reason: string;
+-  refundAmount: number;
+-  status: string;
+-  date: string;
+-}
+-
+-const returnsData: PurchaseReturn[] = [
+-  { id: "1", returnNumber: "PR-2024-001", purchaseNumber: "PUR-2024-001", supplierName: "PharmaCorp Distribution", medicineName: "Amoxicillin 250mg", quantity: 20, reason: "Damaged packaging", refundAmount: 170.00, status: "approved", date: "2024-12-14" },
+-  { id: "2", returnNumber: "PR-2024-002", purchaseNumber: "PUR-2024-002", supplierName: "GlobalMed Supply", medicineName: "Paracetamol Syrup", quantity: 15, reason: "Wrong batch received", refundAmount: 75.00, status: "pending", date: "2024-12-13" },
+-  { id: "3", returnNumber: "PR-2024-003", purchaseNumber: "PUR-2024-003", supplierName: "HealthFirst Pharmacy", medicineName: "Ibuprofen 400mg", quantity: 30, reason: "Expired on delivery", refundAmount: 120.00, status: "approved", date: "2024-12-12" },
+-  { id: "4", returnNumber: "PR-2024-004", purchaseNumber: "PUR-2024-004", supplierName: "MediCare Distributors", medicineName: "Cetirizine 10mg", quantity: 10, reason: "Defective units", refundAmount: 45.00, status: "rejected", date: "2024-12-11" },
+-  { id: "5", returnNumber: "PR-2024-005", purchaseNumber: "PUR-2024-005", supplierName: "PharmaCorp Distribution", medicineName: "Metformin 500mg", quantity: 25, reason: "Excess quantity delivered", refundAmount: 250.00, status: "completed", date: "2024-12-10" },
+-];
+-
+-const statusColors: Record<string, string> = {
+-  pending: "bg-warning/10 text-warning border-warning/20",
+-  approved: "bg-info/10 text-info border-info/20",
+-  completed: "bg-success/10 text-success border-success/20",
+-  rejected: "bg-destructive/10 text-destructive border-destructive/20",
+-};
+-
+-export default function PurchaseReturnsPage() {
+-  const formatCurrency = useCurrencyFormatter();
+-  const [search, setSearch] = useState("");
+-  const [statusFilter, setStatusFilter] = useState("all");
+-  const [currentPage, setCurrentPage] = useState(1);
+-  const [openMenu, setOpenMenu] = useState<string | null>(null);
+-  const [openAdd, setOpenAdd] = useState(false);
+-  const [viewItem, setViewItem] = useState<PurchaseReturn | null>(null);
+-  const [editItem, setEditItem] = useState<PurchaseReturn | null>(null);
+-  const [deleteItem, setDeleteItem] = useState<PurchaseReturn | null>(null);
+-  const itemsPerPage = 8;
+-
+-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+-    e.preventDefault();
+-    toast.success("Return created successfully!");
+-    setOpenAdd(false);
+-  };
+-
+-  const filtered = returnsData.filter((r) => {
+-    const matchSearch =
+-      r.returnNumber.toLowerCase().includes(search.toLowerCase()) ||
+-      r.medicineName.toLowerCase().includes(search.toLowerCase()) ||
+-      r.supplierName.toLowerCase().includes(search.toLowerCase());
+-    const matchStatus = statusFilter === "all" || r.status === statusFilter;
+-    return matchSearch && matchStatus;
+-  });
+-
+-  const totalPages = Math.ceil(filtered.length / itemsPerPage);
+-  const paginated = filtered.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+-  const totalRefunds = filtered.reduce((sum, r) => sum + r.refundAmount, 0);
+-
+-  return (
+-    <div className="space-y-6">
+-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+-        <div>
+-          <h1 className="text-2xl font-bold text-foreground">Purchase Returns</h1>
+-          <p className="text-muted-foreground mt-1">Manage returned purchases and refunds ({filtered.length} returns)</p>
+-        </div>
+-        <div className="flex gap-2">
+-          <Button variant="outline"><Download className="h-4 w-4 mr-2" /> Export</Button>
+-          <Button onClick={() => setOpenAdd(true)}><Plus className="h-4 w-4 mr-2" /> New Return</Button>
+-        </div>
+-      </div>
+-
+-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Returns</p><p className="text-2xl font-bold text-foreground mt-1">{returnsData.length}</p></div>
+-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Total Refunds</p><p className="text-2xl font-bold text-success mt-1">{formatCurrency(totalRefunds)}</p></div>
+-        <div className="bg-card rounded-xl border border-border p-4"><p className="text-xs font-medium text-muted-foreground">Pending Approval</p><p className="text-2xl font-bold text-warning mt-1">{returnsData.filter((r) => r.status === "pending").length}</p></div>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border p-4">
+-        <div className="flex flex-col sm:flex-row gap-3">
+-          <div className="relative flex-1">
+-            <SearchInput placeholder="Search returns..." value={search} onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }} />
+-          </div>
+-          <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }} className="px-3 py-2.5 rounded-lg border border-border bg-background text-sm">
+-            <option value="all">All Status</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="completed">Completed</option><option value="rejected">Rejected</option>
+-          </select>
+-        </div>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border overflow-hidden">
+-        <div className="overflow-x-auto">
+-          <table className="w-full">
+-            <thead><tr className="border-b border-border">
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Return #</th>
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Medicine</th>
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3 hidden md:table-cell">Supplier</th>
+-              <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Qty</th>
+-              <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3 hidden sm:table-cell">Refund</th>
+-              <th className="text-center text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Status</th>
+-              <th className="text-left text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3 hidden lg:table-cell">Date</th>
+-              <th className="text-right text-xs font-medium text-muted-foreground uppercase tracking-wider px-5 py-3">Actions</th>
+-            </tr></thead>
+-            <tbody className="divide-y divide-border">
+-              {paginated.map((r) => (
+-                <tr key={r.id} className="hover:bg-muted/30 transition-colors">
+-                  <td className="px-5 py-3.5"><span className="text-sm font-medium text-foreground">{r.returnNumber}</span></td>
+-                  <td className="px-5 py-3.5"><div><p className="text-sm font-medium text-foreground">{r.medicineName}</p><p className="text-xs text-muted-foreground truncate max-w-[180px]">{r.reason}</p></div></td>
+-                  <td className="px-5 py-3.5 hidden md:table-cell"><span className="text-sm text-foreground">{r.supplierName}</span></td>
+-                  <td className="px-5 py-3.5 text-center"><span className="text-sm font-semibold text-foreground">{r.quantity}</span></td>
+-                  <td className="px-5 py-3.5 text-right hidden sm:table-cell"><span className="text-sm font-semibold text-success">{formatCurrency(r.refundAmount)}</span></td>
+-                  <td className="px-5 py-3.5 text-center"><span className={cn("inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border capitalize", statusColors[r.status])}>{r.status}</span></td>
+-                  <td className="px-5 py-3.5 hidden lg:table-cell"><span className="text-sm text-muted-foreground">{formatDate(r.date)}</span></td>
+-                  <td className="px-5 py-3.5 text-right">
+-                    <ActionMenu activeMenu={openMenu} menuId={r.id} setActiveMenu={setOpenMenu} items={[
+-                      { label: "View", icon: Eye, onClick: () => setViewItem(r) },
+-                      { label: "Edit", icon: Edit, onClick: () => setEditItem(r) },
+-                      { label: "Delete", icon: Trash2, onClick: () => setDeleteItem(r), destructive: true },
+-                    ]} />
+-                  </td>
+-                </tr>
+-              ))}
+-            </tbody>
+-          </table>
+-        </div>
+-        <div className="flex items-center justify-between px-5 py-3 border-t border-border">
+-          <p className="text-sm text-muted-foreground">Showing {(currentPage - 1) * itemsPerPage + 1} to {Math.min(currentPage * itemsPerPage, filtered.length)} of {filtered.length}</p>
+-          <div className="flex items-center gap-1">
+-            <button onClick={() => setCurrentPage(Math.max(1, currentPage - 1))} disabled={currentPage === 1} className="p-2 rounded-lg hover:bg-muted disabled:opacity-50"><ChevronLeft className="h-4 w-4" /></button>
+-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
+-              <button key={page} onClick={() => setCurrentPage(page)} className={cn("w-8 h-8 rounded-lg text-sm font-medium transition-colors", currentPage === page ? "bg-accent text-accent-foreground" : "hover:bg-muted text-foreground")}>{page}</button>
+-            ))}
+-            <button onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))} disabled={currentPage === totalPages} className="p-2 rounded-lg hover:bg-muted disabled:opacity-50"><ChevronRight className="h-4 w-4" /></button>
+-          </div>
+-        </div>
+-      </div>
+-
+-      {/* View Dialog */}
+-      <Dialog open={!!viewItem} onOpenChange={() => setViewItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Return Details</DialogTitle></DialogHeader>
+-          {viewItem && (
+-            <div className="space-y-4">
+-              <div className="grid grid-cols-2 gap-4">
+-                <div><p className="text-xs text-muted-foreground">Return #</p><p className="text-sm font-semibold">{viewItem.returnNumber}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Purchase #</p><p className="text-sm font-medium">{viewItem.purchaseNumber}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Supplier</p><p className="text-sm font-medium">{viewItem.supplierName}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Medicine</p><p className="text-sm font-medium">{viewItem.medicineName}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Quantity</p><p className="text-sm font-semibold">{viewItem.quantity}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Refund</p><p className="text-sm font-semibold text-success">{formatCurrency(viewItem.refundAmount)}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Date</p><p className="text-sm font-medium">{formatDate(viewItem.date)}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Status</p><p className="text-sm font-medium capitalize">{viewItem.status}</p></div>
+-              </div>
+-              <div><p className="text-xs text-muted-foreground mb-1">Reason</p><p className="text-sm bg-muted p-3 rounded-lg">{viewItem.reason}</p></div>
+-              <DialogFooter><Button variant="outline" onClick={() => setViewItem(null)}>Close</Button></DialogFooter>
+-            </div>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Edit Dialog */}
+-      <Dialog open={!!editItem} onOpenChange={() => setEditItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Edit Return</DialogTitle></DialogHeader>
+-          {editItem && (
+-            <form onSubmit={(e) => { e.preventDefault(); toast.success("Return updated!"); setEditItem(null); }}>
+-              <div className="grid grid-cols-2 gap-4 py-4">
+-                <div><Label>Medicine</Label><Input defaultValue={editItem.medicineName} required /></div>
+-                <div><Label>Quantity</Label><Input type="number" defaultValue={editItem.quantity} required /></div>
+-                <div className="col-span-2"><Label>Reason</Label><Textarea defaultValue={editItem.reason} rows={3} required /></div>
+-              </div>
+-              <DialogFooter><Button type="button" variant="outline" onClick={() => setEditItem(null)}>Cancel</Button><Button type="submit">Update</Button></DialogFooter>
+-            </form>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Delete Dialog */}
+-      <Dialog open={!!deleteItem} onOpenChange={() => setDeleteItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Delete Return</DialogTitle></DialogHeader>
+-          {deleteItem && (
+-            <div className="space-y-4">
+-              <p className="text-sm text-muted-foreground">Are you sure you want to delete <span className="font-semibold text-foreground">{deleteItem.returnNumber}</span>?</p>
+-              <DialogFooter><Button variant="outline" onClick={() => setDeleteItem(null)}>Cancel</Button><Button variant="destructive" onClick={() => { toast.success("Return deleted!"); setDeleteItem(null); }}>Delete</Button></DialogFooter>
+-            </div>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Add Dialog */}
+-      <Dialog open={openAdd} onOpenChange={setOpenAdd}>
+-        <DialogContent className="max-w-2xl">
+-          <DialogHeader><DialogTitle>Create New Return</DialogTitle></DialogHeader>
+-          <form onSubmit={handleSubmit} className="space-y-4">
+-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+-              <div className="space-y-1.5"><Label>Purchase Number</Label><Input name="purchaseNumber" required placeholder="e.g. PUR-2024-001" /></div>
+-              <div className="space-y-1.5"><Label>Supplier</Label>
+-                <select name="supplierName" className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30">
+-                  <option value="PharmaCorp Distribution">PharmaCorp Distribution</option><option value="GlobalMed Supply">GlobalMed Supply</option><option value="HealthFirst Pharmacy">HealthFirst Pharmacy</option><option value="MediCare Distributors">MediCare Distributors</option>
+-                </select>
+-              </div>
+-              <div className="space-y-1.5"><Label>Medicine Name</Label><Input name="medicineName" required placeholder="Enter medicine name" /></div>
+-              <div className="space-y-1.5"><Label>Quantity</Label><Input name="quantity" type="number" required placeholder="0" /></div>
+-            </div>
+-            <div className="space-y-1.5"><Label>Reason</Label><Textarea name="reason" rows={3} required placeholder="Enter reason for return..." /></div>
+-            <DialogFooter><Button type="button" variant="outline" onClick={() => setOpenAdd(false)}>Cancel</Button><Button type="submit">Create Return</Button></DialogFooter>
+-          </form>
+-        </DialogContent>
+-      </Dialog>
+-    </div>
+-  );
++import { requireInventoryProject,pageOffset } from "../../inventory/_ledger/page-data";
++import { ActionLink,Header,LedgerTable } from "../../inventory/_ledger/ui";
++import { PurchaseStatus } from "../purchase-controls";
++
++export default async function Page({searchParams}:{searchParams:Promise<{q?:string;page?:string}>}){
++  await requireInventoryProject();const search=await searchParams,q=search.q?.slice(0,160)??"",offset=pageOffset(search.page);
++  const rows=await readPurchaseReturns(null,null,q,offset);
++  return <main className="space-y-5"><Header title="Purchase Returns" description="Supplier credits, recorded refunds and revoked purchases."
++    actions={<ActionLink href="/purchases/all">Find a purchase to return</ActionLink>}/>
++    <form className="flex gap-3 rounded-xl border bg-card p-4"><SearchInput name="q" defaultValue={q} placeholder="Find a return, purchase, or supplier"/><Button>Search</Button></form>
++    <LedgerTable title="Purchase returns" columns={["Return","Purchase","Supplier","Posted","Reason","Credit","Refund received","Status"]}
++      rows={rows.slice(0,50).map(r=>[<Link key="return" href={`/purchases/returns/${r.id}`} className="font-semibold text-primary hover:underline">{r.reference}</Link>,
++        <Link key="purchase" href={`/purchases/all/${r.purchase_id}`} className="hover:underline">{r.purchase_reference}</Link>,r.supplier,
++        formatDateTime(r.posted_at),r.reason,formatCurrency(r.amount,r.currency),formatCurrency(r.paid,r.currency),<PurchaseStatus key="status" value={r.status}/>])}/>
++    <div className="flex gap-2">{offset>0&&<ActionLink href={`?q=${encodeURIComponent(q)}&page=${offset/50}`}>Previous</ActionLink>}
++    {rows.length>50&&<ActionLink href={`?q=${encodeURIComponent(q)}&page=${offset/50+2}`}>Next</ActionLink>}</div>
++  </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx b/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
+new file mode 100644
+index 0000000..f730bfb
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
+@@ -0,0 +1,22 @@
++import { notFound } from "next/navigation";
++import Link from "@/components/ui/feature-link";
++import { readPurchases,readSuppliers } from "@/lib/inventory/purchases";
++import { formatCurrency,formatDateTime } from "@/lib/utils";
++import { requireInventoryProject,pageOffset } from "../../../inventory/_ledger/page-data";
++import { ActionLink,Header,LedgerTable } from "../../../inventory/_ledger/ui";
++import { PurchaseStatus } from "../../purchase-controls";
++
++export default async function Page({params,searchParams}:{params:Promise<{id:string}>;searchParams:Promise<{page?:string}>}){
++  const {id}=await params;await requireInventoryProject(id);
++  const offset=pageOffset((await searchParams).page);
++  const [[supplier],purchases]=await Promise.all([readSuppliers(id),readPurchases(null,"","","",id,offset)]);
++  if(!supplier)notFound();
++  return <main className="space-y-5"><Header title={supplier.name} description={`${supplier.purchases} posted purchases · ${supplier.units} units originally received`}
++    actions={<ActionLink href="/purchases/suppliers">Back to suppliers</ActionLink>}/>
++    <LedgerTable title="Supplier purchase history" columns={["Purchase","Warehouse","Received","Units","Total","Balance","Status"]}
++      rows={purchases.slice(0,50).map(p=>[<Link key="purchase" className="font-semibold text-primary hover:underline" href={`/purchases/all/${p.id}`}>{p.reference}</Link>,
++        p.warehouse,formatDateTime(p.posted_at),p.units,formatCurrency(p.total,p.currency),formatCurrency(p.balance,p.currency),<PurchaseStatus key="status" value={p.status}/>])}/>
++    <div className="flex gap-2">{offset>0&&<ActionLink href={`?page=${offset/50}`}>Previous</ActionLink>}
++      {purchases.length>50&&<ActionLink href={`?page=${offset/50+2}`}>Next</ActionLink>}</div>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/suppliers/page.tsx b/src/app/(dashboard)/purchases/suppliers/page.tsx
+index bd1a4d7..1620492 100644
+--- a/src/app/(dashboard)/purchases/suppliers/page.tsx
++++ b/src/app/(dashboard)/purchases/suppliers/page.tsx
+@@ -1,161 +1,18 @@
+-"use client";
+-
++import { readSuppliers } from "@/lib/inventory/purchases";
++import Link from "@/components/ui/feature-link";
+ import { SearchInput } from "@/components/ui/search-input";
+-import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+-import { useState } from "react";
+ import { Button } from "@/components/ui/button";
+-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+-import { Input } from "@/components/ui/input";
+-import { Label } from "@/components/ui/label";
+-import ActionMenu from "@/components/ui/action-menu";
+-import { Plus, Eye, Edit, Trash2, Truck } from "lucide-react";
+-import { toast } from "sonner";
+-
+-interface Supplier {
+-  id: string;
+-  name: string;
+-  company: string;
+-  contactPerson: string;
+-  phone: string;
+-  email: string;
+-  city: string;
+-  balance: number;
+-  status: string;
+-}
+-
+-const suppliersData: Supplier[] = [
+-  { id: "1", name: "PharmaCorp Distribution", company: "PharmaCorp International", contactPerson: "Ahmad Hassan", phone: "+1-555-0101", email: "ahmad@pharmacorp.com", city: "New York", balance: 2500.00, status: "active" },
+-  { id: "2", name: "GlobalMed Supply", company: "GlobalMed Inc.", contactPerson: "Lisa Chen", phone: "+1-555-0102", email: "lisa@globalmed.com", city: "Los Angeles", balance: 1200.50, status: "active" },
+-  { id: "3", name: "HealthFirst Pharmacy", company: "HealthFirst Labs", contactPerson: "Mark Johnson", phone: "+1-555-0103", email: "mark@healthfirst.com", city: "Chicago", balance: 0, status: "active" },
+-  { id: "4", name: "MediCare Distributors", company: "MediCare Pharmaceuticals", contactPerson: "Sarah Williams", phone: "+1-555-0104", email: "sarah@medicare.com", city: "Houston", balance: 3400.00, status: "active" },
+-  { id: "5", name: "BioGenix Labs", company: "BioGenix Corporation", contactPerson: "David Kim", phone: "+1-555-0105", email: "david@biogenix.com", city: "San Francisco", balance: 800.00, status: "active" },
+-  { id: "6", name: "NutriPharm Supplies", company: "NutriPharm International", contactPerson: "Emma Brown", phone: "+1-555-0106", email: "emma@nutrapharm.com", city: "Miami", balance: 150.00, status: "inactive" },
+-];
+-
+-export default function SuppliersPage() {
+-  const formatCurrency = useCurrencyFormatter();
+-  const [search, setSearch] = useState("");
+-  const [openMenu, setOpenMenu] = useState<string | null>(null);
+-  const [openAdd, setOpenAdd] = useState(false);
+-  const [viewItem, setViewItem] = useState<Supplier | null>(null);
+-  const [editItem, setEditItem] = useState<Supplier | null>(null);
+-  const [deleteItem, setDeleteItem] = useState<Supplier | null>(null);
+-
+-  const filtered = suppliersData.filter((s) =>
+-    s.name.toLowerCase().includes(search.toLowerCase()) || s.contactPerson.toLowerCase().includes(search.toLowerCase())
+-  );
+-
+-  return (
+-    <div className="space-y-6">
+-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+-        <div>
+-          <h1 className="text-2xl font-bold text-foreground">Suppliers</h1>
+-          <p className="text-muted-foreground mt-1">Manage supplier directory ({filtered.length} suppliers)</p>
+-        </div>
+-        <Button onClick={() => setOpenAdd(true)}><Plus className="h-4 w-4 mr-2" /> Add Supplier</Button>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border p-4">
+-        <div className="relative">
+-          <SearchInput placeholder="Search suppliers..." value={search} onChange={(e) => setSearch(e.target.value)} />
+-        </div>
+-      </div>
+-
+-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+-        {filtered.map((supplier) => (
+-          <div key={supplier.id} className="bg-card rounded-xl border border-border p-5 hover:shadow-sm transition-shadow">
+-            <div className="flex items-start justify-between mb-3">
+-              <div className="flex items-center gap-3">
+-                <div className="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center"><Truck className="h-5 w-5 text-primary" /></div>
+-                <div><h3 className="font-semibold text-foreground">{supplier.name}</h3><p className="text-xs text-muted-foreground">{supplier.contactPerson}</p></div>
+-              </div>
+-              <ActionMenu activeMenu={openMenu} menuId={supplier.id} setActiveMenu={setOpenMenu} items={[
+-                { label: "View", icon: Eye, onClick: () => setViewItem(supplier) },
+-                { label: "Edit", icon: Edit, onClick: () => setEditItem(supplier) },
+-                { label: "Delete", icon: Trash2, onClick: () => setDeleteItem(supplier), destructive: true },
+-              ]} />
+-            </div>
+-            <div className="space-y-2 text-sm">
+-              <div className="flex justify-between"><span className="text-muted-foreground">Phone</span><span className="text-foreground">{supplier.phone}</span></div>
+-              <div className="flex justify-between"><span className="text-muted-foreground">Email</span><span className="text-foreground truncate ml-4">{supplier.email}</span></div>
+-              <div className="flex justify-between"><span className="text-muted-foreground">City</span><span className="text-foreground">{supplier.city}</span></div>
+-              <div className="flex justify-between border-t border-border pt-2"><span className="text-muted-foreground">Balance</span><span className="font-semibold text-foreground">{formatCurrency(supplier.balance)}</span></div>
+-            </div>
+-          </div>
+-        ))}
+-      </div>
+-
+-      {/* View Dialog */}
+-      <Dialog open={!!viewItem} onOpenChange={() => setViewItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Supplier Details</DialogTitle></DialogHeader>
+-          {viewItem && (
+-            <div className="space-y-4">
+-              <div className="flex items-center gap-3"><div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center"><Truck className="h-6 w-6 text-primary" /></div><div><p className="text-lg font-semibold">{viewItem.name}</p><p className="text-sm text-muted-foreground">{viewItem.company}</p></div></div>
+-              <div className="grid grid-cols-2 gap-4">
+-                <div><p className="text-xs text-muted-foreground">Contact Person</p><p className="text-sm font-medium">{viewItem.contactPerson}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Phone</p><p className="text-sm font-medium">{viewItem.phone}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Email</p><p className="text-sm font-medium">{viewItem.email}</p></div>
+-                <div><p className="text-xs text-muted-foreground">City</p><p className="text-sm font-medium">{viewItem.city}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Balance</p><p className="text-sm font-semibold">{formatCurrency(viewItem.balance)}</p></div>
+-                <div><p className="text-xs text-muted-foreground">Status</p><p className="text-sm font-medium capitalize">{viewItem.status}</p></div>
+-              </div>
+-              <DialogFooter><Button variant="outline" onClick={() => setViewItem(null)}>Close</Button></DialogFooter>
+-            </div>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Edit Dialog */}
+-      <Dialog open={!!editItem} onOpenChange={() => setEditItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Edit Supplier</DialogTitle></DialogHeader>
+-          {editItem && (
+-            <form onSubmit={(e) => { e.preventDefault(); toast.success("Supplier updated!"); setEditItem(null); }}>
+-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4">
+-                <div className="space-y-2"><Label>Name</Label><Input defaultValue={editItem.name} required /></div>
+-                <div className="space-y-2"><Label>Company</Label><Input defaultValue={editItem.company} required /></div>
+-                <div className="space-y-2"><Label>Contact Person</Label><Input defaultValue={editItem.contactPerson} required /></div>
+-                <div className="space-y-2"><Label>Phone</Label><Input defaultValue={editItem.phone} required /></div>
+-                <div className="space-y-2"><Label>Email</Label><Input type="email" defaultValue={editItem.email} required /></div>
+-                <div className="space-y-2"><Label>City</Label><Input defaultValue={editItem.city} required /></div>
+-              </div>
+-              <DialogFooter><Button type="button" variant="outline" onClick={() => setEditItem(null)}>Cancel</Button><Button type="submit">Update</Button></DialogFooter>
+-            </form>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Delete Dialog */}
+-      <Dialog open={!!deleteItem} onOpenChange={() => setDeleteItem(null)}>
+-        <DialogContent>
+-          <DialogHeader><DialogTitle>Delete Supplier</DialogTitle></DialogHeader>
+-          {deleteItem && (
+-            <div className="space-y-4">
+-              <p className="text-sm text-muted-foreground">Are you sure you want to delete <span className="font-semibold text-foreground">{deleteItem.name}</span>?</p>
+-              <DialogFooter><Button variant="outline" onClick={() => setDeleteItem(null)}>Cancel</Button><Button variant="destructive" onClick={() => { toast.success("Supplier deleted!"); setDeleteItem(null); }}>Delete</Button></DialogFooter>
+-            </div>
+-          )}
+-        </DialogContent>
+-      </Dialog>
+-
+-      {/* Add Dialog */}
+-      <Dialog open={openAdd} onOpenChange={setOpenAdd}>
+-        <DialogContent className="sm:max-w-[600px]">
+-          <DialogHeader><DialogTitle>Add Supplier</DialogTitle></DialogHeader>
+-          <form onSubmit={(e) => { e.preventDefault(); toast.success("Supplier created successfully!"); setOpenAdd(false); }}>
+-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4">
+-              <div className="space-y-2"><Label htmlFor="name">Supplier Name</Label><Input id="name" placeholder="Enter supplier name" /></div>
+-              <div className="space-y-2"><Label htmlFor="company">Company</Label><Input id="company" placeholder="Enter company name" /></div>
+-              <div className="space-y-2"><Label htmlFor="contactPerson">Contact Person</Label><Input id="contactPerson" placeholder="Enter contact person" /></div>
+-              <div className="space-y-2"><Label htmlFor="phone">Phone</Label><Input id="phone" placeholder="Enter phone number" /></div>
+-              <div className="space-y-2"><Label htmlFor="email">Email</Label><Input id="email" type="email" placeholder="Enter email address" /></div>
+-              <div className="space-y-2"><Label htmlFor="city">City</Label><Input id="city" placeholder="Enter city" /></div>
+-            </div>
+-            <DialogFooter><Button type="button" variant="outline" onClick={() => setOpenAdd(false)}>Cancel</Button><Button type="submit">Save</Button></DialogFooter>
+-          </form>
+-        </DialogContent>
+-      </Dialog>
+-    </div>
+-  );
++import { requireInventoryProject } from "../../inventory/_ledger/page-data";
++import { Header,LedgerTable } from "../../inventory/_ledger/ui";
++import { SupplierEditor } from "./supplier-editor";
++
++export default async function Page({searchParams}:{searchParams:Promise<{q?:string}>}){
++  await requireInventoryProject();const q=(await searchParams).q?.slice(0,160)??"",suppliers=await readSuppliers(null,q);
++  return <main className="space-y-5"><Header title="Suppliers" description="Find registered suppliers and review their purchase records."/>
++    <div className="grid gap-3 lg:grid-cols-2"><form className="flex items-end gap-3 rounded-xl border bg-card p-4">
++      <SearchInput name="q" defaultValue={q} placeholder="Find a supplier"/><Button>Search</Button>
++    </form><SupplierEditor/></div>
++    <LedgerTable title="Suppliers" columns={["Supplier","Posted purchases","Units originally received"]}
++      rows={suppliers.map(s=>[<Link key="supplier" className="font-semibold text-primary hover:underline" href={`/purchases/suppliers/${s.id}`}>{s.name}</Link>,s.purchases,s.units])}/>
++  </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx b/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
+new file mode 100644
+index 0000000..d45e925
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
+@@ -0,0 +1,18 @@
++"use client";
++import { useRouter } from "next/navigation";
++import { useState,useTransition } from "react";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { addPurchaseSupplier } from "../actions";
++
++export function SupplierEditor(){
++  const router=useRouter(),[pending,start]=useTransition(),[message,setMessage]=useState("");
++  return <form className="space-y-2 rounded-xl border bg-card p-4" onSubmit={event=>{
++    event.preventDefault();const form=event.currentTarget,value=new FormData(form).get("name");
++    start(async()=>{const result=await addPurchaseSupplier(value);setMessage(result.error??"Supplier saved.");if(!result.error){form.reset();router.refresh();}});
++  }}>
++    <label htmlFor="supplier-name" className="block text-sm font-semibold">Register a supplier</label>
++    <div className="flex gap-3"><Input id="supplier-name" name="name" placeholder="Supplier name" required minLength={2} maxLength={160}/><Button disabled={pending}>Save</Button></div>
++    {message&&<p className="text-sm" role="status">{message}</p>}
++  </form>;
++}
+diff --git a/src/app/(dashboard)/reports/report-filters.tsx b/src/app/(dashboard)/reports/report-filters.tsx
+index 93b92a3..94b9f91 100644
+--- a/src/app/(dashboard)/reports/report-filters.tsx
++++ b/src/app/(dashboard)/reports/report-filters.tsx
+@@ -14,6 +14,7 @@ export function SalesFilters({filters,warehouses}:{filters:SalesReportFilters;wa
+     <SearchInput aria-label="Find a sale" name="q" placeholder="Invoice, customer or reason" defaultValue={filters.query} className="min-w-44 flex-1"/>
+     <div className="min-w-40"><CatalogSelect label="Warehouse" name="warehouse" defaultValue={filters.warehouse} items={[{value:"all",label:"All warehouses"},...warehouses.map(w=>({value:w.code,label:`${w.code} · ${w.name}`}))]}/></div>
+     <div className="min-w-36"><CatalogSelect label="Entry type" name="event" defaultValue={filters.event} items={[{value:"all",label:"All entry types"},...salesEvents.map(value=>({value,label:value}))]}/></div>
++    <div className="min-w-36"><CatalogSelect label="Sort sales" name="sort" defaultValue={filters.sort} items={[{value:"latest",label:"Newest first"},{value:"earliest",label:"Oldest first"},{value:"warehouse",label:"By warehouse"}]}/></div>
+     <div className="min-w-40"><CatalogSelect label="Shipment status" name="shipment" defaultValue={filters.shipment} items={[{value:"all",label:"All shipment statuses"},...Object.entries(shipmentLabels).map(([value,label])=>({value,label}))]}/></div>
+   </>;
+ }
+diff --git a/src/app/(dashboard)/reports/report-view.tsx b/src/app/(dashboard)/reports/report-view.tsx
+index f11d5ab..07df6b2 100644
+--- a/src/app/(dashboard)/reports/report-view.tsx
++++ b/src/app/(dashboard)/reports/report-view.tsx
+@@ -22,12 +22,12 @@ export async function ReportView({kind,search}:{kind:ReportKind;search:ReportSea
+     const filters=salesFilters(search),columns=readColumnSelection(search.columns??(await cookies()).get("pharmadev-sales-report-columns")?.value);
+     const [{rows,totals},warehouses]=await Promise.all([readSalesReport(range,filters,(page-1)*pageSize,pageSize+1),readReportWarehouses()]);
+     const table=salesTable(rows.slice(0,pageSize),columns,true);
+-    for(const [key,value] of Object.entries({q:filters.query,warehouse:filters.warehouse,event:filters.event,shipment:filters.shipment,columns:columns.join(",")}))params.set(key,value);
++    for(const [key,value] of Object.entries({q:filters.query,warehouse:filters.warehouse,event:filters.event,shipment:filters.shipment,sort:filters.sort,columns:columns.join(",")}))params.set(key,value);
+     const query=params.toString(),summary=summarizeSales(totals);
+     return <main className="space-y-5">
+       <Header title="Sales Report" description="Invoices, refunds and revisions by posting date. Revenue excludes sales tax." actions={<ExportButtons path={path+"/download"} query={query}/>}/>
+       <ReportStats values={summary}/>
+-      <section className={panelStyle}><PeriodFilter key={query} path={path} range={range} extra={{columns:columns.join(",")}}>
++      <section className={panelStyle}><PeriodFilter key={query} path={path} range={range} grouped extra={{columns:columns.join(",")}}>
+         <SalesFilters filters={filters} warehouses={warehouses}/><SalesColumns current={columns} query={query}/>
+       </PeriodFilter></section>
+       <LedgerTable title="Sales report" columns={table.columns} rows={table.rows.map((row,index)=>row.map((value,column)=>
+@@ -40,7 +40,7 @@ export async function ReportView({kind,search}:{kind:ReportKind;search:ReportSea
+   const [rows,summary]=await Promise.all([readOperationRows(kind,range,(page-1)*pageSize,pageSize+1),readOperationTotals(kind,range)]);
+   const table=operationTable(kind,rows.slice(0,pageSize),true);
+   return <main className="space-y-5">
+-    <Header title={reportNames[kind]} description={kind==="purchases"?"Posted receipts and acquisition costs.":"Stock movements by warehouse and lot."} actions={<ExportButtons path={path+"/download"} query={query}/>}/>
++    <Header title={reportNames[kind]} description={kind==="purchases"?"Supplier receipts, returns and net acquisition costs.":"Stock movements by warehouse and lot."} actions={<ExportButtons path={path+"/download"} query={query}/>}/>
+     <ReportStats values={summary}/>
+     <section className={panelStyle}><PeriodFilter key={query} path={path} range={range}/></section>
+     <LedgerTable title={reportNames[kind]} columns={table.columns} rows={table.rows.map(row=>row.map(value=>value??"—"))}/>
+diff --git a/src/app/(dashboard)/sales/dispatch-card.tsx b/src/app/(dashboard)/sales/dispatch-card.tsx
+index 140f285..84888fd 100644
+--- a/src/app/(dashboard)/sales/dispatch-card.tsx
++++ b/src/app/(dashboard)/sales/dispatch-card.tsx
+@@ -18,7 +18,7 @@ export function DispatchCard({id,location:initial,canDispatch}:{id:string;locati
+       setMessage("Rider link copied.");
+     }catch(error){if(!(error instanceof Error&&error.name==="AbortError"))setMessage("Open the Google Maps link to share it.");}
+   }
+-  return <section className="space-y-3 rounded-xl border bg-card p-4">
++  return <section className="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
+     <h2 className="flex items-center gap-2 font-semibold"><MapPin className="size-4 text-primary"/>Rider dispatch</h2>
+     {location ? <>
+       <p className="text-sm text-muted-foreground">Dispatched · {location.address||`${location.lat}, ${location.lng}`}</p>
+@@ -32,8 +32,8 @@ export function DispatchCard({id,location:initial,canDispatch}:{id:string;locati
+         const result=await dispatchSale(id);
+         if(result.location)setLocation(result.location);else setMessage(result.error??"Dispatch failed.");
+       }catch{setMessage("Could not confirm dispatch.");}
+-    })}>{pending?"Preparing…":"Mark dispatched and get directions"}</Button>}
+-    {!location&&!canDispatch&&<p className="text-sm text-muted-foreground">Dispatch is available after the sale is fully paid.</p>}
++    })}>{pending?"Preparing…":"Dispatch and get directions"}</Button>}
++    {!location&&!canDispatch&&<p className="text-sm text-muted-foreground">Dispatch requires a fully paid sale with a delivery address.</p>}
+     {message&&<p role="status" className="text-sm text-muted-foreground">{message}</p>}
+   </section>;
+ }
+diff --git a/src/app/(dashboard)/sales/pos/pos-client.tsx b/src/app/(dashboard)/sales/pos/pos-client.tsx
+index d70f1d3..50ec428 100644
+--- a/src/app/(dashboard)/sales/pos/pos-client.tsx
++++ b/src/app/(dashboard)/sales/pos/pos-client.tsx
+@@ -89,6 +89,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+   const searchRef = useRef<HTMLInputElement>(null);
+   const videoRef = useRef<HTMLVideoElement>(null);
+   const streamRef = useRef<MediaStream | null>(null);
++  const [cartPage,setCartPage]=useState(0);
+   const [cart, setCart] = useState<CartItem[]>([]);
+   const [search, setSearch] = useState("");
+   const [selectedCategory, setSelectedCategory] = useState("All");
+@@ -326,12 +327,13 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+     finally { inFlight.current=false; setBusy(false); }
+   };
+ 
++  const cartIndex=Math.min(cartPage,Math.max(0,cart.length-1));
+   return (
+-    <div inert={busy} className="flex flex-col lg:flex-row gap-4 lg:gap-5 min-h-[calc(100vh-8rem)]">
++    <div inert={busy} className="flex flex-col gap-4 lg:flex-row lg:gap-5 lg:h-[calc(100dvh-7rem)] xl:h-[calc(100dvh-8rem)]">
+       {/* Left: Products */}
+-      {!paying && <div className="flex-1 flex flex-col min-w-0">
++      {!paying && <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+         {/* Search & Quick Actions Bar */}
+-        <div className="bg-card rounded-2xl border border-border p-4 mb-4">
++        <div className="bg-card shrink-0 rounded-2xl border border-border p-3 mb-3">
+           {/* Camera Scanner */}
+           {isScanning && (
+             <div className="mb-3 relative rounded-xl overflow-hidden border border-accent/30 bg-black">
+@@ -411,7 +413,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+         </div>
+ 
+         {/* Product Grid */}
+-        <div className="flex-1 overflow-y-auto scrollbar-thin">
++        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin p-1 max-lg:max-h-[60dvh]">
+           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+             {filteredMedicines.map((med) => {
+               const inCart = cart.find((c) => c.id === med.id);
+@@ -467,7 +469,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+ 
+       {/* Order and payment steps */}
+       <div className={cn("w-full shrink-0 flex flex-col self-start bg-card rounded-2xl border border-border",
+-        paying ? "mx-auto max-w-xl" : "lg:w-[400px] xl:w-[420px] lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]")}>
++        paying ? "mx-auto max-w-xl" : "lg:w-[400px] xl:w-[420px]")}>
+         <nav aria-label="Checkout steps" className="grid grid-cols-2 gap-2 border-b px-4 py-3 text-sm">
+           <span aria-current={!paying?"step":undefined} className={cn("rounded-lg px-3 py-2",!paying?"bg-primary/10 font-semibold text-primary":"text-muted-foreground")}>1. Order</span>
+           <span aria-current={paying?"step":undefined} className={cn("rounded-lg px-3 py-2",paying?"bg-primary/10 font-semibold text-primary":"text-muted-foreground")}>2. Payment</span>
+@@ -517,9 +519,9 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+         </div>
+ 
+         {/* Cart Items */}
+-        <div className="flex-1 overflow-y-auto p-4 space-y-2 scrollbar-thin">
++        <div className="p-3 space-y-2">
+           {cart.length === 0 ? (
+-            <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
++            <div className="flex flex-col items-center justify-center py-5 text-muted-foreground">
+               <div className="w-20 h-20 rounded-2xl bg-muted/50 flex items-center justify-center mb-4">
+                 <ShoppingCart className="h-10 w-10 opacity-25" />
+               </div>
+@@ -527,7 +529,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+               <p className="text-xs mt-1 text-center">Click on products to add them<br />to the current order</p>
+             </div>
+           ) : (
+-            cart.map((item) => (
++            cart.slice(cartIndex,cartIndex+1).map((item) => (
+               <div key={item.id} className="group p-3 rounded-xl bg-muted/30 border border-border/50 hover:border-border transition-colors">
+                 <div className="flex items-start gap-3">
+                   {imagesEnabled && <div className="w-11 h-11 rounded-lg overflow-hidden bg-muted shrink-0">
+@@ -568,6 +570,11 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+               </div>
+             ))
+           )}
++          {cart.length>1&&<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
++            <Button size="sm" variant="ghost" disabled={cartIndex===0} onClick={()=>setCartPage(cartIndex-1)}>Previous</Button>
++            <span aria-live="polite">Item {cartIndex+1} of {cart.length}</span>
++            <Button size="sm" variant="ghost" disabled={cartIndex===cart.length-1} onClick={()=>setCartPage(cartIndex+1)}>Next</Button>
++          </div>}
+         </div>
+ 
+           <div className="grid gap-3 rounded-b-2xl border-t p-4">
+diff --git a/src/app/(dashboard)/sales/sale-detail.tsx b/src/app/(dashboard)/sales/sale-detail.tsx
+index bd23fe8..518e511 100644
+--- a/src/app/(dashboard)/sales/sale-detail.tsx
++++ b/src/app/(dashboard)/sales/sale-detail.tsx
+@@ -64,13 +64,17 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
+           <div key={label} className={`flex justify-between gap-3 ${label==="Original total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
+       </dl>
+     </section>}
+-    {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} paid={Number(sale.balance)===0} editable={canEdit}/>}
++    {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
++      {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} paid={Number(sale.balance)===0} editable={canEdit}/>}
++      <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
++        {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
++      canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0&&["pending","dispatched"].includes(sale.shipment_status??"")}/>}
++      </div>
++    </section>}
+     {(sale.replacement_id||sale.revised_from)&&<section className={panelStyle}><h2 className="font-semibold">Invoice history</h2>
+       {sale.replacement_id&&<ActionLink href={`/sales/invoices/${sale.replacement_id}`}>View replacement invoice</ActionLink>}
+       {sale.revised_from&&<ActionLink href={`/sales/invoices/${sale.revised_from}`}>View original invoice</ActionLink>}
+     </section>}
+-    {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
+-      canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0&&["pending","dispatched"].includes(sale.shipment_status??"")}/>}
+     {refunds.length>0&&<section className={panelStyle}>
+       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Refund history</h2>
+         <ActionLink href={`/sales/returns?sale=${id}`}>All credit notes</ActionLink></div>
+diff --git a/src/app/(dashboard)/sales/shipment-status-form.tsx b/src/app/(dashboard)/sales/shipment-status-form.tsx
+index e17398d..f33c434 100644
+--- a/src/app/(dashboard)/sales/shipment-status-form.tsx
++++ b/src/app/(dashboard)/sales/shipment-status-form.tsx
+@@ -14,14 +14,14 @@ export function ShipmentStatusForm({id,status,paid,editable}:{id:string;status:s
+   const router=useRouter();
+   const current=shipmentLabels[status as keyof typeof shipmentLabels]??"Pending shipment";
+   const choices=status==="walk_in"||status==="delivered"?[]:status==="picked_up"?["delivered"]:status==="dispatched"?(paid?["picked_up"]:[]):status==="collection"?["pending"]:["collection",...(paid?["picked_up"]:[])];
+-  return <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
+-    <div className="flex items-center gap-3"><Truck className="size-4" aria-hidden/><div><h2 className="text-sm font-semibold">Shipment</h2><p className="text-sm text-muted-foreground">{current}</p></div></div>
+-    {editable&&choices.length>0&&<div className="flex flex-wrap items-center gap-2">
++  return <div className="flex flex-wrap items-center justify-between gap-3 gap-y-4 p-4 sm:p-5">
++    <div className="flex items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Truck className="size-4" aria-hidden/></span><div><h2 className="text-sm font-semibold">Shipment</h2><p className="text-sm text-muted-foreground">{current}</p></div></div>
++    {editable&&choices.length>0&&<div className="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-2 sm:w-auto sm:min-w-72">
+       <CatalogSelect label="Change shipment status" value={target||"none"} onChange={setTarget} items={[{value:"none",label:"Change status"},...choices.map(value=>({value,label:shipmentLabels[value as keyof typeof shipmentLabels]}))]}/>
+       <Button disabled={pending||!choices.includes(target)} onClick={()=>start(async()=>{
+         const error=await setShipmentStatus(id,target);
+         if(error)toast.error(error);else{setTarget("");router.refresh();toast.success("Shipment updated.");}
+-      })}>Update</Button>
++      })}>Update status</Button>
+     </div>}
+   </div>;
+ }
+diff --git a/src/app/api/expiry-email/route.ts b/src/app/api/expiry-email/route.ts
+index 591ccc7..4ae1379 100644
+--- a/src/app/api/expiry-email/route.ts
++++ b/src/app/api/expiry-email/route.ts
+@@ -30,6 +30,19 @@ export async function POST(request:Request) {
+     settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock")?readStockNotices(settings.repeat_minutes,connection):[],
+   ]);
+   const notices=[...expiry,...stock];
++  const test=new URL(request.url).searchParams.get("test")==="1";
++  if(test){
++    if(!(settings.enabled&&available("expiry_email_alerts")&&routeAvailable("/inventory/expiry"))&&
++       !(settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock")))
++      return Response.json({state:"disabled"});
++    try{
++      const transport=typeof mail.options==="string"?nodemailer.createTransport(mail.options):nodemailer.createTransport(mail.options);
++      await transport.sendMail({from:mail.sender,to:settings.recipient,subject:"PharmaDev test email",
++        text:notices.length?notices.map(notice=>`${notice.title} — ${notice.message}`).join("\n"):
++          "PharmaDev sent this test email successfully. There are no active inventory alerts right now."});
++      return Response.json({state:"test-sent",notices:notices.length});
++    }catch{return Response.json({state:"delivery-unconfirmed"},{status:502});}
++  }
+   if(!notices.length)return Response.json({state:"no-alerts"});
+   const attempt=randomUUID();
+   const [claimed]=await sql`INSERT INTO workspace_alert_email_attempts(distributor_id,attempt,attempted_at)
+diff --git a/src/components/ui/period-filter.tsx b/src/components/ui/period-filter.tsx
+index ed37f3e..fd41526 100644
+--- a/src/components/ui/period-filter.tsx
++++ b/src/components/ui/period-filter.tsx
+@@ -6,9 +6,10 @@ import { ReportDatePicker } from "./report-date-picker";
+ import { CatalogSelect } from "@/app/(dashboard)/inventory/medicines/catalog-fields";
+ import { periods,type TimeRange } from "@/lib/business-period";
+ 
+-export function PeriodFilter({range,path,defaultOrder,extra,customerChoices,customer="all",showAll=true,children}:{range:TimeRange;path:string;defaultOrder?:string;extra?:Record<string,string>;customerChoices?:{value:string;label:string}[];customer?:string;showAll?:boolean;children?:ReactNode}) {
++export function PeriodFilter({range,path,defaultOrder,extra,customerChoices,customer="all",showAll=true,children,grouped=false}:{range:TimeRange;path:string;defaultOrder?:string;extra?:Record<string,string>;customerChoices?:{value:string;label:string}[];customer?:string;showAll?:boolean;children?:ReactNode;grouped?:boolean}) {
+   const [selected,setSelected]=useState<string>(range.key);
+-  return <form action={path} method="get" className="flex flex-wrap items-end gap-3">
++  return <form action={path} method="get" className={grouped?"space-y-4":"flex flex-wrap items-end gap-3"}>
++    <div className={grouped?"flex flex-wrap items-end gap-3":"contents"}>
+     {Object.entries(extra??{}).map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}
+     <label className="grid min-w-36 gap-1.5 text-xs font-semibold text-muted-foreground">Period
+       <CatalogSelect label="Period" name="period" value={selected} onChange={setSelected}
+@@ -26,7 +27,10 @@ export function PeriodFilter({range,path,defaultOrder,extra,customerChoices,cust
+       <CatalogSelect label="Date order" name="order" defaultValue={defaultOrder}
+         items={[{value:"desc",label:"Newest first"},{value:"asc",label:"Oldest first"}]}/>
+     </label>}
+-    {children}
+-    <Button type="submit" variant="outline"><CalendarDays/>Apply</Button>
++    </div>
++    <div className={grouped?"flex flex-wrap items-end gap-3 border-t pt-4":"contents"}>
++      {children}
++      <Button type="submit" variant={grouped?"default":"outline"}><CalendarDays/>{grouped?"Apply filters":"Apply"}</Button>
++    </div>
+   </form>;
+ }
+diff --git a/src/config/navigation.ts b/src/config/navigation.ts
+index 3156cef..4c46dd2 100644
+--- a/src/config/navigation.ts
++++ b/src/config/navigation.ts
+@@ -112,6 +112,7 @@ export const navigation: NavItem[] = [
+       { title: "All Customers", href: "/customers/all", icon: Users },
+       { title: "Customer Groups", href: "/customers/groups", icon: UserCheck },
+       { title: "Transactions", href: "/customers/transactions", icon: CreditCard },
++      { title: "Customer History", href: "/customers/all/history", icon: History },
+     ],
+   },
+   {
+diff --git a/src/lib/features/definitions.ts b/src/lib/features/definitions.ts
+index 0afdcff..3ac8f95 100644
+--- a/src/lib/features/definitions.ts
++++ b/src/lib/features/definitions.ts
+@@ -14,6 +14,7 @@ type Feature = {
+ };
+ 
+ const special: Record<string, Partial<Feature>> = {
++  "/customers/all/history": { key:"customer_change_history",parent:"route_customers_all",description:"Review customer profile changes and lifecycle audit." },
+   "/inventory/medicines": { key: "medicine_catalog" },
+   "/inventory/medicine-history": { key: "medicine_history", initial: { enabled: true, hidden: true } },
+   "/inventory/stock": { key: "stock_management", label: "Stock Levels management" },
+@@ -34,8 +35,7 @@ export const featureGroups = navigation.filter(({ href }) => href !== "/dashboar
+     description:"Show recurring low and out-of-stock alerts in PharmaDev."});
+   if (item.href === "/customers") children.push({key:"customer_profile_images",label:"Customer profile images",parent:"route_customers_all",description:"Allow profile pictures and pharmacy logos."},{key:"customer_public_statements",label:"Public statement links",parent:"route_customers_all",
+     description:"Allow 30-day read-only links to customer statement snapshots."},{key:"customer_delivery_locations",label:"Delivery locations",parent:routeFeature({href:"/customers/all",title:"All Customers"},feature.key).key,
+-    description:"Save delivery addresses and map coordinates."},{key:"customer_change_history",label:"Customer change history",parent:"route_customers_all",
+-    path:"/customers/all/history",description:"Review changes to customer profiles and locations."});
++    description:"Save delivery addresses and map coordinates."});
+   if (item.href === "/sales") children.push({key:"rider_dispatch",label:"Rider dispatch",parent:feature.key,description:"Create Google Maps links for paid deliveries."});
+   if (item.href === "/inventory") children.push({
+     key: "medicine_images", label: "Medicine images", parent: "medicine_catalog",
+diff --git a/src/lib/inventory/ledger-types.ts b/src/lib/inventory/ledger-types.ts
+index c0b16c3..5ca21e4 100644
+--- a/src/lib/inventory/ledger-types.ts
++++ b/src/lib/inventory/ledger-types.ts
+@@ -13,4 +13,4 @@ export type SaleQuote = {
+   lines: { layerId: string; name: string; lot: string; quantity: number; unitPrice: string; revenue: string }[];
+   net: string; tax: string; total: string; cost: string | null; profit: string | null;
+ };
+-export type PurchaseDraft = { group_code: string | null; group_name: string | null; currency: string; id: string; supplier_id: string; supplier: string; reference: string; items: TemplateItem[]; remaining: TemplateItem[]; created_at: string; receipt_count: number };
++export type PurchaseDraft = { version:string; closed_at:string|null; close_action:"revoke"|"delete"|null; group_code: string | null; group_name: string | null; currency: string; id: string; supplier_id: string; supplier: string; reference: string; items: TemplateItem[]; remaining: TemplateItem[]; created_at: string; receipt_count: number };
+diff --git a/src/lib/inventory/ledger.ts b/src/lib/inventory/ledger.ts
+index c84fd99..6d90719 100644
+--- a/src/lib/inventory/ledger.ts
++++ b/src/lib/inventory/ledger.ts
+@@ -18,7 +18,7 @@ export async function readWarehouses() {
+   ` as Warehouse[];
+ }
+ 
+-export async function readBatches(id?: string,connection=developmentConnection()) {
++export async function readBatches(id?: string,connection=developmentConnection(),warehouse?:string) {
+   const { sql, distributor } = connection;
+   return await sql`
+     SELECT b.id, b.medicine_id, m.name AS medicine, m.sku, b.lot_number,b.expires_on::text,b.expires_time::text,b.expiry_cutoff::text,b.selling_price::text,
+@@ -30,13 +30,13 @@ export async function readBatches(id?: string,connection=developmentConnection()
+     LEFT JOIN LATERAL (SELECT sum(s.quantity) AS physical,
+              sum(s.quantity) FILTER (WHERE m.status='active' AND m.archived_at IS NULL AND NOT b.held AND b.expiry_cutoff > now() AND w.active) AS saleable
+       FROM inventory_layer_balances s JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(s.distributor_id,s.layer_id)
+-      JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id) WHERE l.distributor_id=d.id AND l.batch_id=b.id) p ON true
++      JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id) WHERE l.distributor_id=d.id AND l.batch_id=b.id AND (${warehouse??null}::uuid IS NULL OR s.warehouse_id=${warehouse??null}::uuid)) p ON true
+     LEFT JOIN LATERAL (SELECT sum(l.quantity_received) AS received,min(l.unit_cost) AS cost_min,max(l.unit_cost) AS cost_max
+       FROM inventory_cost_layers l WHERE l.distributor_id=d.id AND l.batch_id=b.id) c ON true
+     LEFT JOIN LATERAL (SELECT sum(-g.quantity_delta) AS in_transit
+       FROM inventory_documents a JOIN inventory_ledger g ON (g.distributor_id,g.document_id)=(a.distributor_id,a.id)
+       JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
+-      WHERE a.distributor_id=d.id AND a.kind='dispatch' AND l.batch_id=b.id AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id)) t ON true
++      WHERE a.distributor_id=d.id AND a.kind='dispatch' AND l.batch_id=b.id AND (${warehouse??null}::uuid IS NULL OR a.destination_id=${warehouse??null}::uuid) AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id)) t ON true
+     WHERE d.code=${distributor} AND NOT b.unbatched AND (${id ?? null}::uuid IS NULL OR b.id=${id ?? null}::uuid)
+     ORDER BY b.expiry_cutoff,m.name,b.lot_number
+   ` as Batch[];
+@@ -61,7 +61,7 @@ export async function readLayers(batchId?: string) {
+ export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean }) {
+   const { sql, distributor } = developmentConnection();
+   return await sql`
+-    SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,supplier.name AS supplier,nullif(a.details->>'customer','') AS customer,
++    SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,coalesce(nullif(a.details->>'vendorName',''),supplier.name) AS supplier,nullif(a.details->>'customer','') AS customer,
+       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
+       a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,number.archive_reason,
+       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
+@@ -136,17 +136,13 @@ export async function readSalesTotals(warehouseId?: string) {
+ 
+ export async function readPurchaseDrafts(id?: string) {
+   const {sql,distributor}=developmentConnection();
+-  const rows=await sql`SELECT o.id,o.group_code,o.group_name,coalesce(o.currency,d.currency) AS currency,o.supplier_id,s.name AS supplier,o.reference,o.items::text,o.created_at::text, received.quantities::text AS received,
++  const rows=await sql`SELECT o.id,o.group_code,o.group_name,coalesce(o.currency,d.currency) AS currency,o.supplier_id,s.name AS supplier,o.reference,o.items::text,o.created_at::text,o.updated_at::text AS version,o.closed_at::text,o.close_action, received.quantities::text AS received,
+       (SELECT count(*)::int FROM inventory_documents a WHERE a.distributor_id=o.distributor_id AND a.kind='receipt' AND a.details->>'orderId'=o.id::text) AS receipt_count
+     FROM inventory_order_drafts o JOIN distributors d ON d.id=o.distributor_id
+     JOIN suppliers s ON (s.distributor_id,s.id)=(o.distributor_id,o.supplier_id)
+     LEFT JOIN LATERAL (
+-      SELECT jsonb_object_agg(q.medicine_id,q.quantity) AS quantities FROM (
+-        SELECT i->>'medicineId' AS medicine_id,sum((i->>'quantity')::integer) AS quantity
+-        FROM inventory_documents a CROSS JOIN LATERAL jsonb_array_elements(a.details->'items') i
+-        WHERE a.distributor_id=o.distributor_id AND a.kind='receipt' AND a.details->>'orderId'=o.id::text
+-        GROUP BY 1
+-      ) q
++      SELECT jsonb_object_agg(q.medicine_id,q.quantity) AS quantities FROM purchase_order_received_units q
++      WHERE q.distributor_id=o.distributor_id AND q.order_id=o.id
+     ) received ON true
+     WHERE d.code=${distributor} AND (${id??null}::uuid IS NULL OR o.id=${id??null}::uuid) ORDER BY o.created_at DESC`;
+   return rows.map(({items,received,...row})=>{
+diff --git a/src/lib/inventory/purchases.ts b/src/lib/inventory/purchases.ts
+new file mode 100644
+index 0000000..ac5efe1
+--- /dev/null
++++ b/src/lib/inventory/purchases.ts
+@@ -0,0 +1,76 @@
++import "server-only";
++import {developmentConnection} from "@/lib/db/development";
++
++export async function readPurchases(id:string|null=null,q="",warehouse="",status="",supplier:string|null=null,offset=0,order:string|null=null){
++  const {sql,distributor}=developmentConnection();
++  return await sql`WITH accounts AS (
++    SELECT a.*,w.name AS warehouse,
++      greatest(0,a.total-a.credit-a.paid+a.refund_due) AS balance,
++      CASE WHEN a.revoked THEN 'Revoked' WHEN a.total=a.credit THEN 'Fully credited'
++        WHEN a.total-a.credit-a.paid+a.refund_due<=0 THEN 'Paid' WHEN a.paid>0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
++    FROM purchase_accounts a JOIN warehouses w ON w.id=a.warehouse_id JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor}
++  ) SELECT a.id,a.reference,a.supplier,a.warehouse,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
++    a.refunded::text,a.credit::text,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
++    a.details->>'supplierId' AS supplier_id
++  FROM accounts a WHERE (${id}::uuid IS NULL OR a.id=${id}::uuid)
++    AND (${supplier}::text IS NULL OR a.details->>'supplierId'=${supplier})
++    AND (${order}::text IS NULL OR a.details->>'orderId'=${order})
++    AND (${warehouse}='' OR a.warehouse_id::text=${warehouse})
++    AND (${status}='' OR a.status=${status})
++    AND (${q}='' OR strpos(lower(concat_ws(' ',a.reference,a.supplier,a.warehouse)),lower(${q}))>0)
++  ORDER BY a.posted_at DESC,a.id DESC LIMIT 51 OFFSET ${offset}` as Purchase[];
++}
++export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
++  balance:string;refunded:string;credit:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null};
++
++export async function readPurchaseLines(id:string,available=false){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT l.id,m.name,m.sku,b.lot_number AS lot,l.unit_cost::text,l.quantity_received AS units,
++    coalesce(s.quantity,0)::int AS available
++    FROM purchase_accounts a JOIN distributors d ON d.id=a.distributor_id
++    JOIN inventory_cost_layers root ON root.distributor_id=a.distributor_id AND root.receipt_id=a.id
++    JOIN inventory_cost_layers l ON l.distributor_id=root.distributor_id AND (l.id=root.id OR (${available} AND l.source_layer_id=root.id))
++    JOIN inventory_batches b ON b.id=l.batch_id JOIN medicines m ON m.id=b.medicine_id
++    LEFT JOIN inventory_layer_balances s ON s.distributor_id=a.distributor_id AND s.layer_id=l.id AND s.warehouse_id=a.warehouse_id
++    WHERE d.code=${distributor} AND a.id=${id} AND (NOT ${available} OR s.quantity>0) ORDER BY m.name,b.lot_number,l.id` as PurchaseLine[];
++}
++export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;units:number;available:number};
++
++export async function readPurchaseReturns(id:string|null=null,purchase:string|null=null,q="",offset=0){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT r.id,r.purchase_id,a.reference AS purchase_reference,a.supplier,i.reference,i.currency,i.posted_at::text,r.reason,r.revoked,
++    r.amount::text,r.refund_due::text,totals.paid::text,(r.refund_due-totals.paid)::text AS balance,
++    CASE WHEN r.refund_due=0 THEN 'Credit only' WHEN totals.paid=r.refund_due THEN 'Refunded'
++      WHEN totals.paid>0 THEN 'Partially refunded' ELSE 'Refund due' END AS status
++  FROM purchase_returns r JOIN distributors d ON d.id=r.distributor_id JOIN purchase_accounts a ON a.id=r.purchase_id
++    JOIN inventory_documents i ON i.id=r.id
++    CROSS JOIN LATERAL(SELECT coalesce(sum(p.amount),0) AS paid FROM purchase_settlements p WHERE p.document_id=r.id) totals
++  WHERE d.code=${distributor} AND (${id}::uuid IS NULL OR r.id=${id}::uuid)
++    AND (${purchase}::uuid IS NULL OR r.purchase_id=${purchase}::uuid)
++    AND (${q}='' OR strpos(lower(concat_ws(' ',i.reference,a.reference,a.supplier,r.reason)),lower(${q}))>0)
++  ORDER BY i.posted_at DESC,i.id DESC LIMIT 51 OFFSET ${offset}` as PurchaseReturn[];
++}
++export type PurchaseReturn={id:string;purchase_id:string;purchase_reference:string;supplier:string;reference:string;currency:string;posted_at:string;
++  reason:string;revoked:boolean;amount:string;refund_due:string;paid:string;balance:string;status:string};
++export async function readPurchaseHistory(document:string){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT s.amount::text,s.method,s.posted_at::text FROM purchase_settlements s JOIN distributors d ON d.id=s.distributor_id
++    WHERE d.code=${distributor} AND s.document_id=${document} ORDER BY s.posted_at DESC` as {amount:string;method:string;posted_at:string}[];
++}
++export async function readOrderHistory(order:string){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT h.action,h.reason,h.posted_at::text,h.snapshot->>'reference' AS reference,
++    (SELECT sum((x->>'quantity')::numeric*(x->>'unitPrice')::numeric) FROM jsonb_array_elements(h.snapshot->'items') x)::text AS total,
++    h.snapshot->'items' AS items FROM purchase_order_history h JOIN distributors d ON d.id=h.distributor_id
++  WHERE d.code=${distributor} AND h.order_id=${order} ORDER BY h.id DESC` as {action:string;reason:string|null;posted_at:string;reference:string;total:string|null;items:import("./ledger-types").TemplateItem[]}[];
++}
++
++export async function readSuppliers(id:string|null=null,q=""){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT s.id,s.name,count(a.id)::int AS purchases,coalesce(sum(a.units),0)::int AS units
++    FROM suppliers s JOIN distributors d ON d.id=s.distributor_id
++    LEFT JOIN purchase_accounts a ON a.distributor_id=s.distributor_id AND a.details->>'supplierId'=s.id::text
++    WHERE d.code=${distributor} AND (${id}::uuid IS NULL OR s.id=${id}::uuid)
++      AND (${q}='' OR strpos(lower(s.name),lower(${q}))>0)
++    GROUP BY s.id ORDER BY s.name` as {id:string;name:string;purchases:number;units:number}[];
++}
+diff --git a/src/lib/reporting/data.ts b/src/lib/reporting/data.ts
+index 609f195..db03b19 100644
+--- a/src/lib/reporting/data.ts
++++ b/src/lib/reporting/data.ts
+@@ -100,7 +100,7 @@ export async function readCustomerProfile(id:string,includeAvatar=false) {
+   return customer as import("@/lib/inventory/shop-types").POSCustomer & {archived_at:string|null;deleted_at:string|null;notes:string;avatar:string} | undefined;
+ }
+ 
+-export type SalesReportFilters={query:string;warehouse:string;event:string;shipment:string};
++export type SalesReportFilters={query:string;warehouse:string;event:string;shipment:string;sort:"latest"|"earliest"|"warehouse"};
+ export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string};
+ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters,offset:number,limit:number) {
+   const {sql,distributor}=developmentConnection();
+@@ -120,7 +120,8 @@ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters
+     ), page AS (
+       SELECT entry_id,to_char(posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
+         reference,event_type AS kind,warehouse,customer_name AS detail,currency,net::text,shipment,reason,sale_id,refund_id,
+-        tax::text,cost::text FROM scoped ORDER BY posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
++        tax::text,cost::text FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
++        CASE WHEN ${filters.sort}='earliest' THEN posted_at END ASC,posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
+     )
+     SELECT coalesce((SELECT json_agg(totals)::text FROM totals),'[]') AS totals,
+       coalesce((SELECT json_agg(page)::text FROM page),'[]') AS rows`;
+@@ -144,9 +145,9 @@ export async function readOperationTotals(kind:"inventory"|"purchases",range:Tim
+         AND i.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone}`;
+     return [["Movements",totals.entries],["Units added",Number(totals.incoming)],["Units removed",Number(totals.outgoing)]];
+   }
+-  const totals=await sql`SELECT e.currency,count(*)::int AS receipts,sum(e.purchases)::text AS amount FROM operations_report_entries e
++  const totals=await sql`SELECT e.currency,count(*) FILTER (WHERE e.kind='Purchase receipt')::int AS receipts,sum(e.purchases)::text AS amount FROM operations_report_entries e
+     JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases'
+     AND e.posted_at>=${range.from}::date::timestamp AT TIME ZONE ${businessZone}
+     AND e.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone} GROUP BY e.currency ORDER BY e.currency`;
+-  return [["Receipts",totals.reduce((count,row)=>count+row.receipts,0)],...totals.map(row=>[`Purchase cost (${row.currency})`,Number(row.amount)] as [string,number])];
++  return [["Receipts",totals.reduce((count,row)=>count+row.receipts,0)],...totals.map(row=>[`Net purchase cost (${row.currency})`,Number(row.amount)] as [string,number])];
+ }
+diff --git a/src/lib/reporting/sales-format.ts b/src/lib/reporting/sales-format.ts
+index 108d74e..8d06fcd 100644
+--- a/src/lib/reporting/sales-format.ts
++++ b/src/lib/reporting/sales-format.ts
+@@ -4,7 +4,7 @@ import { formatCurrency } from "@/lib/utils";
+ import type { ReportTable } from "./format";
+ 
+ export function salesFilters(search:Record<string,string|undefined>):SalesReportFilters {
+-  return {query:search.q?.trim().slice(0,100)??"",warehouse:search.warehouse?.slice(0,80)||"all",
++  return {sort:search.sort==="warehouse"||search.sort==="earliest"?search.sort:"latest",query:search.q?.trim().slice(0,100)??"",warehouse:search.warehouse?.slice(0,80)||"all",
+     event:salesEvents.some(event=>event===search.event)?search.event!:"all",
+     shipment:search.shipment&&Object.hasOwn(shipmentLabels,search.shipment)?search.shipment:"all"};
+ }

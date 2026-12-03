@@ -1,0 +1,54 @@
+"use client";
+import { useRef,useState } from "react";
+import { Plus,Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { SearchInput } from "@/components/ui/search-input";
+import { saveStockExpiry } from "@/app/(dashboard)/purchases/actions";
+import type { Layer,Warehouse } from "@/lib/inventory/ledger-types";
+import { CatalogSelect } from "../../medicines/catalog-fields";
+import { Field,inputStyle,panelStyle } from "../../_ledger/ui";
+import { usePosting } from "../../_ledger/forms";
+
+export function AssignExpiryForm({warehouses,layers,initial}:{warehouses:Warehouse[];layers:Layer[];initial?:Layer}){
+  const [warehouse,setWarehouse]=useState(initial?.warehouse_id??warehouses[0]?.id??"");
+  const [rows,setRows]=useState([{key:0,layer:initial?.id??""}]);
+  const [search,setSearch]=useState("");
+  const next=useRef(1);
+  const {submit,error,pending}=usePosting();
+  const available=layers.filter(layer=>layer.warehouse_id===warehouse);
+  const matches=available.filter(layer=>[layer.medicine,layer.lot,layer.receipt_reference].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())));
+  return <form className={panelStyle} onSubmit={event=>{
+    event.preventDefault();const data=new FormData(event.currentTarget);
+    submit(async request=>({...await saveStockExpiry(request,{warehouse,lines:rows.map(({key,layer})=>({
+      layerId:layer,quantity:data.get(`quantity-${key}`),expiryDate:data.get(`expiry-${key}`),expiryTime:data.get(`time-${key}`)||null,lot:data.get(`lot-${key}`),
+    }))}),next:"/inventory/expiry"}));
+  }}>
+    <fieldset disabled={pending} className="space-y-4">
+      <div className="grid items-end gap-3 sm:grid-cols-2">
+        <Field label="Warehouse"><CatalogSelect label="Warehouse" value={warehouse} items={warehouses.map(w=>({value:w.id,label:w.name}))}
+          onChange={value=>{setWarehouse(value);setRows([{key:next.current++,layer:""}]);}}/></Field>
+        <SearchInput placeholder="Filter by medicine, lot, or receipt" value={search} onChange={event=>setSearch(event.target.value)}/>
+      </div>
+      <p className="text-sm text-muted-foreground">Only the units you enter move into the new expiry lot. Stock quantity and original unit cost stay the same.</p>
+      {rows.map(row=>{
+        const layer=available.find(entry=>entry.id===row.layer);
+        return <div className="space-y-3 rounded-lg border bg-background/40 p-3" key={row.key}>
+          <Field label="Medicine and source lot"><CatalogSelect label="Medicine and source lot" value={row.layer} placeholder="Choose stock"
+            items={(layer&&!matches.includes(layer)?[layer,...matches]:matches).map(entry=>({value:entry.id,label:`${entry.medicine} · ${entry.lot||"No expiry lot"} · ${entry.quantity} on hand · ${entry.receipt_reference}`}))}
+            onChange={value=>setRows(current=>current.map(r=>r.key===row.key?{...r,layer:value}:r))}/></Field>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="Units"><input className={inputStyle} name={`quantity-${row.key}`} type="number" min={1} max={layer?.quantity} required/></Field>
+            <Field label="Expiry date"><input className={inputStyle} name={`expiry-${row.key}`} type="date" required/></Field>
+            <Field label="Expiry time (PKT)"><input className={inputStyle} name={`time-${row.key}`} type="time"/></Field>
+            <Field label="New lot label (optional)"><input className={inputStyle} name={`lot-${row.key}`} maxLength={80}/></Field>
+          </div>
+          {rows.length>1&&<Button type="button" variant="ghost" onClick={()=>setRows(current=>current.filter(r=>r.key!==row.key))}><Trash2/>Remove row</Button>}
+        </div>;
+      })}
+      {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={!available.length||rows.length>=100}
+        onClick={()=>{const key=next.current++;setRows(current=>[...current,{key,layer:""}]);}}><Plus/>Add stock line</Button>
+        <Button disabled={pending||!warehouse||rows.some(row=>!row.layer)}>{pending?"Assigning…":"Assign expiry"}</Button></div>
+    </fieldset>
+  </form>;
+}

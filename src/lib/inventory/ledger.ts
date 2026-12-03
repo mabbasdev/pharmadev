@@ -18,7 +18,7 @@ export async function readWarehouses() {
   ` as Warehouse[];
 }
 
-export async function readBatches(id?: string,connection=developmentConnection()) {
+export async function readBatches(id?: string,connection=developmentConnection(),warehouse?:string) {
   const { sql, distributor } = connection;
   return await sql`
     SELECT b.id, b.medicine_id, m.name AS medicine, m.sku, b.lot_number,b.expires_on::text,b.expires_time::text,b.expiry_cutoff::text,b.selling_price::text,
@@ -30,13 +30,13 @@ export async function readBatches(id?: string,connection=developmentConnection()
     LEFT JOIN LATERAL (SELECT sum(s.quantity) AS physical,
              sum(s.quantity) FILTER (WHERE m.status='active' AND m.archived_at IS NULL AND NOT b.held AND b.expiry_cutoff > now() AND w.active) AS saleable
       FROM inventory_layer_balances s JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(s.distributor_id,s.layer_id)
-      JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id) WHERE l.distributor_id=d.id AND l.batch_id=b.id) p ON true
+      JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id) WHERE l.distributor_id=d.id AND l.batch_id=b.id AND (${warehouse??null}::uuid IS NULL OR s.warehouse_id=${warehouse??null}::uuid)) p ON true
     LEFT JOIN LATERAL (SELECT sum(l.quantity_received) AS received,min(l.unit_cost) AS cost_min,max(l.unit_cost) AS cost_max
       FROM inventory_cost_layers l WHERE l.distributor_id=d.id AND l.batch_id=b.id) c ON true
     LEFT JOIN LATERAL (SELECT sum(-g.quantity_delta) AS in_transit
       FROM inventory_documents a JOIN inventory_ledger g ON (g.distributor_id,g.document_id)=(a.distributor_id,a.id)
       JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
-      WHERE a.distributor_id=d.id AND a.kind='dispatch' AND l.batch_id=b.id AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id)) t ON true
+      WHERE a.distributor_id=d.id AND a.kind='dispatch' AND l.batch_id=b.id AND (${warehouse??null}::uuid IS NULL OR a.destination_id=${warehouse??null}::uuid) AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id)) t ON true
     WHERE d.code=${distributor} AND NOT b.unbatched AND (${id ?? null}::uuid IS NULL OR b.id=${id ?? null}::uuid)
     ORDER BY b.expiry_cutoff,m.name,b.lot_number
   ` as Batch[];
@@ -61,7 +61,7 @@ export async function readLayers(batchId?: string) {
 export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean }) {
   const { sql, distributor } = developmentConnection();
   return await sql`
-    SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,supplier.name AS supplier,nullif(a.details->>'customer','') AS customer,
+    SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,coalesce(nullif(a.details->>'vendorName',''),supplier.name) AS supplier,nullif(a.details->>'customer','') AS customer,
       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
       a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,number.archive_reason,
       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
@@ -136,17 +136,13 @@ export async function readSalesTotals(warehouseId?: string) {
 
 export async function readPurchaseDrafts(id?: string) {
   const {sql,distributor}=developmentConnection();
-  const rows=await sql`SELECT o.id,o.group_code,o.group_name,coalesce(o.currency,d.currency) AS currency,o.supplier_id,s.name AS supplier,o.reference,o.items::text,o.created_at::text, received.quantities::text AS received,
+  const rows=await sql`SELECT o.id,o.group_code,o.group_name,coalesce(o.currency,d.currency) AS currency,o.supplier_id,s.name AS supplier,o.reference,o.items::text,o.created_at::text,o.updated_at::text AS version,o.closed_at::text,o.close_action, received.quantities::text AS received,
       (SELECT count(*)::int FROM inventory_documents a WHERE a.distributor_id=o.distributor_id AND a.kind='receipt' AND a.details->>'orderId'=o.id::text) AS receipt_count
     FROM inventory_order_drafts o JOIN distributors d ON d.id=o.distributor_id
     JOIN suppliers s ON (s.distributor_id,s.id)=(o.distributor_id,o.supplier_id)
     LEFT JOIN LATERAL (
-      SELECT jsonb_object_agg(q.medicine_id,q.quantity) AS quantities FROM (
-        SELECT i->>'medicineId' AS medicine_id,sum((i->>'quantity')::integer) AS quantity
-        FROM inventory_documents a CROSS JOIN LATERAL jsonb_array_elements(a.details->'items') i
-        WHERE a.distributor_id=o.distributor_id AND a.kind='receipt' AND a.details->>'orderId'=o.id::text
-        GROUP BY 1
-      ) q
+      SELECT jsonb_object_agg(q.medicine_id,q.quantity) AS quantities FROM purchase_order_received_units q
+      WHERE q.distributor_id=o.distributor_id AND q.order_id=o.id
     ) received ON true
     WHERE d.code=${distributor} AND (${id??null}::uuid IS NULL OR o.id=${id??null}::uuid) ORDER BY o.created_at DESC`;
   return rows.map(({items,received,...row})=>{

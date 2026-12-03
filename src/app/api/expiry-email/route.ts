@@ -30,6 +30,19 @@ export async function POST(request:Request) {
     settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock")?readStockNotices(settings.repeat_minutes,connection):[],
   ]);
   const notices=[...expiry,...stock];
+  const test=new URL(request.url).searchParams.get("test")==="1";
+  if(test){
+    if(!(settings.enabled&&available("expiry_email_alerts")&&routeAvailable("/inventory/expiry"))&&
+       !(settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock")))
+      return Response.json({state:"disabled"});
+    try{
+      const transport=typeof mail.options==="string"?nodemailer.createTransport(mail.options):nodemailer.createTransport(mail.options);
+      await transport.sendMail({from:mail.sender,to:settings.recipient,subject:"PharmaDev test email",
+        text:notices.length?notices.map(notice=>`${notice.title} — ${notice.message}`).join("\n"):
+          "PharmaDev sent this test email successfully. There are no active inventory alerts right now."});
+      return Response.json({state:"test-sent",notices:notices.length});
+    }catch{return Response.json({state:"delivery-unconfirmed"},{status:502});}
+  }
   if(!notices.length)return Response.json({state:"no-alerts"});
   const attempt=randomUUID();
   const [claimed]=await sql`INSERT INTO workspace_alert_email_attempts(distributor_id,attempt,attempted_at)

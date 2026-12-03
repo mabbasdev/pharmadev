@@ -64,13 +64,17 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
           <div key={label} className={`flex justify-between gap-3 ${label==="Original total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
       </dl>
     </section>}
-    {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} paid={Number(sale.balance)===0} editable={canEdit}/>}
+    {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
+      {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} paid={Number(sale.balance)===0} editable={canEdit}/>}
+      <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
+        {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
+      canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0&&["pending","dispatched"].includes(sale.shipment_status??"")}/>}
+      </div>
+    </section>}
     {(sale.replacement_id||sale.revised_from)&&<section className={panelStyle}><h2 className="font-semibold">Invoice history</h2>
       {sale.replacement_id&&<ActionLink href={`/sales/invoices/${sale.replacement_id}`}>View replacement invoice</ActionLink>}
       {sale.revised_from&&<ActionLink href={`/sales/invoices/${sale.revised_from}`}>View original invoice</ActionLink>}
     </section>}
-    {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
-      canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0&&["pending","dispatched"].includes(sale.shipment_status??"")}/>}
     {refunds.length>0&&<section className={panelStyle}>
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Refund history</h2>
         <ActionLink href={`/sales/returns?sale=${id}`}>All credit notes</ActionLink></div>

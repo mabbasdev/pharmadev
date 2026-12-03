@@ -14,14 +14,14 @@ export function ShipmentStatusForm({id,status,paid,editable}:{id:string;status:s
   const router=useRouter();
   const current=shipmentLabels[status as keyof typeof shipmentLabels]??"Pending shipment";
   const choices=status==="walk_in"||status==="delivered"?[]:status==="picked_up"?["delivered"]:status==="dispatched"?(paid?["picked_up"]:[]):status==="collection"?["pending"]:["collection",...(paid?["picked_up"]:[])];
-  return <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
-    <div className="flex items-center gap-3"><Truck className="size-4" aria-hidden/><div><h2 className="text-sm font-semibold">Shipment</h2><p className="text-sm text-muted-foreground">{current}</p></div></div>
-    {editable&&choices.length>0&&<div className="flex flex-wrap items-center gap-2">
+  return <div className="flex flex-wrap items-center justify-between gap-3 gap-y-4 p-4 sm:p-5">
+    <div className="flex items-center gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Truck className="size-4" aria-hidden/></span><div><h2 className="text-sm font-semibold">Shipment</h2><p className="text-sm text-muted-foreground">{current}</p></div></div>
+    {editable&&choices.length>0&&<div className="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-2 sm:w-auto sm:min-w-72">
       <CatalogSelect label="Change shipment status" value={target||"none"} onChange={setTarget} items={[{value:"none",label:"Change status"},...choices.map(value=>({value,label:shipmentLabels[value as keyof typeof shipmentLabels]}))]}/>
       <Button disabled={pending||!choices.includes(target)} onClick={()=>start(async()=>{
         const error=await setShipmentStatus(id,target);
         if(error)toast.error(error);else{setTarget("");router.refresh();toast.success("Shipment updated.");}
-      })}>Update</Button>
+      })}>Update status</Button>
     </div>}
   </div>;
 }

@@ -22,12 +22,12 @@ export async function ReportView({kind,search}:{kind:ReportKind;search:ReportSea
     const filters=salesFilters(search),columns=readColumnSelection(search.columns??(await cookies()).get("pharmadev-sales-report-columns")?.value);
     const [{rows,totals},warehouses]=await Promise.all([readSalesReport(range,filters,(page-1)*pageSize,pageSize+1),readReportWarehouses()]);
     const table=salesTable(rows.slice(0,pageSize),columns,true);
-    for(const [key,value] of Object.entries({q:filters.query,warehouse:filters.warehouse,event:filters.event,shipment:filters.shipment,columns:columns.join(",")}))params.set(key,value);
+    for(const [key,value] of Object.entries({q:filters.query,warehouse:filters.warehouse,event:filters.event,shipment:filters.shipment,sort:filters.sort,columns:columns.join(",")}))params.set(key,value);
     const query=params.toString(),summary=summarizeSales(totals);
     return <main className="space-y-5">
       <Header title="Sales Report" description="Invoices, refunds and revisions by posting date. Revenue excludes sales tax." actions={<ExportButtons path={path+"/download"} query={query}/>}/>
       <ReportStats values={summary}/>
-      <section className={panelStyle}><PeriodFilter key={query} path={path} range={range} extra={{columns:columns.join(",")}}>
+      <section className={panelStyle}><PeriodFilter key={query} path={path} range={range} grouped extra={{columns:columns.join(",")}}>
         <SalesFilters filters={filters} warehouses={warehouses}/><SalesColumns current={columns} query={query}/>
       </PeriodFilter></section>
       <LedgerTable title="Sales report" columns={table.columns} rows={table.rows.map((row,index)=>row.map((value,column)=>
@@ -40,7 +40,7 @@ export async function ReportView({kind,search}:{kind:ReportKind;search:ReportSea
   const [rows,summary]=await Promise.all([readOperationRows(kind,range,(page-1)*pageSize,pageSize+1),readOperationTotals(kind,range)]);
   const table=operationTable(kind,rows.slice(0,pageSize),true);
   return <main className="space-y-5">
-    <Header title={reportNames[kind]} description={kind==="purchases"?"Posted receipts and acquisition costs.":"Stock movements by warehouse and lot."} actions={<ExportButtons path={path+"/download"} query={query}/>}/>
+    <Header title={reportNames[kind]} description={kind==="purchases"?"Supplier receipts, returns and net acquisition costs.":"Stock movements by warehouse and lot."} actions={<ExportButtons path={path+"/download"} query={query}/>}/>
     <ReportStats values={summary}/>
     <section className={panelStyle}><PeriodFilter key={query} path={path} range={range}/></section>
     <LedgerTable title={reportNames[kind]} columns={table.columns} rows={table.rows.map(row=>row.map(value=>value??"—"))}/>

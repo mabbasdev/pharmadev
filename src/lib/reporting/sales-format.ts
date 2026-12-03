@@ -4,7 +4,7 @@ import { formatCurrency } from "@/lib/utils";
 import type { ReportTable } from "./format";
 
 export function salesFilters(search:Record<string,string|undefined>):SalesReportFilters {
-  return {query:search.q?.trim().slice(0,100)??"",warehouse:search.warehouse?.slice(0,80)||"all",
+  return {sort:search.sort==="warehouse"||search.sort==="earliest"?search.sort:"latest",query:search.q?.trim().slice(0,100)??"",warehouse:search.warehouse?.slice(0,80)||"all",
     event:salesEvents.some(event=>event===search.event)?search.event!:"all",
     shipment:search.shipment&&Object.hasOwn(shipmentLabels,search.shipment)?search.shipment:"all"};
 }

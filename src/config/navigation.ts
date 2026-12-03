@@ -112,6 +112,7 @@ export const navigation: NavItem[] = [
       { title: "All Customers", href: "/customers/all", icon: Users },
       { title: "Customer Groups", href: "/customers/groups", icon: UserCheck },
       { title: "Transactions", href: "/customers/transactions", icon: CreditCard },
+      { title: "Customer History", href: "/customers/all/history", icon: History },
     ],
   },
   {

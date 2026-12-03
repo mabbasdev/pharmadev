@@ -18,7 +18,7 @@ export function DispatchCard({id,location:initial,canDispatch}:{id:string;locati
       setMessage("Rider link copied.");
     }catch(error){if(!(error instanceof Error&&error.name==="AbortError"))setMessage("Open the Google Maps link to share it.");}
   }
-  return <section className="space-y-3 rounded-xl border bg-card p-4">
+  return <section className="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
     <h2 className="flex items-center gap-2 font-semibold"><MapPin className="size-4 text-primary"/>Rider dispatch</h2>
     {location ? <>
       <p className="text-sm text-muted-foreground">Dispatched · {location.address||`${location.lat}, ${location.lng}`}</p>
@@ -32,8 +32,8 @@ export function DispatchCard({id,location:initial,canDispatch}:{id:string;locati
         const result=await dispatchSale(id);
         if(result.location)setLocation(result.location);else setMessage(result.error??"Dispatch failed.");
       }catch{setMessage("Could not confirm dispatch.");}
-    })}>{pending?"Preparing…":"Mark dispatched and get directions"}</Button>}
-    {!location&&!canDispatch&&<p className="text-sm text-muted-foreground">Dispatch is available after the sale is fully paid.</p>}
+    })}>{pending?"Preparing…":"Dispatch and get directions"}</Button>}
+    {!location&&!canDispatch&&<p className="text-sm text-muted-foreground">Dispatch requires a fully paid sale with a delivery address.</p>}
     {message&&<p role="status" className="text-sm text-muted-foreground">{message}</p>}
   </section>;
 }

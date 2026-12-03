@@ -89,6 +89,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const searchRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const [cartPage,setCartPage]=useState(0);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -326,12 +327,13 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     finally { inFlight.current=false; setBusy(false); }
   };
 
+  const cartIndex=Math.min(cartPage,Math.max(0,cart.length-1));
   return (
-    <div inert={busy} className="flex flex-col lg:flex-row gap-4 lg:gap-5 min-h-[calc(100vh-8rem)]">
+    <div inert={busy} className="flex flex-col gap-4 lg:flex-row lg:gap-5 lg:h-[calc(100dvh-7rem)] xl:h-[calc(100dvh-8rem)]">
       {/* Left: Products */}
-      {!paying && <div className="flex-1 flex flex-col min-w-0">
+      {!paying && <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Search & Quick Actions Bar */}
-        <div className="bg-card rounded-2xl border border-border p-4 mb-4">
+        <div className="bg-card shrink-0 rounded-2xl border border-border p-3 mb-3">
           {/* Camera Scanner */}
           {isScanning && (
             <div className="mb-3 relative rounded-xl overflow-hidden border border-accent/30 bg-black">
@@ -411,7 +413,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
         </div>
 
         {/* Product Grid */}
-        <div className="flex-1 overflow-y-auto scrollbar-thin">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin p-1 max-lg:max-h-[60dvh]">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 gap-3">
             {filteredMedicines.map((med) => {
               const inCart = cart.find((c) => c.id === med.id);
@@ -467,7 +469,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 
       {/* Order and payment steps */}
       <div className={cn("w-full shrink-0 flex flex-col self-start bg-card rounded-2xl border border-border",
-        paying ? "mx-auto max-w-xl" : "lg:w-[400px] xl:w-[420px] lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]")}>
+        paying ? "mx-auto max-w-xl" : "lg:w-[400px] xl:w-[420px]")}>
         <nav aria-label="Checkout steps" className="grid grid-cols-2 gap-2 border-b px-4 py-3 text-sm">
           <span aria-current={!paying?"step":undefined} className={cn("rounded-lg px-3 py-2",!paying?"bg-primary/10 font-semibold text-primary":"text-muted-foreground")}>1. Order</span>
           <span aria-current={paying?"step":undefined} className={cn("rounded-lg px-3 py-2",paying?"bg-primary/10 font-semibold text-primary":"text-muted-foreground")}>2. Payment</span>
@@ -517,9 +519,9 @@ export default function POSClient({ products, warehouses, quantities,customers,g
         </div>
 
         {/* Cart Items */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2 scrollbar-thin">
+        <div className="p-3 space-y-2">
           {cart.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
+            <div className="flex flex-col items-center justify-center py-5 text-muted-foreground">
               <div className="w-20 h-20 rounded-2xl bg-muted/50 flex items-center justify-center mb-4">
                 <ShoppingCart className="h-10 w-10 opacity-25" />
               </div>
@@ -527,7 +529,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
               <p className="text-xs mt-1 text-center">Click on products to add them<br />to the current order</p>
             </div>
           ) : (
-            cart.map((item) => (
+            cart.slice(cartIndex,cartIndex+1).map((item) => (
               <div key={item.id} className="group p-3 rounded-xl bg-muted/30 border border-border/50 hover:border-border transition-colors">
                 <div className="flex items-start gap-3">
                   {imagesEnabled && <div className="w-11 h-11 rounded-lg overflow-hidden bg-muted shrink-0">
@@ -568,6 +570,11 @@ export default function POSClient({ products, warehouses, quantities,customers,g
               </div>
             ))
           )}
+          {cart.length>1&&<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <Button size="sm" variant="ghost" disabled={cartIndex===0} onClick={()=>setCartPage(cartIndex-1)}>Previous</Button>
+            <span aria-live="polite">Item {cartIndex+1} of {cart.length}</span>
+            <Button size="sm" variant="ghost" disabled={cartIndex===cart.length-1} onClick={()=>setCartPage(cartIndex+1)}>Next</Button>
+          </div>}
         </div>
 
           <div className="grid gap-3 rounded-b-2xl border-t p-4">

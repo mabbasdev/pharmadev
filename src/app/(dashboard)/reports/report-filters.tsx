@@ -14,6 +14,7 @@ export function SalesFilters({filters,warehouses}:{filters:SalesReportFilters;wa
     <SearchInput aria-label="Find a sale" name="q" placeholder="Invoice, customer or reason" defaultValue={filters.query} className="min-w-44 flex-1"/>
     <div className="min-w-40"><CatalogSelect label="Warehouse" name="warehouse" defaultValue={filters.warehouse} items={[{value:"all",label:"All warehouses"},...warehouses.map(w=>({value:w.code,label:`${w.code} · ${w.name}`}))]}/></div>
     <div className="min-w-36"><CatalogSelect label="Entry type" name="event" defaultValue={filters.event} items={[{value:"all",label:"All entry types"},...salesEvents.map(value=>({value,label:value}))]}/></div>
+    <div className="min-w-36"><CatalogSelect label="Sort sales" name="sort" defaultValue={filters.sort} items={[{value:"latest",label:"Newest first"},{value:"earliest",label:"Oldest first"},{value:"warehouse",label:"By warehouse"}]}/></div>
     <div className="min-w-40"><CatalogSelect label="Shipment status" name="shipment" defaultValue={filters.shipment} items={[{value:"all",label:"All shipment statuses"},...Object.entries(shipmentLabels).map(([value,label])=>({value,label}))]}/></div>
   </>;
 }

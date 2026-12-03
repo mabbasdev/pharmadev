@@ -1,0 +1,76 @@
+import "server-only";
+import {developmentConnection} from "@/lib/db/development";
+
+export async function readPurchases(id:string|null=null,q="",warehouse="",status="",supplier:string|null=null,offset=0,order:string|null=null){
+  const {sql,distributor}=developmentConnection();
+  return await sql`WITH accounts AS (
+    SELECT a.*,w.name AS warehouse,
+      greatest(0,a.total-a.credit-a.paid+a.refund_due) AS balance,
+      CASE WHEN a.revoked THEN 'Revoked' WHEN a.total=a.credit THEN 'Fully credited'
+        WHEN a.total-a.credit-a.paid+a.refund_due<=0 THEN 'Paid' WHEN a.paid>0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
+    FROM purchase_accounts a JOIN warehouses w ON w.id=a.warehouse_id JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor}
+  ) SELECT a.id,a.reference,a.supplier,a.warehouse,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
+    a.refunded::text,a.credit::text,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
+    a.details->>'supplierId' AS supplier_id
+  FROM accounts a WHERE (${id}::uuid IS NULL OR a.id=${id}::uuid)
+    AND (${supplier}::text IS NULL OR a.details->>'supplierId'=${supplier})
+    AND (${order}::text IS NULL OR a.details->>'orderId'=${order})
+    AND (${warehouse}='' OR a.warehouse_id::text=${warehouse})
+    AND (${status}='' OR a.status=${status})
+    AND (${q}='' OR strpos(lower(concat_ws(' ',a.reference,a.supplier,a.warehouse)),lower(${q}))>0)
+  ORDER BY a.posted_at DESC,a.id DESC LIMIT 51 OFFSET ${offset}` as Purchase[];
+}
+export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
+  balance:string;refunded:string;credit:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null};
+
+export async function readPurchaseLines(id:string,available=false){
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT l.id,m.name,m.sku,b.lot_number AS lot,l.unit_cost::text,l.quantity_received AS units,
+    coalesce(s.quantity,0)::int AS available
+    FROM purchase_accounts a JOIN distributors d ON d.id=a.distributor_id
+    JOIN inventory_cost_layers root ON root.distributor_id=a.distributor_id AND root.receipt_id=a.id
+    JOIN inventory_cost_layers l ON l.distributor_id=root.distributor_id AND (l.id=root.id OR (${available} AND l.source_layer_id=root.id))
+    JOIN inventory_batches b ON b.id=l.batch_id JOIN medicines m ON m.id=b.medicine_id
+    LEFT JOIN inventory_layer_balances s ON s.distributor_id=a.distributor_id AND s.layer_id=l.id AND s.warehouse_id=a.warehouse_id
+    WHERE d.code=${distributor} AND a.id=${id} AND (NOT ${available} OR s.quantity>0) ORDER BY m.name,b.lot_number,l.id` as PurchaseLine[];
+}
+export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;units:number;available:number};
+
+export async function readPurchaseReturns(id:string|null=null,purchase:string|null=null,q="",offset=0){
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT r.id,r.purchase_id,a.reference AS purchase_reference,a.supplier,i.reference,i.currency,i.posted_at::text,r.reason,r.revoked,
+    r.amount::text,r.refund_due::text,totals.paid::text,(r.refund_due-totals.paid)::text AS balance,
+    CASE WHEN r.refund_due=0 THEN 'Credit only' WHEN totals.paid=r.refund_due THEN 'Refunded'
+      WHEN totals.paid>0 THEN 'Partially refunded' ELSE 'Refund due' END AS status
+  FROM purchase_returns r JOIN distributors d ON d.id=r.distributor_id JOIN purchase_accounts a ON a.id=r.purchase_id
+    JOIN inventory_documents i ON i.id=r.id
+    CROSS JOIN LATERAL(SELECT coalesce(sum(p.amount),0) AS paid FROM purchase_settlements p WHERE p.document_id=r.id) totals
+  WHERE d.code=${distributor} AND (${id}::uuid IS NULL OR r.id=${id}::uuid)
+    AND (${purchase}::uuid IS NULL OR r.purchase_id=${purchase}::uuid)
+    AND (${q}='' OR strpos(lower(concat_ws(' ',i.reference,a.reference,a.supplier,r.reason)),lower(${q}))>0)
+  ORDER BY i.posted_at DESC,i.id DESC LIMIT 51 OFFSET ${offset}` as PurchaseReturn[];
+}
+export type PurchaseReturn={id:string;purchase_id:string;purchase_reference:string;supplier:string;reference:string;currency:string;posted_at:string;
+  reason:string;revoked:boolean;amount:string;refund_due:string;paid:string;balance:string;status:string};
+export async function readPurchaseHistory(document:string){
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT s.amount::text,s.method,s.posted_at::text FROM purchase_settlements s JOIN distributors d ON d.id=s.distributor_id
+    WHERE d.code=${distributor} AND s.document_id=${document} ORDER BY s.posted_at DESC` as {amount:string;method:string;posted_at:string}[];
+}
+export async function readOrderHistory(order:string){
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT h.action,h.reason,h.posted_at::text,h.snapshot->>'reference' AS reference,
+    (SELECT sum((x->>'quantity')::numeric*(x->>'unitPrice')::numeric) FROM jsonb_array_elements(h.snapshot->'items') x)::text AS total,
+    h.snapshot->'items' AS items FROM purchase_order_history h JOIN distributors d ON d.id=h.distributor_id
+  WHERE d.code=${distributor} AND h.order_id=${order} ORDER BY h.id DESC` as {action:string;reason:string|null;posted_at:string;reference:string;total:string|null;items:import("./ledger-types").TemplateItem[]}[];
+}
+
+export async function readSuppliers(id:string|null=null,q=""){
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT s.id,s.name,count(a.id)::int AS purchases,coalesce(sum(a.units),0)::int AS units
+    FROM suppliers s JOIN distributors d ON d.id=s.distributor_id
+    LEFT JOIN purchase_accounts a ON a.distributor_id=s.distributor_id AND a.details->>'supplierId'=s.id::text
+    WHERE d.code=${distributor} AND (${id}::uuid IS NULL OR s.id=${id}::uuid)
+      AND (${q}='' OR strpos(lower(s.name),lower(${q}))>0)
+    GROUP BY s.id ORDER BY s.name` as {id:string;name:string;purchases:number;units:number}[];
+}

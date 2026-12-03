@@ -1,0 +1,77 @@
+"use server";
+import { z } from "zod";
+import { revalidatePath } from "next/cache";
+import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { routeFeatureState } from "@/lib/features/definitions";
+import { readFeatureSettings } from "@/lib/features/settings";
+
+const id=z.uuid();
+const reason=z.string().trim().min(3).max(500);
+const quantity=z.coerce.number().int().min(1).max(1000000);
+const money=z.string().regex(/^\d{1,18}(\.\d{1,4})?$/);
+const settlement=z.object({document:id,amount:money,method:z.enum(["Cash","Bank transfer","Card","Other"]),refund:z.boolean()});
+const returned=z.object({id,operation:z.enum(["return","revoke"]),reason,lines:z.array(z.object({layerId:id,quantity})).max(150)});
+const expiry=z.object({warehouse:id,lines:z.array(z.object({layerId:id,quantity,expiryDate:z.iso.date(),
+  expiryTime:z.iso.time({precision:-1}).nullable(),lot:z.string().trim().max(80)})).min(1).max(100)});
+const order=z.object({id,version:z.string().max(80),edit:z.discriminatedUnion("operation",[
+  z.object({operation:z.literal("edit"),reference:z.string().trim().min(1).max(100),supplierId:id,
+    items:z.array(z.object({medicineId:id,quantity,unitPrice:money})).min(1).max(100)
+      .refine(items=>new Set(items.map(item=>item.medicineId)).size===items.length)}),
+  z.object({operation:z.enum(["revoke","delete"]),reason}),
+])});
+
+async function write(path:string,run:(db:ReturnType<typeof developmentConnection>)=>Promise<unknown>){
+  try{
+    if(!isDevelopment()||routeFeatureState(path,(await readFeatureSettings()).policies)!=="available")return {error:"Contact your administrator for access."};
+    await run(developmentConnection());
+    for(const section of ["/inventory","/purchases","/reports","/sales","/dashboard"])revalidatePath(section,"layout");
+    return {};
+  }catch(error){
+    const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
+    if(code==="P0001"&&error instanceof Error)return {error:error.message};
+    if(code==="23505")return {error:"That reference already exists."};
+    return {error:"Could not confirm the change. Check your connection and migration 015 before retrying.",
+      uncertain:!code||code.startsWith("08")||code==="40003"};
+  }
+}
+
+export async function savePurchaseSettlement(request:string,raw:unknown){
+  const data=settlement.safeParse(raw);
+  if(!data.success||!id.safeParse(request).success)return {error:"Enter a valid amount and payment method."};
+  const {document,amount,method,refund}=data.data;
+  return write(refund?"/purchases/returns":"/purchases/all",async({sql,distributor})=>{
+    await sql`SELECT record_purchase_settlement(${distributor},${request},${document},${amount}::numeric,${method},${refund})`;
+  });
+}
+export async function savePurchaseReturn(request:string,raw:unknown){
+  const data=returned.safeParse(raw);
+  if(!data.success||!id.safeParse(request).success)return {error:"Choose quantities and enter a reason."};
+  const entry=data.data;
+  return write(entry.operation==="revoke"?"/purchases/all":"/purchases/returns",async({sql,distributor})=>{
+    await sql`SELECT post_purchase_return(${distributor},${request},${entry.id},${entry.operation},${entry.reason},${JSON.stringify(entry.lines)}::jsonb)`;
+  });
+}
+export async function saveOrderChange(raw:unknown){
+  const data=order.safeParse(raw);
+  if(!data.success)return {error:"Check the required fields and use each medicine once."};
+  return write("/purchases/orders",async({sql,distributor})=>{
+    const {id,version,edit}=data.data;
+    await sql`SELECT change_purchase_order(${distributor},${id},${version}::timestamptz,${edit.operation},${JSON.stringify(edit)}::jsonb)`;
+  });
+}
+export async function saveStockExpiry(request:string,raw:unknown){
+  const data=expiry.safeParse(raw);
+  if(!data.success||!id.safeParse(request).success)return {error:"Choose a stock line, quantity and expiry date for each entry."};
+  return write("/inventory/expiry",async({sql,distributor})=>{
+    await sql`SELECT assign_stock_expiry(${distributor},${request},${data.data.warehouse},${JSON.stringify(data.data.lines)}::jsonb)`;
+  });
+}
+
+export async function addPurchaseSupplier(raw:unknown){
+  const name=z.string().trim().min(2).max(160).safeParse(raw);
+  if(!name.success)return {error:"Enter a supplier name."};
+  return write("/purchases/suppliers",async({sql,distributor})=>{
+    await sql`INSERT INTO suppliers(distributor_id,name) SELECT id,${name.data} FROM distributors WHERE code=${distributor}
+      ON CONFLICT(distributor_id,name) DO NOTHING`;
+  });
+}

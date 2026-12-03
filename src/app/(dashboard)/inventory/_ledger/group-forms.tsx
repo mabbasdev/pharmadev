@@ -4,9 +4,10 @@ import { useState, type FormEvent } from "react";
 import { Boxes, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CatalogSelect } from "../medicines/catalog-fields";
-import type { OrderTemplate, TemplateItem } from "@/lib/inventory/ledger-types";
+import type { OrderTemplate, PurchaseDraft, TemplateItem } from "@/lib/inventory/ledger-types";
 import { itemTotal } from "@/lib/inventory/group-pricing";
 import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+import { saveOrderChange } from "../../purchases/actions";
 import { saveInventoryEntity } from "./actions";
 import { usePosting } from "./forms";
 import { QuantityInput } from "./quantity-input";
@@ -47,7 +48,7 @@ function MedicinesInput({medicines,initial,requirePrice=false,priced=true}:{
     })}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <Button type="button" variant="outline" disabled={rows.length>=100} onClick={()=>{setRows([...rows,{...blank,key:sequence}]);setSequence(sequence+1);}}><Plus/> Add medicine</Button>
-      {priced && preview!==null && <p className="text-sm font-semibold">Total {currency(preview)}</p>}
+      {priced && preview!==null && <p className="text-sm font-semibold">Grand total {currency(preview)}</p>}
     </div>
   </div>;
 }
@@ -70,7 +71,7 @@ function ListPreview({list,medicines,priced=true}:{list:OrderTemplate;medicines:
         return [m?.name??"Unavailable medicine",`${i.quantity} ${m?.unit??""}`,
           ...(priced?[i.unitPrice===null?"—":currency(i.unitPrice),i.unitPrice===null?"—":currency(itemTotal([i])!)]:[])];
       })}/>
-    {priced && <p className="text-right text-sm font-semibold">Total {total===null?"—":currency(total)}</p>}
+    {priced && <p className="text-right text-sm font-semibold">Grand total {total===null?"—":currency(total)}</p>}
   </div>;
 }
 
@@ -99,8 +100,8 @@ export function GroupEditor({kind,list,medicines}:{kind:"group"|"template";list?
   </form>;
 }
 
-export function OrderEntry({medicines,suppliers,lists,selected}:{
-  medicines:GroupMedicine[];suppliers:Supplier[];lists:OrderTemplate[];selected?:string;
+export function OrderEntry({medicines,suppliers,lists,selected,order}:{
+  medicines:GroupMedicine[];suppliers:Supplier[];lists:OrderTemplate[];selected?:string;order?:PurchaseDraft;
 }){
   const {submit,error,pending}=usePosting();
   const [listId,setListId]=useState(selected && lists.some(l=>l.id===selected)?selected:"manual");
@@ -109,20 +110,20 @@ export function OrderEntry({medicines,suppliers,lists,selected}:{
     event.preventDefault();
     const form=new FormData(event.currentTarget);
     submit(async id=>{
-      const result=await saveInventoryEntity("order",id,{templateId:list?.id??null,sourceVersion:list?.version??null,
+      const result=order?await saveOrderChange({id:order.id,version:order.version,edit:{operation:"edit",reference:values(form,"reference"),supplierId:values(form,"supplierId"),items:formItems(form)}}):await saveInventoryEntity("order",id,{templateId:list?.id??null,sourceVersion:list?.version??null,
         sourceKind:list ? list.group_code ? "group":"template" : null,reference:values(form,"reference"),supplierId:values(form,"supplierId"),items:list?[]:formItems(form)});
-      return {error:result.error,next:`/purchases/orders/${id}`};
+      return {error:result.error,next:`/purchases/orders/${order?.id??id}`};
     });
   }}><fieldset disabled={pending} className="space-y-4">
     <div className="grid gap-4 sm:grid-cols-3">
-      <Field label="Order reference"><input className={inputStyle} name="reference" maxLength={100} required/></Field>
-      <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
-      <div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
+      <Field label="Order reference"><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference} required/></Field>
+      <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
+      {!order&&<div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
         <CatalogSelect label="Add medicines from" value={listId} onChange={setListId} items={[{value:"manual",label:"Select medicines individually"},
-          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></div>
+          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></div>}
     </div>
-    {list ? <ListPreview list={list} medicines={medicines}/> : <MedicinesInput medicines={medicines} requirePrice/>}
+    {list ? <ListPreview list={list} medicines={medicines}/> : <MedicinesInput medicines={medicines} initial={order?.items} requirePrice/>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <Button type="submit" disabled={pending}>{pending?"Saving…":"Create purchase order"}</Button>
+    <Button type="submit" disabled={pending}>{pending?"Saving…":order?"Save changes":"Create purchase order"}</Button>
   </fieldset></form>;
 }

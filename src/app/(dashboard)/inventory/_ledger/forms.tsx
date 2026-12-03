@@ -70,13 +70,14 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
   const {submit,error,pending} = usePosting();
   const [template,setTemplate] = useState("");
   const [mode,setMode] = useState("purchase");
+  const [source,setSource]=useState("supplier");
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), times = data.getAll("expiresTime"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
     submit(async id => {
       const result = await saveInventoryDocument("receipt",id,{
-        warehouseId: val(data,"warehouseId"), reference: val(data,"reference"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null,
+        warehouseId: val(data,"warehouseId"), reference: val(data,"reference"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null, vendorName:val(data,"vendorName").trim()||null,
         items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, expiresTime: String(times[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
       });
       return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/purchases/goods-received/${id}`};
@@ -88,7 +89,11 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
       <Field label="Receipt type"><select className={inputStyle} value={mode} disabled={!!order} onChange={e => setMode(e.target.value)}>
         <option value="purchase">Supplier receipt</option><option value="opening">New opening balance</option>
       </select></Field>
-      {mode === "purchase" && <Field label="Supplier"><select name="supplierId" className={inputStyle} required defaultValue={order?.supplier_id}><Options options={order ? suppliers.filter(s=>s.id===order.supplier_id) : suppliers}/></select></Field>}
+      {mode==="purchase"&&!order&&<Field label="Purchase source"><select className={inputStyle} value={source} onChange={e=>setSource(e.target.value)}>
+        <option value="supplier">Registered supplier</option><option value="vendor">Third-party vendor</option>
+      </select></Field>}
+      {mode==="purchase"&&source==="vendor"&&<Field label="Third-party vendor"><input name="vendorName" className={inputStyle} required minLength={2} maxLength={160}/></Field>}
+      {mode === "purchase" && source==="supplier" && <Field label="Supplier"><select name="supplierId" className={inputStyle} required defaultValue={order?.supplier_id}><Options options={order ? suppliers.filter(s=>s.id===order.supplier_id) : suppliers}/></select></Field>}
       <Field label="Source document reference"><input name="reference" className={inputStyle} required maxLength={100} /></Field>
       {!order && templates.length > 0 && <Field label="Saved item list (replaces line entries)"><select className={inputStyle} value={template} onChange={e => setTemplate(e.target.value)}><Options options={templates} /></select></Field>}
     </div>

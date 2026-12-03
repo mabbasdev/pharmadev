@@ -14,6 +14,7 @@ type Feature = {
 };
 
 const special: Record<string, Partial<Feature>> = {
+  "/customers/all/history": { key:"customer_change_history",parent:"route_customers_all",description:"Review customer profile changes and lifecycle audit." },
   "/inventory/medicines": { key: "medicine_catalog" },
   "/inventory/medicine-history": { key: "medicine_history", initial: { enabled: true, hidden: true } },
   "/inventory/stock": { key: "stock_management", label: "Stock Levels management" },
@@ -34,8 +35,7 @@ export const featureGroups = navigation.filter(({ href }) => href !== "/dashboar
     description:"Show recurring low and out-of-stock alerts in PharmaDev."});
   if (item.href === "/customers") children.push({key:"customer_profile_images",label:"Customer profile images",parent:"route_customers_all",description:"Allow profile pictures and pharmacy logos."},{key:"customer_public_statements",label:"Public statement links",parent:"route_customers_all",
     description:"Allow 30-day read-only links to customer statement snapshots."},{key:"customer_delivery_locations",label:"Delivery locations",parent:routeFeature({href:"/customers/all",title:"All Customers"},feature.key).key,
-    description:"Save delivery addresses and map coordinates."},{key:"customer_change_history",label:"Customer change history",parent:"route_customers_all",
-    path:"/customers/all/history",description:"Review changes to customer profiles and locations."});
+    description:"Save delivery addresses and map coordinates."});
   if (item.href === "/sales") children.push({key:"rider_dispatch",label:"Rider dispatch",parent:feature.key,description:"Create Google Maps links for paid deliveries."});
   if (item.href === "/inventory") children.push({
     key: "medicine_images", label: "Medicine images", parent: "medicine_catalog",
