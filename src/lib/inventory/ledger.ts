@@ -21,14 +21,14 @@ export async function readWarehouses() {
 export async function readBatches(id?: string,connection=developmentConnection()) {
   const { sql, distributor } = connection;
   return await sql`
-    SELECT b.id, b.medicine_id, m.name AS medicine, m.sku, b.lot_number,b.expires_on::text,b.selling_price::text,
+    SELECT b.id, b.medicine_id, m.name AS medicine, m.sku, b.lot_number,b.expires_on::text,b.expires_time::text,b.expiry_cutoff::text,b.selling_price::text,
            coalesce(b.selling_price,m.selling_price)::text AS effective_price, b.held,b.notes,b.updated_at::text AS version,
            coalesce(p.physical,0)::text AS physical, coalesce(p.saleable,0)::text AS saleable, coalesce(t.in_transit,0)::text AS in_transit,
            coalesce(c.received,0)::text AS received, c.cost_min::text, c.cost_max::text
     FROM inventory_batches b JOIN distributors d ON d.id=b.distributor_id
     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
     LEFT JOIN LATERAL (SELECT sum(s.quantity) AS physical,
-             sum(s.quantity) FILTER (WHERE m.status='active' AND m.archived_at IS NULL AND NOT b.held AND b.expires_on >= (now() AT TIME ZONE 'Asia/Karachi')::date AND w.active) AS saleable
+             sum(s.quantity) FILTER (WHERE m.status='active' AND m.archived_at IS NULL AND NOT b.held AND b.expiry_cutoff > now() AND w.active) AS saleable
       FROM inventory_layer_balances s JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(s.distributor_id,s.layer_id)
       JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id) WHERE l.distributor_id=d.id AND l.batch_id=b.id) p ON true
     LEFT JOIN LATERAL (SELECT sum(l.quantity_received) AS received,min(l.unit_cost) AS cost_min,max(l.unit_cost) AS cost_max
@@ -38,7 +38,7 @@ export async function readBatches(id?: string,connection=developmentConnection()
       JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
       WHERE a.distributor_id=d.id AND a.kind='dispatch' AND l.batch_id=b.id AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id)) t ON true
     WHERE d.code=${distributor} AND NOT b.unbatched AND (${id ?? null}::uuid IS NULL OR b.id=${id ?? null}::uuid)
-    ORDER BY b.expires_on,m.name,b.lot_number
+    ORDER BY b.expiry_cutoff,m.name,b.lot_number
   ` as Batch[];
 }
 
@@ -65,10 +65,10 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
       a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,number.archive_reason,
       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
-      (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,coalesce(reversal.refunded_amount,account.refunded)::text AS refunded_amount,reversal.method AS refund_method,
+      (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,CASE WHEN revision.old_sale_id IS NOT NULL THEN '0' ELSE coalesce(reversal.refunded_amount,account.refunded)::text END AS refunded_amount,reversal.method AS refund_method,
       a.details->>'reason' AS reason,a.posted_at::text,a.result->>'net' AS net,
       a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(CASE WHEN reversal.sale_id IS NULL THEN account.total-account.paid ELSE 0 END)::text AS balance,
-      status.label AS payment_status,
+      status.label AS payment_status,revision.replacement_id::text AS replacement_id,prior.old_sale_id::text AS revised_from,fulfillment.status AS shipment_status,
       a.details->>'customerGroup' AS customer_group,a.details->>'customerKind' AS customer_kind,a.details->>'change' AS change,
       coalesce((SELECT sum(-g.quantity_delta)::text FROM inventory_ledger g WHERE (g.distributor_id,g.document_id)=(a.distributor_id,a.id)), '0') AS units,
       a.result->>'tax' AS tax,a.details->>'payment' AS payment
@@ -78,7 +78,10 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
     LEFT JOIN pos_adjusted_accounts account ON (account.distributor_id,account.id)=(a.distributor_id,a.id)
     LEFT JOIN sale_invoice_numbers number ON number.sale_id=a.id
     LEFT JOIN sale_reversals reversal ON reversal.sale_id=a.id
-    CROSS JOIN LATERAL (SELECT CASE WHEN reversal.sale_id IS NOT NULL OR account.fully_returned THEN 'Refunded' WHEN account.refunds>0 THEN 'Partially refunded' WHEN account.paid>=account.total THEN 'Paid'
+    LEFT JOIN sale_revisions revision ON revision.old_sale_id=a.id
+    LEFT JOIN sale_revisions prior ON prior.replacement_id=a.id
+    LEFT JOIN sale_fulfillment_status fulfillment ON fulfillment.sale_id=a.id
+    CROSS JOIN LATERAL (SELECT CASE WHEN revision.old_sale_id IS NOT NULL THEN 'Revised' WHEN reversal.sale_id IS NOT NULL OR account.fully_returned THEN 'Refunded' WHEN account.refunds>0 THEN 'Partially refunded' WHEN account.paid>=account.total THEN 'Paid'
       WHEN account.paid>0 THEN 'Partial' WHEN account.id IS NOT NULL THEN 'Unpaid' END AS label) status
     LEFT JOIN suppliers supplier ON supplier.distributor_id=a.distributor_id AND supplier.id=(a.details->>'supplierId')::uuid
     WHERE d.code=${distributor} AND (${kind ?? null}::text IS NULL OR a.kind=${kind ?? null})

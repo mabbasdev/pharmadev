@@ -29,7 +29,7 @@ export function SaleActionsMenu({id,invoice,paid,status,archived=false}: {
   }
   const href="/sales/all/"+id;
   const hasPayment=Number(paid)>0;
-  const reversed=status==="Refunded";
+  const reversed=status==="Refunded"||status==="Revised";
   const returnAccess=access("/sales/returns");
   const itemClass=`${popupItem} cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-primary`;
   return <>

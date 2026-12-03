@@ -126,4 +126,12 @@ Sales, Purchase, Customer and Inventory reports export PDF and XLSX for the sele
 
 Expiry alerts use the dated-lot inventory, including quantities in transit. In **Settings → Notifications**, enter the recipient and lead days and enable the digest. Super Admin can turn off **Expiry alert emails** under Notifications. The workspace bell and notifications page use the same saved read status.
 
-To send expiry emails, configure `SMTP_URL`, `EXPIRY_EMAIL_FROM` and an `EXPIRY_CRON_SECRET` of at least 24 characters. Schedule an HTTPS **POST** to `/api/expiry-email` once daily with `Authorization: Bearer <EXPIRY_CRON_SECRET>`. The job sends only if the workspace and recipient opt in and there are active expiry alerts. It records one delivery attempt per distributor per Pakistan calendar day to avoid duplicate digests. Keep mail credentials and the cron secret server-side.
+Migration 014 expands the expiry email job to include stock alerts and configurable intervals. Keep mail credentials and the cron secret server-side.
+
+### Migration 014 — Lot expiry, stock alerts, sales reports and customer audit
+
+Apply `db/migrations/014_expiry_stock_sales_profiles.sql` after migration 013, before starting the updated app. Date-only lots stay valid through the end of their existing expiry date in Pakistan time. Adding a time sets an exact cutoff. Unbatched inventory has no lot expiry.
+
+Set the recipient and alert intervals in **Settings → Notifications**. Schedule an HTTPS **POST** to `/api/expiry-email` every 15 minutes using the existing `Authorization: Bearer <EXPIRY_CRON_SECRET>` header. Each workspace interval allows one email attempt and the job sends only enabled alert types. Existing `SMTP_URL` and `EXPIRY_EMAIL_FROM` values remain supported. The optional split `SMTP_*` settings are shown in `.env.example`.
+
+Set `APP_PUBLIC_URL` to the app origin when using a reverse proxy so exported references point to the public deployment. New statement links can be copied again after a refresh. Use a stable, random, server-only `STATEMENT_LINK_SECRET` before generating them if you expect to rotate database credentials. Previously generated statement links remain valid until expiry or revocation and must be replaced once for the profile to recover the URL.

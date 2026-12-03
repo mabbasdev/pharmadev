@@ -29,7 +29,7 @@ export async function readAccount(range:TimeRange,{customer=null,entry=null,orde
         coalesce(sum(debit-credit) FILTER(WHERE day<${range.from}::date),0)::text AS opening,
         coalesce(sum(debit) FILTER(WHERE day>=${range.from}::date AND kind='Invoice'),0)::text AS invoices,
         coalesce(sum(credit) FILTER(WHERE day>=${range.from}::date AND kind='Payment'),0)::text AS payments,
-        coalesce(sum(credit) FILTER(WHERE day>=${range.from}::date AND kind IN('Credit note','Reversal')),0)::text AS credits,
+        coalesce(sum(credit) FILTER(WHERE day>=${range.from}::date AND kind IN('Credit note','Reversal','Invoice revision')),0)::text AS credits,
         coalesce(sum(debit) FILTER(WHERE day>=${range.from}::date AND kind='Refund payout'),0)::text AS payouts,
         coalesce(sum(debit-credit),0)::text AS closing FROM scoped
     ), page AS (
@@ -90,12 +90,63 @@ export async function readReportTrend(range:TimeRange) {
     LEFT JOIN entries e ON e.bucket=b.bucket ORDER BY b.bucket` as ChartPoint[];
 }
 
-export async function readCustomerProfile(id:string) {
+export async function readCustomerProfile(id:string,includeAvatar=false) {
   const {sql,distributor}=developmentConnection();
   const [customer]=await sql`SELECT c.id,c.name,c.phone,c.kind,c.group_id,g.name AS group_name,coalesce(g.discount,0)::text AS discount,
-    c.delivery_address,c.delivery_lat::text,c.delivery_lng::text,c.archived_at::text
+    c.delivery_address,c.delivery_lat::text,c.delivery_lng::text,c.archived_at::text,c.deleted_at::text,c.notes,CASE WHEN ${includeAvatar} THEN c.avatar ELSE '' END AS avatar
     FROM pos_customers c JOIN distributors d ON d.id=c.distributor_id
     LEFT JOIN pos_customer_groups g ON g.distributor_id=c.distributor_id AND g.id=c.group_id
     WHERE d.code=${distributor} AND c.id=${id}`;
-  return customer as import("@/lib/inventory/shop-types").POSCustomer & {archived_at:string|null} | undefined;
+  return customer as import("@/lib/inventory/shop-types").POSCustomer & {archived_at:string|null;deleted_at:string|null;notes:string;avatar:string} | undefined;
+}
+
+export type SalesReportFilters={query:string;warehouse:string;event:string;shipment:string};
+export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string};
+export async function readSalesReport(range:TimeRange,filters:SalesReportFilters,offset:number,limit:number) {
+  const {sql,distributor}=developmentConnection();
+  const [result]=await sql`
+    WITH scoped AS (
+      SELECT e.* FROM detailed_sales_report e JOIN distributors d ON d.id=e.distributor_id
+      WHERE d.code=${distributor} AND e.posted_at>=${range.from}::date::timestamp AT TIME ZONE ${businessZone}
+        AND e.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone}
+        AND (${filters.warehouse}='all' OR e.warehouse_code=${filters.warehouse})
+        AND (${filters.event}='all' OR e.event_type=${filters.event})
+        AND (${filters.shipment}='all' OR e.shipment=${filters.shipment})
+        AND (${filters.query}='' OR strpos(lower(concat_ws(' ',e.reference,e.reason,e.customer_name)),lower(${filters.query}))>0)
+    ), totals AS (
+      SELECT currency,count(*)::int AS entries,coalesce(sum(sales),0)::text AS sales,
+        coalesce(sum(-least(net,0)),0)::text AS credits,sum(net)::text AS net,sum(tax)::text AS tax,sum(net-cost)::text AS profit
+      FROM scoped GROUP BY currency ORDER BY currency
+    ), page AS (
+      SELECT entry_id,to_char(posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
+        reference,event_type AS kind,warehouse,customer_name AS detail,currency,net::text,shipment,reason,sale_id,refund_id,
+        tax::text,cost::text FROM scoped ORDER BY posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
+    )
+    SELECT coalesce((SELECT json_agg(totals)::text FROM totals),'[]') AS totals,
+      coalesce((SELECT json_agg(page)::text FROM page),'[]') AS rows`;
+  return {rows:JSON.parse(result.rows) as SalesReportRow[],totals:JSON.parse(result.totals) as
+    {currency:string;entries:number;sales:string;credits:string;net:string;tax:string;profit:string}[]};
+}
+
+export async function readReportWarehouses() {
+  const {sql,distributor}=developmentConnection();
+  return await sql`SELECT w.code,w.name FROM warehouses w JOIN distributors d ON d.id=w.distributor_id
+    WHERE d.code=${distributor} ORDER BY w.code` as {code:string;name:string}[];
+}
+
+export async function readOperationTotals(kind:"inventory"|"purchases",range:TimeRange):Promise<[string,number][]> {
+  const {sql,distributor}=developmentConnection();
+  if(kind==="inventory"){
+    const [totals]=await sql`SELECT count(*)::int AS entries,coalesce(sum(greatest(l.quantity_delta,0)),0)::text AS incoming,
+      coalesce(sum(-least(l.quantity_delta,0)),0)::text AS outgoing FROM inventory_ledger l
+      JOIN distributors d ON d.id=l.distributor_id JOIN inventory_documents i ON i.id=l.document_id
+      WHERE d.code=${distributor} AND i.posted_at>=${range.from}::date::timestamp AT TIME ZONE ${businessZone}
+        AND i.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone}`;
+    return [["Movements",totals.entries],["Units added",Number(totals.incoming)],["Units removed",Number(totals.outgoing)]];
+  }
+  const totals=await sql`SELECT e.currency,count(*)::int AS receipts,sum(e.purchases)::text AS amount FROM operations_report_entries e
+    JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases'
+    AND e.posted_at>=${range.from}::date::timestamp AT TIME ZONE ${businessZone}
+    AND e.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone} GROUP BY e.currency ORDER BY e.currency`;
+  return [["Receipts",totals.reduce((count,row)=>count+row.receipts,0)],...totals.map(row=>[`Purchase cost (${row.currency})`,Number(row.amount)] as [string,number])];
 }

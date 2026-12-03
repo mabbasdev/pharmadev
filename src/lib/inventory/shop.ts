@@ -8,7 +8,7 @@ export async function readCustomerDirectory(includeLocation=false,includeArchive
     sql`SELECT c.id,c.name,c.phone,c.kind,c.group_id,c.archived_at::text,CASE WHEN ${includeLocation} THEN c.delivery_address ELSE '' END AS delivery_address,
       CASE WHEN ${includeLocation} THEN c.delivery_lat::text END AS delivery_lat,CASE WHEN ${includeLocation} THEN c.delivery_lng::text END AS delivery_lng,g.name AS group_name,coalesce(g.discount,0)::text AS discount
       FROM pos_customers c JOIN distributors d ON d.id=c.distributor_id
-      LEFT JOIN pos_customer_groups g ON (g.distributor_id,g.id)=(c.distributor_id,c.group_id) WHERE d.code=${distributor} AND (${includeArchived} OR c.archived_at IS NULL) ORDER BY c.name,c.id`,
+      LEFT JOIN pos_customer_groups g ON (g.distributor_id,g.id)=(c.distributor_id,c.group_id) WHERE d.code=${distributor} AND c.deleted_at IS NULL AND (${includeArchived} OR c.archived_at IS NULL) ORDER BY c.name,c.id`,
     sql`SELECT g.id,g.name,g.discount::text FROM pos_customer_groups g JOIN distributors d ON d.id=g.distributor_id WHERE d.code=${distributor} ORDER BY g.name`,
   ]);
   return {customers:customers as POSCustomer[],groups:groups as CustomerGroup[]};

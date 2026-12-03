@@ -1,7 +1,7 @@
 import "server-only";
 import { developmentConnection } from "@/lib/db/development";
-import { routeFeatureState,type FeaturePolicies } from "@/lib/features/definitions";
-import { expiryMessage,expiryStatus } from "./expiry";
+import { featureState,routeFeatureState,type FeaturePolicies } from "@/lib/features/definitions";
+import { lotExpiryStatus } from "./expiry";
 import { readBatches,readInventoryDocuments } from "./ledger";
 import { formatCurrency } from "@/lib/utils";
 
@@ -12,18 +12,18 @@ export type WorkspaceNotice={
 };
 export async function readExpirySettings(connection=developmentConnection()) {
   const {sql,distributor}=connection;
-  const [row]=await sql`SELECT coalesce(n.email_enabled,false) AS enabled,coalesce(n.recipient,'') AS recipient,coalesce(n.lead_days,30)::int AS lead_days
+  const [row]=await sql`SELECT coalesce(n.email_enabled,false) AS enabled,coalesce(n.recipient,'') AS recipient,coalesce(n.lead_minutes,n.lead_days*1440,43200)::int AS lead_minutes,coalesce(n.repeat_minutes,1440)::int AS repeat_minutes,coalesce(n.stock_email_enabled,false) AS stock_email,coalesce(n.stock_in_app,true) AS stock_in_app
     FROM distributors d LEFT JOIN expiry_notification_settings n ON n.distributor_id=d.id WHERE d.code=${distributor}`;
-  return (row??{enabled:false,recipient:"",lead_days:30}) as {enabled:boolean;recipient:string;lead_days:number};
+  return (row??{enabled:false,recipient:"",lead_minutes:43200,repeat_minutes:1440,stock_email:false,stock_in_app:true}) as {enabled:boolean;recipient:string;lead_minutes:number;repeat_minutes:number;stock_email:boolean;stock_in_app:boolean};
 }
 export async function readExpiryNotices(lead:number,connection:Connection=developmentConnection()):Promise<WorkspaceNotice[]> {
   const batches=await readBatches(undefined,connection);
   return batches.filter(batch=>Number(batch.physical)>0||Number(batch.in_transit)>0).flatMap(batch=>{
-    const expiry=expiryStatus(batch.expires_on,lead);
-    if(expiry.days>lead)return [];
+    const expiry=lotExpiryStatus(batch.expiry_cutoff,lead);
+    if(expiry.minutes>lead)return [];
     const available=Number(batch.physical),transit=Number(batch.in_transit);
-    return [{id:`expiry:${batch.id}:${batch.expires_on}:${expiry.level}`,title:`${batch.medicine} · ${batch.lot_number}`,
-      message:`${expiryMessage(expiry.days)} · ${available} on hand${transit?` · ${transit} in transit`:""}`,
+    return [{id:`expiry:${batch.id}:${batch.expiry_cutoff}:${expiry.level}`,title:`${batch.medicine} · ${batch.lot_number}`,
+      message:`${expiry.message} · ${available} on hand${transit?` · ${transit} in transit`:""}`,
       href:`/inventory/expiry/${batch.id}`,kind:"expiry",tone:expiry.level==="soon"?"warning":"critical",read:false} satisfies WorkspaceNotice];
   });
 }
@@ -31,22 +31,17 @@ export async function readExpiryNotices(lead:number,connection:Connection=develo
 export async function readWorkspaceNotifications(policies:FeaturePolicies) {
   const {sql,distributor}=developmentConnection();
   const available=(path:string)=>routeFeatureState(path,policies)==="available";
+  const settings=await readExpirySettings();
   const [expiry,stock,sales,purchases]=await Promise.all([
-    available("/inventory/expiry")?readExpirySettings().then(settings=>readExpiryNotices(settings.lead_days)):[],
-    available("/inventory/stock")?sql`SELECT m.id,m.name,coalesce(sum(s.quantity),0)::int AS quantity
-      FROM medicines m JOIN distributors d ON d.id=m.distributor_id LEFT JOIN inventory_saleable_stock s
-      ON s.distributor_id=m.distributor_id AND s.medicine_id=m.id
-      WHERE d.code=${distributor} AND m.archived_at IS NULL AND m.status='active'
-      GROUP BY m.id HAVING count(s.medicine_id)>0 AND coalesce(sum(s.quantity),0)<=m.low_stock_threshold
-      ORDER BY quantity,m.name LIMIT 25`:[],
+    available("/inventory/expiry")?readExpiryNotices(settings.lead_minutes):[],
+    available("/inventory/stock")&&settings.stock_in_app&&featureState("stock_in_app_alerts",policies)==="available"?readStockNotices(settings.repeat_minutes,undefined,true):[],
     available("/sales/all")?readInventoryDocuments("sale"):[],
     available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.detail,e.purchases::text,e.currency FROM operations_report_entries e
       JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases' ORDER BY e.posted_at DESC LIMIT 10`:[],
   ]);
   const notices:WorkspaceNotice[]=[
     ...expiry,
-    ...stock.map(m=>({id:`stock:${m.id}:${m.quantity}`,title:m.name,message:`${m.quantity} saleable units remaining`,
-      href:"/inventory/stock",kind:"stock",tone:"warning",read:false} as const)),
+    ...stock,
     ...sales.slice(0,10).map(s=>({id:`sale:${s.id}`,title:s.reference,message:`Sale posted · ${formatCurrency(s.total??"0",s.currency)}`,
       href:`/sales/all/${s.id}`,kind:"sale",tone:"neutral",read:false} as const)),
     ...purchases.map(r=>({id:`purchase:${r.document_id}`,title:r.reference,message:`Purchase received · ${formatCurrency(r.purchases,r.currency)}`,
@@ -57,4 +52,22 @@ export async function readWorkspaceNotifications(policies:FeaturePolicies) {
     WHERE d.code=${distributor} AND n.alert_key=ANY(${notices.map(notice=>notice.id)}::text[])`;
   const seen=new Set(rows.map(row=>row.alert_key));
   return notices.map(notice=>({...notice,read:seen.has(notice.id)}));
+}
+
+export async function readStockNotices(repeat:number,connection:Connection=developmentConnection(),trackInApp=false):Promise<WorkspaceNotice[]> {
+  const {sql,distributor}=connection;
+  const rows=trackInApp?await sql`SELECT tick.medicine_id AS id,tick.name,tick.quantity,tick.threshold AS low_stock_threshold,tick.started_at::text
+    FROM distributors d CROSS JOIN LATERAL refresh_stock_alert_cycles(d.id,${repeat}) tick WHERE d.code=${distributor}`:
+    await sql`SELECT m.id,m.name,m.low_stock_threshold,coalesce(sum(s.quantity),0)::int AS quantity
+    FROM medicines m JOIN distributors d ON d.id=m.distributor_id LEFT JOIN inventory_saleable_stock s
+    ON s.distributor_id=m.distributor_id AND s.medicine_id=m.id
+    WHERE d.code=${distributor} AND m.archived_at IS NULL AND m.status='active'
+    GROUP BY m.id HAVING coalesce(sum(s.quantity),0)<=m.low_stock_threshold
+    ORDER BY quantity,m.name`;
+  return rows.map(row=>{
+    const empty=row.quantity===0;
+    return {id:`stock:${row.id}:${empty?"out":"low"}:${row.started_at??"digest"}`,title:row.name,
+      message:empty?"Out of stock":`Low stock · ${row.quantity} saleable units (threshold ${row.low_stock_threshold})`,
+      href:"/inventory/stock",kind:"stock",tone:empty?"critical":"warning",read:false};
+  });
 }

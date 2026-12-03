@@ -3,6 +3,7 @@ import { CalendarDays, CreditCard, FileText, Package, Store, UserRound } from "l
 import { readInventoryDocuments } from "@/lib/inventory/ledger";
 import { readDelivery,readItemRefunds } from "@/lib/inventory/sales";
 import { featureState } from "@/lib/features/definitions";
+import { ShipmentStatusForm } from "./shipment-status-form";
 import { DispatchCard } from "./dispatch-card";
 import { readSalePayments } from "@/lib/inventory/shop";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
@@ -26,6 +27,9 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
   if(!sale)notFound();
   const data=await invoiceData(sale);
   const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
+  const canEdit=!history&&!invoices&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded";
+  const open=canEdit&&Number(data.balance)>0;
+  const canRevise=open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
   const money=(amount:string)=>formatCurrency(amount,sale.currency);
   return <main className="max-w-5xl space-y-5">
     <Header title={invoices?sale.reference:`Sale Details — ${sale.reference}`}
@@ -60,8 +64,13 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
           <div key={label} className={`flex justify-between gap-3 ${label==="Original total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
       </dl>
     </section>}
+    {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} paid={Number(sale.balance)===0} editable={canEdit}/>}
+    {(sale.replacement_id||sale.revised_from)&&<section className={panelStyle}><h2 className="font-semibold">Invoice history</h2>
+      {sale.replacement_id&&<ActionLink href={`/sales/invoices/${sale.replacement_id}`}>View replacement invoice</ActionLink>}
+      {sale.revised_from&&<ActionLink href={`/sales/invoices/${sale.revised_from}`}>View original invoice</ActionLink>}
+    </section>}
     {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
-      canDispatch={!sale.archived_at&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0}/>}
+      canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0&&["pending","dispatched"].includes(sale.shipment_status??"")}/>}
     {refunds.length>0&&<section className={panelStyle}>
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Refund history</h2>
         <ActionLink href={`/sales/returns?sale=${id}`}>All credit notes</ActionLink></div>
@@ -74,10 +83,11 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
       {sale.archive_reason&&` · ${sale.archive_reason}`}</p>}
     {sale.reversal_reason&&<p className="rounded-xl border bg-card p-4 text-sm"><strong>Reversal reason</strong> · {sale.reversal_reason}{sale.refund_method&&` · ${sale.refund_method}`}</p>}
     {(payments.length>0||Number(data.balance)>0)&&<section className={panelStyle}>
-      <h2 className="font-semibold">Payments</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{open?"Manage open sale":"Payments"}</h2>
+        {canRevise&&<ActionLink href={`/sales/all/${id}/revise`}>Revise items and totals</ActionLink>}</div>
       {payments.length>0&&<LedgerTable title="Recorded payments" columns={["Date","Method","Amount"]}
         rows={payments.map(payment=>[formatDateTime(payment.posted_at),<span key="method" className="capitalize">{payment.method}</span>,money(payment.amount)])}/>}
-      {!sale.archived_at&&!sale.reversal_reason&&Number(data.balance)>0&&<PaymentForm key={data.balance} saleId={sale.id} balance={data.balance}/>}
+      {open&&<PaymentForm key={data.balance} saleId={sale.id} balance={data.balance}/>}
     </section>}
   </main>;
 }

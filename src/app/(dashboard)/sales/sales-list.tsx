@@ -8,6 +8,7 @@ import { SearchInput } from "@/components/ui/search-input";
 import Link from "@/components/ui/feature-link";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatCurrency, formatDate, formatDateTime } from "@/lib/utils";
+import { shipmentLabels } from "@/lib/reporting/sales-columns";
 import { saleColumns, type SaleColumn } from "@/lib/inventory/invoices";
 import type { InventoryDocument } from "@/lib/inventory/ledger-types";
 import { Header, LedgerTable } from "../inventory/_ledger/ui";
@@ -18,7 +19,7 @@ import { SaleStatus } from "./sale-status";
 import { PrintPicker } from "./print-picker";
 import { saveSaleColumns } from "./sales-actions";
 
-const statuses = ["Paid","Partial","Unpaid","Partially refunded","Refunded"];
+const statuses = ["Paid","Partial","Unpaid","Partially refunded","Refunded","Revised"];
 const currencyFields=new Set<SaleColumn>(["net","tax","total","paid","balance"]);
 
 export function SalesList({rows,invoices,history=false,hidden:initialHidden,query,status,page,more}: {
@@ -56,6 +57,7 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
       case "posted_at":return formatDateTime(row.posted_at);
       case "customer":return row.customer||"Walk-in";
       case "payment_status":return <SaleStatus status={row.payment_status}/>;
+      case "shipment_status":return shipmentLabels[row.shipment_status as keyof typeof shipmentLabels]??"—";
       case "payment":return <span className="capitalize">{row.payment||"—"}</span>;
       default:return row[key]??"—";
     }

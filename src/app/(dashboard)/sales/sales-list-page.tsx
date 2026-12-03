@@ -9,7 +9,7 @@ export async function SalesListPage({invoices,history=false,searchParams}: {invo
   await requireInventoryProject();
   const search=await searchParams;
   const query=typeof search.q==="string"?search.q.trim().slice(0,160):"";
-  const status=typeof search.status==="string"&&["Paid","Partial","Unpaid","Partially refunded","Refunded"].includes(search.status)?search.status:"";
+  const status=typeof search.status==="string"&&["Paid","Partial","Unpaid","Partially refunded","Refunded","Revised"].includes(search.status)?search.status:"";
   const offset=pageOffset(search.page);
   const [rows,hidden]=await Promise.all([readInventoryDocuments("sale",undefined,offset,{query,status,history}),invoices||history?[]:readSaleColumns()]);
   return <SalesList rows={rows.slice(0,50)} invoices={invoices} history={history} hidden={hidden} page={offset/50+1}

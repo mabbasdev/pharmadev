@@ -33,6 +33,7 @@ export interface CatalogMedicine {
   image_urls: string | null;
   unallocated_quantity: number | null;
   available_quantity: number | null;
+  nearest_expiry: string | null;
   low_stock_threshold: number;
   created_at: string;
   updated_at: string;

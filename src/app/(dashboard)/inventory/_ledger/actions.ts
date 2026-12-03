@@ -28,8 +28,8 @@ const cart = z.object({
 const documents = {
   receipt: { path: "/purchases/goods-received", schema: storage.extend({
     reference: reference.min(1), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), orderId: id.nullable().optional(),
-    items: z.array(item.extend({ lot: z.string().trim().max(80), expiresOn: z.iso.date().nullable(),
-      unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn)).min(1).max(100),
+    items: z.array(item.extend({ lot: z.string().trim().max(80), expiresOn: z.iso.date().nullable(), expiresTime:z.iso.time({precision:-1}).nullable().optional(),
+      unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn && (!i.expiresTime||!!i.expiresOn))).min(1).max(100),
   }) },
   adjustment: { path: "/inventory/adjustments", schema: storage.extend({
     layerId: id, reason, expectedQuantity: expected, quantity: z.coerce.number().int().min(-1000000).max(1000000).refine((q) => q !== 0),
@@ -53,7 +53,7 @@ const entities = {
     sourceKind:z.enum(["group","template"]).nullable(), supplierId:id, reference:reference.min(1), items:z.array(priced).max(100).refine(uniqueItems) })
     .refine(d=>d.templateId ? !!d.sourceKind && !!d.sourceVersion : d.items.length>0) },
   group: {path:"/inventory/batches",schema:z.union([groupFields,archiveGroup])},
-  batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), held: z.boolean(), notes: z.string().trim().max(1000), sellingPrice: money.nullable() }) },
+  batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), expiresOn:z.iso.date().optional(), expiresTime:z.iso.time({precision:-1}).nullable().optional(), held: z.boolean(), notes: z.string().trim().max(1000), sellingPrice: money.nullable() }) },
   warehouse: { path: "/inventory/warehouses", schema: z.object({ version: z.string().max(80).nullable(), active: z.boolean(), name: z.string().trim().min(1).max(120), code: z.string().regex(/^[A-Za-z0-9-]{1,32}$/), location: z.string().trim().max(240) }) },
   template: { path: "/inventory/templates", schema:z.union([groupFields,archiveGroup]) },
 } as const;

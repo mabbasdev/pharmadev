@@ -49,6 +49,7 @@ function RowsEditor({ medicines, initial, receipt }: {
       {receipt && <>
         <Field label="Manufacturer lot (optional)"><input className={inputStyle} name="lot" maxLength={80} /></Field>
         <Field label="Expiry date (for manufacturer lots)"><input className={inputStyle} name="expiresOn" type="date" /></Field>
+        <Field label="Expiry time (PKT, optional)"><input className={inputStyle} name="expiresTime" type="time" /></Field>
         <Field label="Unit cost"><input className={inputStyle} name="unitCost" defaultValue={unitPrice??""} type="number" min={0} step="0.0001" required /></Field>
         <Field label="Batch selling price (optional)"><input className={inputStyle} name="sellingPrice" type="number" min={0} step="0.0001" /></Field>
       </>}
@@ -72,11 +73,11 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
+    const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), times = data.getAll("expiresTime"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
     submit(async id => {
       const result = await saveInventoryDocument("receipt",id,{
         warehouseId: val(data,"warehouseId"), reference: val(data,"reference"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null,
-        items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
+        items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, expiresTime: String(times[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
       });
       return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/purchases/goods-received/${id}`};
     });
@@ -170,7 +171,7 @@ export function EntityForm({ kind, batch, warehouse, template, medicines = [] }:
     submit(async id => {
       const key = old?.id ?? id;
       const payload = kind==="batch" ? {
-        sellingPrice:val(data,"sellingPrice") || null, held: data.has("held"), notes:val(data,"notes"), version:batch?.version,
+        sellingPrice:val(data,"sellingPrice") || null, held: data.has("held"), notes:val(data,"notes"), version:batch?.version, expiresOn:val(data,"expiresOn"),expiresTime:val(data,"expiresTime")||null,
       } : kind==="warehouse" ? {
         version:warehouse?.version ?? null, code:val(data,"code"), name:val(data,"name"), location:val(data,"location"), active:data.has("active"),
       } : {
@@ -182,6 +183,8 @@ export function EntityForm({ kind, batch, warehouse, template, medicines = [] }:
   }
   return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
     {kind==="batch" ? <>
+      <Field label="Expiry date (PKT)"><input name="expiresOn" className={inputStyle} type="date" defaultValue={batch?.expires_on} required/></Field>
+      <Field label="Expiry time (PKT, optional)"><input name="expiresTime" className={inputStyle} type="time" defaultValue={batch?.expires_time?.slice(0,5)}/></Field>
       <Field label="Batch selling price (leave blank for catalog price)"><input name="sellingPrice" className={inputStyle} defaultValue={batch?.selling_price ?? ""} type="number" min={0} step="0.0001"/></Field>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="held" defaultChecked={batch?.held}/> Hold or recall this lot across all warehouses</label>
       <Field label="Notes"><textarea name="notes" className="min-h-24 rounded-lg border border-border bg-background p-3" maxLength={1000} defaultValue={batch?.notes}/></Field>

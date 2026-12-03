@@ -29,7 +29,10 @@ export const featureGroups = navigation.filter(({ href }) => href !== "/dashboar
   if (item.href === "/auth") children.push(routeFeature({ href: "/reset-password", title: "Reset Password" }, feature.key));
   if (item.href === "/notifications") children.push({key:"expiry_email_alerts",label:"Expiry alert emails",parent:feature.key,
     description:"Allow the workspace to send expiry reminder digests.",initial:{enabled:true,hidden:false}});
-  if (item.href === "/customers") children.push({key:"customer_public_statements",label:"Public statement links",parent:"route_customers_all",
+  if (item.href === "/notifications") children.push({key:"stock_email_alerts",label:"Low and out-of-stock emails",parent:feature.key,
+    description:"Allow scheduled inventory stock alerts by email."},{key:"stock_in_app_alerts",label:"In-app stock alerts",parent:feature.key,
+    description:"Show recurring low and out-of-stock alerts in PharmaDev."});
+  if (item.href === "/customers") children.push({key:"customer_profile_images",label:"Customer profile images",parent:"route_customers_all",description:"Allow profile pictures and pharmacy logos."},{key:"customer_public_statements",label:"Public statement links",parent:"route_customers_all",
     description:"Allow 30-day read-only links to customer statement snapshots."},{key:"customer_delivery_locations",label:"Delivery locations",parent:routeFeature({href:"/customers/all",title:"All Customers"},feature.key).key,
     description:"Save delivery addresses and map coordinates."},{key:"customer_change_history",label:"Customer change history",parent:"route_customers_all",
     path:"/customers/all/history",description:"Review changes to customer profiles and locations."});

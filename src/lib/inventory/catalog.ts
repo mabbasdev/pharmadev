@@ -19,7 +19,7 @@ export async function readCatalog(id?: string, includeArchived = false) {
              CASE WHEN stock.available_quantity IS NOT NULL THEN stock.available_quantity
                   WHEN legacy.unallocated_quantity IS NOT NULL OR EXISTS (SELECT 1 FROM inventory_batches b WHERE b.distributor_id=m.distributor_id AND b.medicine_id=m.id)
                   THEN 0::float8 END AS available_quantity, legacy.unallocated_quantity, m.low_stock_threshold, m.medicine_type_code, t.name AS medicine_type,
-             m.created_at::text, m.updated_at::text, m.archived_at::text
+             expiry.nearest_expiry, m.created_at::text, m.updated_at::text, m.archived_at::text
       FROM medicine_catalog c
       JOIN distributors d ON d.id = c.distributor_id
       JOIN medicines m ON m.distributor_id = c.distributor_id AND m.id = c.id
@@ -36,6 +36,14 @@ export async function readCatalog(id?: string, includeArchived = false) {
         SELECT sum(s.available_quantity)::float8 AS unallocated_quantity
         FROM medicine_warehouse_stock s WHERE s.distributor_id = m.distributor_id AND s.medicine_id = m.id
       ) legacy ON true
+      LEFT JOIN LATERAL (
+        SELECT min(b.expiry_cutoff)::text AS nearest_expiry FROM inventory_batches b
+        JOIN inventory_cost_layers l ON (l.distributor_id,l.batch_id)=(b.distributor_id,b.id)
+        JOIN inventory_layer_balances s ON (s.distributor_id,s.layer_id)=(l.distributor_id,l.id)
+        JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id)
+        WHERE b.distributor_id=m.distributor_id AND b.medicine_id=m.id AND NOT b.unbatched
+          AND NOT b.held AND b.expiry_cutoff>now() AND s.quantity>0 AND w.active AND m.status='active'
+      ) expiry ON true
       WHERE d.code = ${distributor} AND (${includeArchived}::boolean OR m.archived_at IS NULL)
         AND (${id ?? null}::uuid IS NULL OR c.id = ${id ?? null}::uuid)
       ORDER BY c.name, c.sku

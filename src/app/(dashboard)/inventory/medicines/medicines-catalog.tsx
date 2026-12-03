@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { SearchInput } from "@/components/ui/search-input";
 import { cn, formatCurrency } from "@/lib/utils";
 import type { CatalogLookup, CatalogMedicine } from "@/lib/inventory/catalog-types";
+import { formatExpiryCutoff } from "@/lib/inventory/expiry";
 import { catalogColumns, type CatalogColumnKey } from "@/lib/inventory/catalog-columns";
 import { saveCatalogColumns } from "./preferences-action";
 import { CatalogSelect, popupItem, popupSurface } from "./catalog-fields";
@@ -35,7 +36,9 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
   imagesEnabled: boolean;
   savedHiddenColumns: CatalogColumnKey[];
   stockEditor?: {
-    warehouses: { id: string; name: string }[];
+    warehouses: { id: string; name: string; code:string }[];
+    expiries: {medicine_id:string;warehouse_id:string;nearest_expiry:string}[];
+    saleable: {medicine_id:string;warehouse_id:string;quantity:number}[];
     quantities: { medicine_id: string; warehouse_id: string; quantity: number }[];
   };
 }) {
@@ -44,6 +47,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState(allOptions);
   const [brand, setBrand] = useState(allOptions);
+  const [warehouse,setWarehouse] = useState(allOptions);
   const [stock, setStock] = useState(allOptions);
   const [page, setPage] = useState(1);
   const [hiddenColumns, setHiddenColumns] = useOptimistic(savedHiddenColumns);
@@ -57,7 +61,11 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
   const columns = columnChoices.filter((column) => !hiddenColumns.includes(column.key));
   const needle = normalizeSearch(search);
   const barcodeNeedle = /^[0-9\s-]+$/.test(needle) ? needle.replace(/[\s-]/g, "") : "";
-  const filtered = medicines.filter((medicine) => {
+  const warehouseQuantities=new Map(stockEditor?.saleable.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.quantity]));
+  const warehouseExpiries=new Map(stockEditor?.expiries.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.nearest_expiry]));
+  const scoped=warehouse===allOptions?medicines:medicines.map(medicine=>({...medicine,
+    available_quantity:warehouseQuantities.get(medicine.id)??0,nearest_expiry:warehouseExpiries.get(medicine.id)??null}));
+  const filtered = scoped.filter((medicine) => {
     const matchesSearch = !needle || [medicine.name, medicine.generic_name, medicine.formula, medicine.sku, medicine.barcode]
       .some((value) => value !== null && normalizeSearch(value).includes(needle))
       || (barcodeNeedle !== "" && medicine.barcode?.includes(barcodeNeedle));
@@ -95,6 +103,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
       category: medicine.category,
       brand: medicine.brand,
       barcode: medicine.barcode || "—",
+      expiry: medicine.nearest_expiry ? formatExpiryCutoff(medicine.nearest_expiry) : "—",
       stock: medicine.available_quantity === null ? "—" : medicine.available_quantity.toLocaleString("en"),
       purchase: price(medicine.purchase_price),
       oldPurchase: price(medicine.old_purchase_price),
@@ -126,7 +135,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
         <div className="grid gap-2 min-[570px]:grid-cols-3 sm:flex sm:flex-wrap">
           {([
             { kind: "category", selected: category, set: setCategory, label: "All categories" },
-            { kind: "brand", selected: brand, set: setBrand, label: "All brands" },
+            ...(stockEditor ? [] : [{ kind: "brand", selected: brand, set: setBrand, label: "All brands" }] as const),
           ] as const).map(({ kind, selected, set, label }) => (
             <div key={kind} className="min-w-0 sm:w-40">
               <CatalogSelect label={`Filter by ${kind}`} value={selected}
@@ -134,6 +143,9 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
                 items={[{ value: allOptions, label }, ...options.filter((option) => option.kind === kind).map(({ id, name }) => ({ value: id, label: name }))]} />
             </div>
           ))}
+          {stockEditor && <div className="min-w-0 sm:w-44"><CatalogSelect label="Filter by warehouse code" value={warehouse}
+            onChange={value=>{setWarehouse(value);setPage(1);}}
+            items={[{value:allOptions,label:"All warehouses"},...stockEditor.warehouses.map(({id,code,name})=>({value:id,label:`${code} · ${name}`}))]}/></div>}
           <div className="min-w-0 sm:w-48">
             <CatalogSelect label="Filter by stock status" value={stock}
               onChange={(value) => { setStock(value); setPage(1); }}

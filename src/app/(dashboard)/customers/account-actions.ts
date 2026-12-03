@@ -9,6 +9,8 @@ import { developmentConnection,isDevelopment } from "@/lib/db/development";
 import { readRange } from "@/lib/business-period";
 import { readAccount,readCustomerProfile } from "@/lib/reporting/data";
 import { accountTable,accountSummary } from "@/lib/reporting/format";
+import { discardUploads,ImageUploadError,uploadImage,validateImage } from "@/lib/media/imagekit";
+import { sealStatementToken } from "@/lib/reporting/statement-token";
 import { writeTransactionColumns } from "@/lib/reporting/preferences";
 
 async function profileAllowed(share=false) {
@@ -26,20 +28,49 @@ export async function saveTransactionColumns(columns:unknown) {
   try{await writeTransactionColumns([...new Set(parsed.data)]);return null;}catch{return "Could not save columns.";}
 }
 
-export async function archiveCustomer(id:string) {
-  if(!z.uuid().safeParse(id).success||!await profileAllowed())return "Customer access is unavailable.";
+export async function changeCustomerLifecycle(id:string,operation:"archive"|"restore"|"delete") {
+  if(!z.uuid().safeParse(id).success||!["archive","restore","delete"].includes(operation)||!await profileAllowed())return "Customer access is unavailable.";
   const {sql,distributor}=developmentConnection();
   try{
-    await sql.transaction([
-      sql`SELECT id FROM distributors WHERE code=${distributor} FOR UPDATE`,
-      sql`UPDATE pos_customers c SET archived_at=now() FROM distributors d
-        WHERE d.code=${distributor} AND c.id=${id} AND c.distributor_id=d.id AND c.archived_at IS NULL`,
-      sql`UPDATE customer_statement_links l SET revoked_at=now() FROM distributors d
-        WHERE d.code=${distributor} AND l.distributor_id=d.id AND l.customer_id=${id} AND revoked_at IS NULL`,
-    ]);
+    await sql`SELECT change_customer_lifecycle(${distributor},${id},${operation})`;
     revalidatePath("/customers","layout");revalidatePath("/sales","layout");
     return null;
-  }catch{return "Could not archive this customer.";}
+  }catch(error){
+    return error instanceof Error&&error.message.includes("Settle the customer balance")?
+      "Settle the customer balance before deleting the profile.":"Could not update customer status.";
+  }
+}
+
+export async function saveCustomerProfileExtras(id:string,form:FormData) {
+  if(!(form instanceof FormData)||!z.uuid().safeParse(id).success||!await profileAllowed())return "Customer access is unavailable.";
+  const notes=z.string().trim().max(2000).safeParse(form.get("notes"));
+  if(!notes.success)return "Notes must be 2,000 characters or fewer.";
+  const {policies}=await readFeatureSettings();
+  const imageAllowed=featureState("customer_profile_images",policies)==="available";
+  const file=form.get("image");
+  const remove=form.get("remove")==="yes";
+  if((file||remove)&&!imageAllowed)return "Ask your administrator to enable customer profile images.";
+  const {sql,distributor}=developmentConnection();
+  let uploaded:Awaited<ReturnType<typeof uploadImage>>|undefined;
+  try{
+    const [customer]=await sql`SELECT d.id AS distributor_id FROM pos_customers c JOIN distributors d ON c.distributor_id=d.id
+      WHERE d.code=${distributor} AND c.id=${id} AND c.archived_at IS NULL`;
+    if(!customer)return "Customer is unavailable.";
+    if(file instanceof File)uploaded=await uploadImage(file,await validateImage(file),
+      `/pharmadev/distributors/${customer.distributor_id}/profiles/customers/${id}/avatar`);
+    const avatar=remove?"":uploaded?.url??null;
+    const rows=await sql`UPDATE pos_customers c SET notes=${notes.data},avatar=coalesce(${avatar},c.avatar)
+      FROM distributors d WHERE d.code=${distributor} AND c.distributor_id=d.id AND c.id=${id} AND c.archived_at IS NULL RETURNING c.id`;
+    if(!rows.length){
+      if(uploaded)await discardUploads([uploaded.fileId]);
+      return "Customer is unavailable.";
+    }
+    revalidatePath(`/customers/all/${id}`);return null;
+  }catch(error){
+    if(uploaded&&typeof error==="object"&&error!==null&&"code" in error&&typeof error.code==="string"&&/^[0-9A-Z]{5}$/.test(error.code)&&!error.code.startsWith("08"))
+      await discardUploads([uploaded.fileId]);
+    return error instanceof ImageUploadError?error.message:"Could not save profile details.";
+  }
 }
 
 export async function generateStatementLink(id:string,search:unknown) {
@@ -63,8 +94,8 @@ export async function generateStatementLink(id:string,search:unknown) {
       ), revoked AS (
         UPDATE customer_statement_links l SET revoked_at=now() FROM allowed_customer c
         WHERE l.distributor_id=c.distributor_id AND l.customer_id=c.id AND l.revoked_at IS NULL
-      ) INSERT INTO customer_statement_links(token_hash,distributor_id,customer_id,statement)
-      SELECT ${hash},c.distributor_id,c.id,${JSON.stringify({name:customer.name,range,table,summary,currency:(await readFeatureSettings()).currency})}::jsonb
+      ) INSERT INTO customer_statement_links(token_hash,distributor_id,customer_id,statement,encrypted_token)
+      SELECT ${hash},c.distributor_id,c.id,${JSON.stringify({name:customer.name,range,table,summary,currency:(await readFeatureSettings()).currency})}::jsonb,${sealStatementToken(token)}
       FROM allowed_customer c RETURNING token_hash`,
     ]);
     if(!inserted.length)return {error:"Customer is unavailable."};

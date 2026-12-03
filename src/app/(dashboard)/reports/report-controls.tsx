@@ -19,3 +19,12 @@ export function ReportPagination({path,query,page,more}:{path:string;query:strin
     {more&&<ActionLink href={`${path}?${query}&page=${page+1}`}>Next</ActionLink>}
   </nav>;
 }
+
+export function ReportStats({values}:{values:[string,number][]}) {
+  return <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+    {values.map(([label,value])=><section key={label} className="rounded-xl border bg-card p-4">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="mt-2 text-xl font-semibold tabular-nums">{value.toLocaleString("en",{maximumFractionDigits:4})}</p>
+    </section>)}
+  </div>;
+}

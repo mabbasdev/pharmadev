@@ -22,6 +22,7 @@ export const saleColumns = {
   balance: "Balance",
   payment: "Payment method",
   payment_status: "Status",
+  shipment_status: "Shipment",
 } as const;
 
 export type SaleColumn = keyof typeof saleColumns;

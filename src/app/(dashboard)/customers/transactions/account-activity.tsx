@@ -12,7 +12,7 @@ import { AccountTable } from "./account-table";
 
 export async function AccountActivity({path,search,customer}:{path:string;search:ReportSearch;customer?:string}){
   const project=await requireInventoryProject();
-  const range=readRange(search,customer?"all":"month"),page=reportPageNumber(search.page);
+  const range=readRange(search,customer?"all":path.startsWith("/reports/")?"custom":"month"),page=reportPageNumber(search.page);
   const order=search.order==="asc"?"asc":"desc";
   const selected=customer??z.uuid().safeParse(search.customer).data;
   const query=rangeQuery(range);query.set("order",order);
