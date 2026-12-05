@@ -3,7 +3,7 @@
 import Link from "@/components/ui/feature-link";
 import { tableTheme } from "../_ledger/ui";
 import { useOptimistic, useState, useTransition, type ReactNode } from "react";
-import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye } from "lucide-react";
+import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye, ReceiptText } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -210,6 +210,9 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
                           </DropdownMenuItem>
                           <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0")}>
                             <Link href={`${catalogPath}/${medicine.id}`}><Eye className="text-primary" /> View</Link>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0")}>
+                            <Link href={`${catalogPath}/${medicine.id}#supply`}><ReceiptText className="text-primary" /> Supply and costs</Link>
                           </DropdownMenuItem>
                           <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0")}>
                             <Link href={`${catalogPath}/${medicine.id}/edit`}><Pencil className="text-primary" /> Edit</Link>

@@ -76,7 +76,7 @@ function refresh() {
   revalidatePath("/inventory", "layout");
   revalidatePath("/purchases", "layout");
   revalidatePath("/sales", "layout");
-  revalidatePath("/reports/profit-loss");
+  revalidatePath("/reports", "layout");
   revalidatePath("/dashboard");
 }
 
@@ -91,7 +91,7 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
     const { sql, distributor } = developmentConnection();
     const [row] = kind==="sale"
       ? await sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
-      : kind==="receipt" ? await sql`SELECT post_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
+      : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(data.data)}::jsonb)::text AS result`;
     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
     refresh();
@@ -130,4 +130,21 @@ export async function quoteSale(raw: unknown) {
       FROM distributors d WHERE d.code=${distributor}`;
     return { quote: JSON.parse(row.quote) as SaleQuote };
   } catch (error) { return { error: message(error) }; }
+}
+
+export async function saveGoodsReceiptDraft(request:string,raw:unknown){
+  const data=documents.receipt.schema.safeParse(raw);
+  if(!data.success||!id.safeParse(request).success)return {error:"Check all required receipt fields."};
+  const {payment,...draft}=data.data;
+  if(payment&&Number(payment.amount)>0)return {error:"Leave Amount paid now blank when saving a draft."};
+  try{
+    if(!await access(documents.receipt.path))return {error:"Contact your administrator for access."};
+    const {sql,distributor}=developmentConnection();
+    await sql`SELECT save_goods_receipt_draft(${distributor},${request},${JSON.stringify(draft)}::jsonb)`;
+    refresh();
+    return {};
+  }catch(error){
+    const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
+    return {error:message(error),uncertain:!code||code.startsWith("08")||code==="40003"};
+  }
 }

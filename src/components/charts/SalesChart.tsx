@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 
 const series=[
   {key:"sales",label:"Sales before refunds",color:"#2563eb"},
-  {key:"purchases",label:"Purchases",color:"#b47412"},
+  {key:"purchases",label:"Net purchases",color:"#b47412"},
   {key:"revenue",label:"Revenue after refunds",color:"#15946b"},
 ] as const;
 type Series=typeof series[number]["key"];

@@ -5,6 +5,9 @@ import { Button } from "@/components/ui/button";
 import { DeleteMedicineButton } from "../delete-medicine";
 import { MedicineDetails, MedicineGallery } from "../medicine-details";
 import { loadMedicinePage } from "../page-data";
+import { MedicineSupply } from "../medicine-supply";
+import { routeFeatureState } from "@/lib/features/definitions";
+import { readProjectSettings } from "@/lib/features/settings";
 import { RecordCost } from "../record-cost";
 import { catalogPath } from "../routes";
 
@@ -15,6 +18,8 @@ export default async function MedicineDetailPage({ params }: { params: Promise<{
   const { id } = await params;
   const { medicine, images, imagesEnabled, options, currency } = await loadMedicinePage(id);
   if (!medicine) notFound();
+  const project=await readProjectSettings();
+  const expiryEnabled=!!project&&routeFeatureState("/inventory/expiry",project.policies)==="available";
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 text-foreground">
@@ -27,6 +32,7 @@ export default async function MedicineDetailPage({ params }: { params: Promise<{
         <div className="flex flex-wrap gap-2">
           <Button asChild><Link href={`${catalogPath}/${id}/edit`}><Pencil /> Edit Medicine</Link></Button>
           <Button asChild variant="outline"><Link href={`/inventory/batches?medicine=${id}`}>View batches</Link></Button>
+          <Button asChild variant="outline"><a href="#supply">Supply and costs</a></Button>
           <DeleteMedicineButton medicine={{ id, name: medicine.name }} />
         </div>
       </header>
@@ -35,6 +41,7 @@ export default async function MedicineDetailPage({ params }: { params: Promise<{
         <MedicineDetails medicine={medicine} />
       </section>
       {imagesEnabled && <MedicineGallery images={images} name={medicine.name} />}
+      <MedicineSupply id={id} currency={currency} expiryEnabled={expiryEnabled}/>
       <RecordCost id={id} options={options} currency={currency} />
     </div>
   );

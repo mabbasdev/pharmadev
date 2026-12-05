@@ -9,8 +9,8 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
       CASE WHEN a.revoked THEN 'Revoked' WHEN a.total=a.credit AND a.credit>0 THEN 'Fully credited'
         WHEN a.total-a.credit-a.paid+a.refund_due<=0 THEN 'Paid' WHEN a.paid>0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
     FROM purchase_accounts a JOIN warehouses w ON w.id=a.warehouse_id JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor}
-  ) SELECT a.id,a.reference,a.supplier,a.warehouse,o.reference,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
-    a.refunded::text,a.credit::text,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
+  ) SELECT a.id,a.reference,a.supplier,a.warehouse,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
+    a.refunded::text,a.credit::text,(a.total-a.credit)::text AS net,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
     a.details->>'supplierId' AS supplier_id,o.reference AS order_reference,p.part::int AS part
   FROM accounts a
     LEFT JOIN purchase_delivery_parts p ON (p.distributor_id,p.id)=(a.distributor_id,a.id)
@@ -19,12 +19,12 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
     AND (${supplier}::text IS NULL OR a.details->>'supplierId'=${supplier})
     AND (${order}::text IS NULL OR a.details->>'orderId'=${order})
     AND (${warehouse}='' OR a.warehouse_id::text=${warehouse})
-    AND (${status}='' OR a.status=${status})
-    AND (${q}='' OR strpos(lower(concat_ws(' ',a.reference,a.supplier,a.warehouse)),lower(${q}))>0)
+    AND (${status}='' OR a.status=${status} OR (${status}='pending' AND NOT a.revoked AND a.balance>0))
+    AND (${q}='' OR strpos(lower(concat_ws(' ',a.reference,a.supplier,a.warehouse,o.reference)),lower(${q}))>0)
   ORDER BY a.posted_at DESC,a.id DESC LIMIT CASE WHEN ${order}::text IS NULL THEN 51 END OFFSET ${offset}` as Purchase[];
 }
 export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
-  balance:string;refunded:string;credit:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;part:number|null};
+  balance:string;refunded:string;credit:string;net:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;part:number|null};
 
 export async function readPurchaseLines(id:string,available=false){
   const {sql,distributor}=developmentConnection();
@@ -104,4 +104,32 @@ export async function readOrderAccount(id:string){
   ]);
   return {totals:totals as {receipts:number;total:string;paid:string;credit:string;refunded:string;refund_due:string;due:string},
     history:history as {id:string;amount:string;method:string;posted_at:string;receipt_id:string;reference:string;return_id:string|null}[]};
+}
+
+export async function readGoodsReceiptDrafts(id?:string,q=""){
+  const {sql,distributor}=developmentConnection();
+  return await sql`
+    SELECT draft.id,draft.created_at::text, draft.payload->>'reference' AS reference,
+      w.name AS warehouse,coalesce(draft.payload->>'vendorName',s.name) AS supplier,
+      o.reference AS order_reference,draft.payload->>'orderId' AS order_id,draft.payload->>'mode' AS mode,
+      lines.units,lines.total,lines.items
+    FROM goods_receipt_drafts draft JOIN distributors d ON d.id=draft.distributor_id
+    LEFT JOIN warehouses w ON w.distributor_id=d.id AND w.id::text=draft.payload->>'warehouseId'
+    LEFT JOIN suppliers s ON s.distributor_id=d.id AND s.id::text=draft.payload->>'supplierId'
+    LEFT JOIN inventory_order_drafts o ON o.distributor_id=d.id AND o.id::text=draft.payload->>'orderId'
+    LEFT JOIN LATERAL (
+      SELECT sum((l.item->>'quantity')::numeric)::text AS units,
+        sum((l.item->>'quantity')::numeric*(l.item->>'unitCost')::numeric)::text AS total,
+        jsonb_agg((l.item-'medicineId')||jsonb_build_object('name',coalesce(m.name,'Unavailable medicine'),'sku',m.sku)
+          ORDER BY l.ordinality) AS items
+      FROM jsonb_array_elements(draft.payload->'items') WITH ORDINALITY l(item,ordinality)
+      LEFT JOIN medicines m ON m.distributor_id=d.id AND m.id::text=l.item->>'medicineId'
+    ) lines ON true
+    WHERE d.code=${distributor} AND draft.discarded_at IS NULL AND draft.posted_at IS NULL
+      AND (${id??null}::uuid IS NULL OR draft.id=${id??null}::uuid)
+      AND (${q}='' OR strpos(lower(concat_ws(' ',draft.payload->>'reference',o.reference,s.name,w.name,
+        draft.payload->>'vendorName',draft.payload->>'supplierReference')),lower(${q}))>0)
+    ORDER BY draft.created_at DESC,draft.id DESC
+  ` as {id:string;created_at:string;reference:string;warehouse:string|null;supplier:string|null;order_reference:string|null;order_id:string|null;
+    mode:string;units:string;total:string;items:{name:string;sku:string|null;quantity:number;unitCost:string;lot:string;expiresOn:string|null;expiresTime:string|null}[]}[];
 }

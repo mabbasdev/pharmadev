@@ -46,13 +46,17 @@ export async function readLayers(batchId?: string) {
   const { sql, distributor } = developmentConnection();
   return await sql`
     SELECT l.id,b.medicine_id,b.id AS batch_id,s.warehouse_id,w.name AS warehouse,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
-           s.quantity::text,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,r.reference AS receipt_reference,r.id AS receipt_id
+           s.quantity::text,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,r.reference AS receipt_reference,r.id AS receipt_id,
+           m.sku,o.reference AS origin_reference,o.id AS origin_id,o.kind AS origin_kind,coalesce(nullif(o.details->>'vendorName',''),supplier.name) AS origin_supplier
     FROM inventory_layer_balances s JOIN distributors d ON d.id=s.distributor_id
     JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(s.distributor_id,s.layer_id)
     JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
     JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id)
     JOIN inventory_documents r ON (r.distributor_id,r.id)=(l.distributor_id,l.receipt_id)
+    JOIN inventory_cost_layers root ON (root.distributor_id,root.id)=(l.distributor_id,coalesce(l.source_layer_id,l.id))
+    JOIN inventory_documents o ON (o.distributor_id,o.id)=(root.distributor_id,root.receipt_id)
+    LEFT JOIN suppliers supplier ON supplier.distributor_id=o.distributor_id AND supplier.id::text=o.details->>'supplierId'
     WHERE d.code=${distributor} AND (${batchId ?? null}::uuid IS NULL OR b.id=${batchId ?? null}::uuid)
     ORDER BY m.name,b.expires_on,r.posted_at,l.id
   ` as Layer[];
@@ -67,7 +71,9 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
       (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,CASE WHEN revision.old_sale_id IS NOT NULL THEN '0' ELSE coalesce(reversal.refunded_amount,account.refunded)::text END AS refunded_amount,reversal.method AS refund_method,
       a.details->>'reason' AS reason,a.details->>'receivedOn' AS received_on,a.details->>'supplierReference' AS supplier_reference,
-      a.details->>'mode' AS receipt_mode,a.details->>'orderId' AS order_id,a.posted_at::text,a.result->>'net' AS net,
+      a.details->>'mode' AS receipt_mode,a.details->>'orderId' AS order_id,
+      a.kind='receipt' AND EXISTS (SELECT 1 FROM purchase_returns pr
+        WHERE pr.distributor_id=a.distributor_id AND pr.purchase_id=a.id AND pr.revoked) AS receipt_revoked,a.posted_at::text,a.result->>'net' AS net,
       a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(CASE WHEN reversal.sale_id IS NULL THEN account.total-account.paid ELSE 0 END)::text AS balance,
       status.label AS payment_status,revision.replacement_id::text AS replacement_id,prior.old_sale_id::text AS revised_from,fulfillment.status AS shipment_status,
       a.details->>'customerGroup' AS customer_group,a.details->>'customerKind' AS customer_kind,a.details->>'change' AS change,
@@ -169,9 +175,13 @@ export async function readDashboardLedger() {
         AND a.posted_at<((now() AT TIME ZONE 'Asia/Karachi')::date+1)::timestamp AT TIME ZONE 'Asia/Karachi'),0)::text AS revenue,
       CASE WHEN count(a.result->>'profit') FILTER(WHERE a.kind IN ('sale','sale_reversal'))=count(*) FILTER(WHERE a.kind IN ('sale','sale_reversal')) THEN coalesce(sum((a.result->>'profit')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal')),0)::text END AS profit,
       coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal') AND (a.posted_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date),0)::text AS today,
-      (SELECT coalesce(sum(l.quantity_received*l.unit_cost),0)::text FROM inventory_cost_layers l JOIN inventory_documents r ON (r.distributor_id,r.id)=(l.distributor_id,l.receipt_id) WHERE l.distributor_id=d.id AND r.details->>'mode'='purchase') AS purchases
+      (SELECT coalesce(sum(e.purchases),0)::text FROM operations_report_entries e
+        WHERE e.distributor_id=d.id AND e.report='purchases') AS purchases,
+      (SELECT coalesce(sum(p.paid-p.refunded),0)::text FROM purchase_accounts p WHERE p.distributor_id=d.id) AS supplier_payments,
+      (SELECT coalesce(sum(greatest(0,p.total-p.credit-p.paid+p.refund_due)),0)::text FROM purchase_accounts p
+        WHERE p.distributor_id=d.id AND NOT p.revoked) AS pending_purchase_payments
       FROM distributors d LEFT JOIN inventory_documents a ON a.distributor_id=d.id WHERE d.code=${distributor} GROUP BY d.id`;
-  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string}};
+  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}};
 }
 
 export async function readWarehouseMedicines(warehouse:string) {

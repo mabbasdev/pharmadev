@@ -30,7 +30,7 @@ async function write(path:string,run:(db:ReturnType<typeof developmentConnection
     const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
     if(code==="P0001"&&error instanceof Error)return {error:error.message};
     if(code==="23505")return {error:"That reference already exists."};
-    return {error:"Could not confirm the change. Check your connection and migration 017 before retrying.",
+    return {error:"Could not confirm the change. Check your connection and applied migrations before retrying.",
       uncertain:!code||code.startsWith("08")||code==="40003"};
   }
 }
@@ -82,5 +82,14 @@ export async function removePurchaseDrafts(raw:unknown){
   if(!data.success)return {error:"Select up to 100 drafts and enter a reason."};
   return write("/purchases/orders",async({sql,distributor})=>{
     await sql`SELECT delete_purchase_drafts(${distributor},${JSON.stringify(data.data.targets)}::jsonb,${data.data.reason})`;
+  });
+}
+
+export async function changeGoodsReceiptDraft(target:string,operation:"post"|"delete",receivedOn?:unknown){
+  if(!id.safeParse(target).success||!(operation==="post"||operation==="delete"))return {error:"Choose a receipt draft."};
+  if(operation==="post"&&!z.iso.date().safeParse(receivedOn).success)return {error:"Choose a received date."};
+  return write("/purchases/goods-received",async({sql,distributor})=>{
+    if(operation==="post")await sql`SELECT post_saved_goods_receipt(${distributor},${target},${String(receivedOn)}::date)`;
+    else await sql`SELECT discard_goods_receipt_draft(${distributor},${target})`;
   });
 }

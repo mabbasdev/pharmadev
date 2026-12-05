@@ -36,7 +36,7 @@ export async function readWorkspaceNotifications(policies:FeaturePolicies) {
     available("/inventory/expiry")?readExpiryNotices(settings.lead_minutes):[],
     available("/inventory/stock")&&settings.stock_in_app&&featureState("stock_in_app_alerts",policies)==="available"?readStockNotices(settings.repeat_minutes,undefined,true):[],
     available("/sales/all")?readInventoryDocuments("sale"):[],
-    available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.detail,e.purchases::text,e.currency FROM operations_report_entries e
+    available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.kind,e.purchases::text,e.currency FROM operations_report_entries e
       JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases' ORDER BY e.posted_at DESC LIMIT 10`:[],
   ]);
   const notices:WorkspaceNotice[]=[
@@ -44,8 +44,8 @@ export async function readWorkspaceNotifications(policies:FeaturePolicies) {
     ...stock,
     ...sales.slice(0,10).map(s=>({id:`sale:${s.id}`,title:s.reference,message:`Sale posted · ${formatCurrency(s.total??"0",s.currency)}`,
       href:`/sales/all/${s.id}`,kind:"sale",tone:"neutral",read:false} as const)),
-    ...purchases.map(r=>({id:`purchase:${r.document_id}`,title:r.reference,message:`Purchase received · ${formatCurrency(r.purchases,r.currency)}`,
-      href:"/purchases/goods-received",kind:"purchase",tone:"neutral",read:false} as const)),
+    ...purchases.map(r=>({id:`purchase:${r.document_id}`,title:r.reference,message:`${r.kind==="Purchase receipt"?"Purchase received":r.kind} · ${formatCurrency(r.purchases,r.currency)}`,
+      href:r.kind==="Purchase receipt"?`/purchases/goods-received/${r.document_id}`:available("/purchases/returns")?`/purchases/returns/${r.document_id}`:"/purchases/goods-received",kind:"purchase",tone:"neutral",read:false} as const)),
   ];
   if(!notices.length)return notices;
   const rows=await sql`SELECT n.alert_key FROM workspace_notification_reads n JOIN distributors d ON d.id=n.distributor_id

@@ -1,0 +1,389 @@
+diff --git a/src/app/(dashboard)/inventory/_ledger/group-forms.tsx b/src/app/(dashboard)/inventory/_ledger/group-forms.tsx
+index 0df511d..6f10939 100644
+--- a/src/app/(dashboard)/inventory/_ledger/group-forms.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/group-forms.tsx
+@@ -119,13 +119,13 @@ export function OrderEntry({medicines,suppliers,lists,selected,order,suggestion}
+       return {error:result.error,next:`/purchases/orders/${order?.id??id}`};
+     });
+   }}><fieldset disabled={pending} className="space-y-4">
+-    <div className="grid gap-4 sm:grid-cols-3">
++    <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+       <Field label="Purchase order code" hint="Automatically assigned. You can enter your own unique code."><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference??suggestion} required={!!order}/></Field>
+       <Field label="Order date (PKT)"><ReportDatePicker name="orderedOn" label="Order date" initial={order?.ordered_on??localDay()}/></Field>
+-      <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
+-      {!order&&<div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
++      <Field label="Supplier"><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></Field>
++      {!order&&<Field label="Add medicines from">
+         <CatalogSelect label="Add medicines from" value={listId} onChange={setListId} items={[{value:"manual",label:"Select medicines individually"},
+-          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></div>}
++          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></Field>}
+     </div>
+     {list ? <ListPreview list={list} medicines={medicines}/> : <MedicinesInput medicines={medicines} initial={order?.items} requirePrice/>}
+     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+diff --git a/src/app/(dashboard)/inventory/expiry/[id]/page.tsx b/src/app/(dashboard)/inventory/expiry/[id]/page.tsx
+index 44ce3bf..cfe1be2 100644
+--- a/src/app/(dashboard)/inventory/expiry/[id]/page.tsx
++++ b/src/app/(dashboard)/inventory/expiry/[id]/page.tsx
+@@ -1,3 +1,4 @@
++import Link from "@/components/ui/feature-link";
+ import { notFound } from "next/navigation";
+ import { readBatches,readLayers,readMovements } from "@/lib/inventory/ledger";
+ import { formatCurrency } from "@/lib/utils";
+@@ -16,8 +17,13 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
+     actions={<><ActionLink href="/inventory/expiry">Back to expiry</ActionLink><ActionLink href={`/inventory/adjustments/new?batch=${id}`}>Adjust stock</ActionLink><ActionLink href={`/inventory/expiry/${id}/edit`} primary>Edit lot</ActionLink></>}/>
+     <section className={panelStyle}><BatchFacts batch={batch} currency={project.currency}/>{batch.notes && <p className="whitespace-pre-wrap break-words text-sm">{batch.notes}</p>}</section>
+     <h2 className="font-semibold">Warehouse and receipt balances</h2>
+-    <LedgerTable title="Warehouse and receipt balances" columns={["Warehouse","Receipt","On hand","Unit cost"]}
+-      rows={layers.map(l=>[l.warehouse,l.receipt_reference || l.receipt_id.slice(0,8),l.quantity,l.unit_cost===null?"—":formatCurrency(Number(l.unit_cost),project.currency)])}/>
++    <LedgerTable title="Warehouse and receipt balances" columns={["Warehouse","Original source","Original document","On hand","Unit cost","Actions"]}
++      rows={layers.filter(l=>Number(l.quantity)>0).map(l=>[
++        l.warehouse,l.origin_supplier??"Stock source",
++        l.origin_kind==="receipt"?<Link key="origin" href={`/purchases/goods-received/${l.origin_id}`} className="text-primary hover:underline">{l.origin_reference||"Open receipt"}</Link>:l.origin_reference,
++        l.quantity,l.unit_cost===null?"Unknown":formatCurrency(l.unit_cost,project.currency),
++        <Link key="assign" href={`/inventory/expiry/assign?layer=${l.id}&warehouse=${l.warehouse_id}`} className="text-primary hover:underline">Reassign units</Link>,
++      ])}/>
+     <h2 className="font-semibold">Stock activity</h2><MovementTable rows={movements.slice(0,50)}/>
+     <Pagination path={`/inventory/expiry/${id}`} offset={offset} more={movements.length>50}/>
+   </main>;
+diff --git a/src/app/(dashboard)/inventory/expiry/assign/form.tsx b/src/app/(dashboard)/inventory/expiry/assign/form.tsx
+index f70805e..fbb4839 100644
+--- a/src/app/(dashboard)/inventory/expiry/assign/form.tsx
++++ b/src/app/(dashboard)/inventory/expiry/assign/form.tsx
+@@ -1,5 +1,7 @@
+ "use client";
+ import { useRef,useState } from "react";
++import { toast } from "sonner";
++import { formatCurrency } from "@/lib/utils";
+ import { Plus,Trash2 } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import { SearchInput } from "@/components/ui/search-input";
+@@ -9,33 +11,41 @@ import { CatalogSelect } from "../../medicines/catalog-fields";
+ import { Field,inputStyle,panelStyle } from "../../_ledger/ui";
+ import { usePosting } from "../../_ledger/forms";
+ 
+-export function AssignExpiryForm({warehouses,layers,initial}:{warehouses:Warehouse[];layers:Layer[];initial?:Layer}){
++export function AssignExpiryForm({warehouses,layers,initial,currency}:{currency:string;warehouses:Warehouse[];layers:Layer[];initial?:Layer}){
+   const [warehouse,setWarehouse]=useState(initial?.warehouse_id??warehouses[0]?.id??"");
+   const [rows,setRows]=useState([{key:0,layer:initial?.id??""}]);
+   const [search,setSearch]=useState("");
+   const next=useRef(1);
+   const {submit,error,pending}=usePosting();
+   const available=layers.filter(layer=>layer.warehouse_id===warehouse);
+-  const matches=available.filter(layer=>[layer.medicine,layer.lot,layer.receipt_reference].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())));
++  const matches=available.filter(layer=>[layer.medicine,layer.sku,layer.lot,layer.receipt_reference,layer.origin_reference,layer.origin_supplier].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())));
+   return <form className={panelStyle} onSubmit={event=>{
+     event.preventDefault();const data=new FormData(event.currentTarget);
+-    submit(async request=>({...await saveStockExpiry(request,{warehouse,lines:rows.map(({key,layer})=>({
++    const target=data.get(`lot-${rows[0].key}`);
++    submit(async request=>{
++      const result=await saveStockExpiry(request,{warehouse,lines:rows.map(({key,layer})=>({
+       layerId:layer,quantity:data.get(`quantity-${key}`),expiryDate:data.get(`expiry-${key}`),expiryTime:data.get(`time-${key}`)||null,lot:data.get(`lot-${key}`),
+-    }))}),next:"/inventory/expiry"}));
++      }))});
++      if(!result.error)toast.success("Expiry recorded");
++      const query=new URLSearchParams({warehouse});
++      if(rows.length===1&&typeof target==="string"&&target.trim())query.set("q",target.trim());
++      return {...result,next:`/inventory/expiry?${query}`};
++    });
+   }}>
+     <fieldset disabled={pending} className="space-y-4">
+       <div className="grid items-end gap-3 sm:grid-cols-2">
+         <Field label="Warehouse"><CatalogSelect label="Warehouse" value={warehouse} items={warehouses.map(w=>({value:w.id,label:w.name}))}
+           onChange={value=>{setWarehouse(value);setRows([{key:next.current++,layer:""}]);}}/></Field>
+-        <SearchInput placeholder="Filter by medicine, lot, or receipt" value={search} onChange={event=>setSearch(event.target.value)}/>
++        <SearchInput placeholder="Filter by medicine, SKU, lot, supplier or receipt" value={search} onChange={event=>setSearch(event.target.value)}/>
+       </div>
+       <p className="text-sm text-muted-foreground">Only the units you enter move into the new expiry lot. Stock quantity and original unit cost stay the same.</p>
+       {rows.map(row=>{
+         const layer=available.find(entry=>entry.id===row.layer);
+         return <div className="space-y-3 rounded-lg border bg-background/40 p-3" key={row.key}>
+           <Field label="Medicine and source lot"><CatalogSelect label="Medicine and source lot" value={row.layer} placeholder="Choose stock"
+-            items={(layer&&!matches.includes(layer)?[layer,...matches]:matches).map(entry=>({value:entry.id,label:`${entry.medicine} · ${entry.lot||"No expiry lot"} · ${entry.quantity} on hand · ${entry.receipt_reference}`}))}
++            items={(layer&&!matches.includes(layer)?[layer,...matches]:matches).map(entry=>({value:entry.id,label:`${entry.medicine} · ${entry.lot||"No expiry lot"} · ${entry.quantity} on hand · ${entry.origin_reference || entry.origin_id.slice(0,8)} · ${entry.origin_supplier ?? "Stock source"}`}))}
+             onChange={value=>setRows(current=>current.map(r=>r.key===row.key?{...r,layer:value}:r))}/></Field>
++          {layer&&<p className="text-sm text-muted-foreground">Original document {layer.origin_reference||layer.origin_id.slice(0,8)} · {layer.origin_supplier??"Stock source"} · {layer.unit_cost===null?"Unknown unit cost":`${formatCurrency(layer.unit_cost,currency)} per unit`}</p>}
+           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+             <Field label="Units"><input className={inputStyle} name={`quantity-${row.key}`} type="number" min={1} max={layer?.quantity} required/></Field>
+             <Field label="Expiry date"><input className={inputStyle} name={`expiry-${row.key}`} type="date" required/></Field>
+diff --git a/src/app/(dashboard)/inventory/expiry/assign/page.tsx b/src/app/(dashboard)/inventory/expiry/assign/page.tsx
+index cd8f8dc..fc8cee6 100644
+--- a/src/app/(dashboard)/inventory/expiry/assign/page.tsx
++++ b/src/app/(dashboard)/inventory/expiry/assign/page.tsx
+@@ -3,13 +3,15 @@ import { requireInventoryProject } from "../../_ledger/page-data";
+ import { Header,ActionLink } from "../../_ledger/ui";
+ import { AssignExpiryForm } from "./form";
+ 
+-export default async function Page({searchParams}:{searchParams:Promise<{lot?:string}>}){
+-  await requireInventoryProject();
++export default async function Page({searchParams}:{searchParams:Promise<{lot?:string;layer?:string;warehouse?:string}>}){
++  const project=await requireInventoryProject();
+   const search=await searchParams;
+   const [warehouses,layers]=await Promise.all([readWarehouses(),readLayers()]);
+-  const initial=layers.find(layer=>layer.batch_id===search.lot&&Number(layer.quantity)>0&&warehouses.some(w=>w.id===layer.warehouse_id&&w.active));
++  const initial=layers.find(layer=>(search.layer?layer.id===search.layer&&layer.warehouse_id===search.warehouse:layer.batch_id===search.lot)
++    &&Number(layer.quantity)>0&&warehouses.some(w=>w.id===layer.warehouse_id&&w.active));
+   return <main className="space-y-5"><Header title="Assign Stock Expiry" description="Choose quantities from one warehouse. Each row can have its own expiry date and time."
+     actions={<ActionLink href="/inventory/expiry">Back to expiry</ActionLink>}/>
+-    <AssignExpiryForm warehouses={warehouses.filter(w=>w.active)} layers={layers.filter(l=>Number(l.quantity)>0)} initial={initial}/>
++    {search.layer&&!initial&&<p className="rounded-lg border border-border bg-card p-3 text-sm">That stock layer is no longer available at the selected warehouse. Choose a current source below.</p>}
++    <AssignExpiryForm currency={project.currency} warehouses={warehouses.filter(w=>w.active)} layers={layers.filter(l=>Number(l.quantity)>0)} initial={initial}/>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/inventory/medicines/[id]/page.tsx b/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
+index c6dbeca..95dd4d0 100644
+--- a/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
++++ b/src/app/(dashboard)/inventory/medicines/[id]/page.tsx
+@@ -5,6 +5,9 @@ import { Button } from "@/components/ui/button";
+ import { DeleteMedicineButton } from "../delete-medicine";
+ import { MedicineDetails, MedicineGallery } from "../medicine-details";
+ import { loadMedicinePage } from "../page-data";
++import { MedicineSupply } from "../medicine-supply";
++import { routeFeatureState } from "@/lib/features/definitions";
++import { readProjectSettings } from "@/lib/features/settings";
+ import { RecordCost } from "../record-cost";
+ import { catalogPath } from "../routes";
+ 
+@@ -15,6 +18,8 @@ export default async function MedicineDetailPage({ params }: { params: Promise<{
+   const { id } = await params;
+   const { medicine, images, imagesEnabled, options, currency } = await loadMedicinePage(id);
+   if (!medicine) notFound();
++  const project=await readProjectSettings();
++  const expiryEnabled=!!project&&routeFeatureState("/inventory/expiry",project.policies)==="available";
+ 
+   return (
+     <div className="mx-auto max-w-5xl space-y-5 text-foreground">
+@@ -27,6 +32,7 @@ export default async function MedicineDetailPage({ params }: { params: Promise<{
+         <div className="flex flex-wrap gap-2">
+           <Button asChild><Link href={`${catalogPath}/${id}/edit`}><Pencil /> Edit Medicine</Link></Button>
+           <Button asChild variant="outline"><Link href={`/inventory/batches?medicine=${id}`}>View batches</Link></Button>
++          <Button asChild variant="outline"><a href="#supply">Supply and costs</a></Button>
+           <DeleteMedicineButton medicine={{ id, name: medicine.name }} />
+         </div>
+       </header>
+@@ -35,6 +41,7 @@ export default async function MedicineDetailPage({ params }: { params: Promise<{
+         <MedicineDetails medicine={medicine} />
+       </section>
+       {imagesEnabled && <MedicineGallery images={images} name={medicine.name} />}
++      <MedicineSupply id={id} currency={currency} expiryEnabled={expiryEnabled}/>
+       <RecordCost id={id} options={options} currency={currency} />
+     </div>
+   );
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-supply.tsx b/src/app/(dashboard)/inventory/medicines/medicine-supply.tsx
+new file mode 100644
+index 0000000..9e180c0
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/medicines/medicine-supply.tsx
+@@ -0,0 +1,54 @@
++import Link from "@/components/ui/feature-link";
++import { readMedicineSupply } from "@/lib/inventory/medicine-supply";
++import { formatCurrency,formatDateTime } from "@/lib/utils";
++import { LedgerTable,panelStyle } from "../_ledger/ui";
++
++export async function MedicineSupply({id,currency,expiryEnabled}:{id:string;currency:string;expiryEnabled:boolean}){
++  const cost=await readMedicineSupply(id);
++  const money=(value:string|null)=>value===null?"Unknown":formatCurrency(value,currency);
++  function receipt(id:string,reference:string){
++    return <Link key="receipt" href={`/purchases/goods-received/${id}`} className="text-primary hover:underline">
++      {reference||"Open receipt"}
++    </Link>;
++  }
++  return <section id="supply" className="min-w-0 scroll-mt-6 space-y-4">
++    <div>
++      <h2 className="text-lg font-semibold">Suppliers, receipts and stock costs</h2>
++      <p className="text-sm text-muted-foreground">Receipt prices are the actual costs paid or owed for each delivery. The catalogue reference price is used when preparing new orders.</p>
++    </div>
++    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
++      {[
++        ["Gross purchases",money(cost.gross),`${cost.purchased} units received`],
++        ["Purchase credits",money(cost.credit),`${cost.returned} units returned or revoked`],
++        ["Net purchase cost",money(cost.net),"Gross purchases less credits"],
++        ["Stock on hand at cost",money(cost.on_hand_cost),`${cost.on_hand} units · ${cost.saleable} saleable, worth ${money(cost.saleable_cost)}`],
++      ].map(([label,value,hint])=><section key={label} className="rounded-xl border bg-card p-4">
++        <h3 className="text-sm text-muted-foreground">{label}</h3><p className="my-1 text-lg font-semibold">{value}</p>
++        <p className="text-xs text-muted-foreground">{hint}</p>
++      </section>)}
++    </div>
++    <section className={panelStyle}>
++      <h3 className="font-semibold">Purchase receipt history</h3>
++      <LedgerTable title="Purchase receipt history" columns={["Receipt","Posted","Supplier or vendor","Receiving warehouse","Received","Unit cost","Gross cost","Returned","Credit","Net cost"]}
++        rows={cost.receipts.map(r=>[
++          receipt(r.id,r.reference),formatDateTime(r.date),
++          <div key="vendor">{r.supplier}<p className="text-xs text-muted-foreground">{r.source}</p></div>,
++          `${r.warehouse} (${r.warehouse_code})`,r.units,money(r.unit_cost),money(r.gross),r.returned,money(r.credit),money(r.net),
++        ])}/>
++    </section>
++    <section className={panelStyle}>
++      <h3 className="font-semibold">Current stock by source and warehouse</h3>
++      {Number(cost.unknown_quantity)>0&&<p className="text-sm text-muted-foreground">{cost.unknown_quantity} units have an unknown acquisition cost.</p>}
++      {Number(cost.legacy_quantity)>0&&<p className="text-sm text-muted-foreground">{cost.legacy_quantity} legacy units await reconciliation into the stock ledger.</p>}
++      <LedgerTable title="Current stock by source and warehouse" columns={["Warehouse","Original source","Document","Lot","On hand","Saleable","Unit cost","On-hand cost",...(expiryEnabled?["Actions"]:[])]}
++        rows={cost.stock.map(s=>[
++          `${s.warehouse} (${s.warehouse_code})`,
++          <div key="source">{s.supplier}<p className="text-xs text-muted-foreground">{s.source}</p></div>,
++          s.source==="Stock adjustment"?s.receipt_reference:receipt(s.receipt_id,s.receipt_reference),
++          s.lot&&expiryEnabled?<Link key="lot" href={`/inventory/expiry/${s.batch_id}`} className="text-primary hover:underline">{s.lot}</Link>:s.lot??"Unbatched",
++          s.quantity,s.saleable,money(s.unit_cost),money(s.value),
++          ...(expiryEnabled?[<Link key="assign" className="text-primary hover:underline" href={`/inventory/expiry/assign?layer=${s.id}&warehouse=${s.warehouse_id}`}>Assign expiry</Link>]:[]),
++        ])}/>
++    </section>
++  </section>;
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+index 97410f7..3863a84 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+@@ -3,7 +3,7 @@
+ import Link from "@/components/ui/feature-link";
+ import { tableTheme } from "../_ledger/ui";
+ import { useOptimistic, useState, useTransition, type ReactNode } from "react";
+-import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye } from "lucide-react";
++import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye, ReceiptText } from "lucide-react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+@@ -211,6 +211,9 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+                           <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0")}>
+                             <Link href={`${catalogPath}/${medicine.id}`}><Eye className="text-primary" /> View</Link>
+                           </DropdownMenuItem>
++                          <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0")}>
++                            <Link href={`${catalogPath}/${medicine.id}#supply`}><ReceiptText className="text-primary" /> Supply and costs</Link>
++                          </DropdownMenuItem>
+                           <DropdownMenuItem asChild className={cn(popupItem, "cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0")}>
+                             <Link href={`${catalogPath}/${medicine.id}/edit`}><Pencil className="text-primary" /> Edit</Link>
+                           </DropdownMenuItem>
+diff --git a/src/lib/inventory/ledger-types.ts b/src/lib/inventory/ledger-types.ts
+index ec2be91..f35d506 100644
+--- a/src/lib/inventory/ledger-types.ts
++++ b/src/lib/inventory/ledger-types.ts
+@@ -1,6 +1,6 @@
+ export type Warehouse = { id: string; name: string; code: string; location: string; active: boolean; version: string; physical: string; saleable: string; legacy: string; in_transit: string };
+ export type Batch = { id: string; medicine_id: string; medicine: string; sku: string; lot_number: string; expires_on: string; expires_time: string | null; expiry_cutoff: string; selling_price: string | null; effective_price: string; held: boolean; notes: string; version: string; physical: string; saleable: string; in_transit: string; received: string; cost_min: string; cost_max: string };
+-export type Layer = { medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string };
++export type Layer = { medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string; origin_reference:string; origin_id:string; origin_kind:string; origin_supplier:string|null; sku:string };
+ export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
+ export type InventoryDocument = {
+   received_on?:string|null; supplier_reference?:string|null; receipt_mode?:string|null; order_id?:string|null; id: string; kind: string; supplier: string | null; customer: string | null; warehouse: string; destination: string | null; group_code: string | null; outstanding: boolean; completion: string | null; currency: string; reference: string; reason: string | null; posted_at: string; net: string | null; cost: string | null; profit: string | null; total: string | null; tax: string | null; paid:string|null; balance:string|null; payment_status:"Paid"|"Partial"|"Unpaid"|"Refunded"|"Partially refunded"|"Revised"|null;
+diff --git a/src/lib/inventory/ledger.ts b/src/lib/inventory/ledger.ts
+index 1fc3f38..ef160a1 100644
+--- a/src/lib/inventory/ledger.ts
++++ b/src/lib/inventory/ledger.ts
+@@ -46,13 +46,17 @@ export async function readLayers(batchId?: string) {
+   const { sql, distributor } = developmentConnection();
+   return await sql`
+     SELECT l.id,b.medicine_id,b.id AS batch_id,s.warehouse_id,w.name AS warehouse,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+-           s.quantity::text,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,r.reference AS receipt_reference,r.id AS receipt_id
++           s.quantity::text,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,r.reference AS receipt_reference,r.id AS receipt_id,
++           m.sku,o.reference AS origin_reference,o.id AS origin_id,o.kind AS origin_kind,coalesce(nullif(o.details->>'vendorName',''),supplier.name) AS origin_supplier
+     FROM inventory_layer_balances s JOIN distributors d ON d.id=s.distributor_id
+     JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(s.distributor_id,s.layer_id)
+     JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
+     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
+     JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id)
+     JOIN inventory_documents r ON (r.distributor_id,r.id)=(l.distributor_id,l.receipt_id)
++    JOIN inventory_cost_layers root ON (root.distributor_id,root.id)=(l.distributor_id,coalesce(l.source_layer_id,l.id))
++    JOIN inventory_documents o ON (o.distributor_id,o.id)=(root.distributor_id,root.receipt_id)
++    LEFT JOIN suppliers supplier ON supplier.distributor_id=o.distributor_id AND supplier.id::text=o.details->>'supplierId'
+     WHERE d.code=${distributor} AND (${batchId ?? null}::uuid IS NULL OR b.id=${batchId ?? null}::uuid)
+     ORDER BY m.name,b.expires_on,r.posted_at,l.id
+   ` as Layer[];
+diff --git a/src/lib/inventory/medicine-supply.ts b/src/lib/inventory/medicine-supply.ts
+new file mode 100644
+index 0000000..e33ead2
+--- /dev/null
++++ b/src/lib/inventory/medicine-supply.ts
+@@ -0,0 +1,95 @@
++import "server-only";
++import { developmentConnection } from "@/lib/db/development";
++
++type Receipt = {
++  id:string; reference:string; date:string; warehouse:string; warehouse_code:string;
++  supplier:string; source:string; unit_cost:string; units:string; returned:string;
++  gross:string; credit:string; net:string;
++};
++type Stock = {
++  id:string; receipt_id:string; receipt_reference:string; source:string; supplier:string;
++  warehouse_id:string; warehouse:string; warehouse_code:string; lot:string|null; batch_id:string;
++  quantity:string; saleable:string; unit_cost:string|null; value:string|null;
++};
++type Supply = {
++  receipts:Receipt[]; stock:Stock[];
++  purchased:string; returned:string; gross:string; credit:string; net:string;
++  on_hand:string; saleable:string; on_hand_cost:string|null; saleable_cost:string|null; unknown_quantity:string;
++  legacy_quantity:string;
++};
++
++export async function readMedicineSupply(id:string):Promise<Supply>{
++  const {sql,distributor}=developmentConnection();
++  const [result]=await sql`
++    WITH layers AS (
++      SELECT l.*, b.lot_number,b.unbatched,b.held,b.expiry_cutoff,
++        m.status='active' AND m.archived_at IS NULL AS active,
++        coalesce(l.source_layer_id,l.id) AS origin_id
++      FROM distributors d JOIN inventory_cost_layers l ON l.distributor_id=d.id
++      JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
++      JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
++      WHERE d.code=${distributor} AND m.id=${id}::uuid
++    ), originals AS (
++      SELECT l.id,l.distributor_id,l.quantity_received,l.unit_cost,r.id AS receipt_id,r.reference,r.posted_at,
++        coalesce(nullif(r.details->>'vendorName',''),s.name,
++          CASE WHEN r.details->>'mode'='opening' THEN 'Opening stock' ELSE 'Unspecified source' END) AS supplier,
++        CASE WHEN r.kind='receipt' AND r.details->>'mode'='purchase'
++          THEN CASE WHEN nullif(r.details->>'vendorName','') IS NULL THEN 'Registered supplier' ELSE 'Third-party vendor' END
++          WHEN r.kind='receipt' AND r.details->>'mode'='opening' THEN 'Opening stock'
++          ELSE 'Stock adjustment' END AS source,
++        r.kind='receipt' AND r.details->>'mode'='purchase' AS purchase,
++        w.name AS warehouse,w.code AS warehouse_code
++      FROM layers l
++      JOIN inventory_documents r ON (r.distributor_id,r.id)=(l.distributor_id,l.receipt_id)
++      JOIN warehouses w ON (w.distributor_id,w.id)=(r.distributor_id,r.warehouse_id)
++      LEFT JOIN suppliers s ON s.distributor_id=r.distributor_id AND s.id::text=r.details->>'supplierId'
++      WHERE l.source_layer_id IS NULL
++    ), returns AS (
++      SELECT l.origin_id, sum(-g.quantity_delta) AS units
++      FROM layers l JOIN inventory_ledger g ON (g.distributor_id,g.layer_id)=(l.distributor_id,l.id)
++      JOIN purchase_returns r ON (r.distributor_id,r.id)=(g.distributor_id,g.document_id)
++      GROUP BY l.origin_id
++    ), receipts AS (
++      SELECT o.receipt_id AS id,o.reference,o.posted_at::text AS date,o.warehouse,o.warehouse_code,o.supplier,o.source,
++        o.unit_cost::text AS unit_cost,sum(o.quantity_received)::text AS units,
++        coalesce(sum(r.units),0)::text AS returned,sum(o.quantity_received*o.unit_cost)::text AS gross,
++        coalesce(sum(r.units*o.unit_cost),0)::text AS credit,
++        sum((o.quantity_received-coalesce(r.units,0))*o.unit_cost)::text AS net
++      FROM originals o LEFT JOIN returns r ON r.origin_id=o.id
++      WHERE o.purchase
++      GROUP BY o.receipt_id,o.reference,o.posted_at,o.warehouse,o.warehouse_code,o.supplier,o.source,o.unit_cost
++    ), stock AS (
++      SELECT l.id,o.receipt_id,o.reference AS receipt_reference,o.source,o.supplier,
++        w.id AS warehouse_id,w.name AS warehouse,w.code AS warehouse_code,
++        CASE WHEN NOT l.unbatched THEN l.lot_number END AS lot,l.batch_id,
++        s.quantity::text,CASE WHEN w.active AND l.active AND NOT l.held AND l.expiry_cutoff>now()
++          THEN s.quantity ELSE 0 END::text AS saleable,
++        CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,
++        CASE WHEN l.cost_known THEN (s.quantity*l.unit_cost)::text END AS value
++      FROM layers l JOIN originals o ON o.id=l.origin_id
++      JOIN inventory_layer_balances s ON (s.distributor_id,s.layer_id)=(l.distributor_id,l.id)
++      JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id)
++      WHERE s.quantity>0
++    ), legacy AS (
++      SELECT coalesce(sum(s.available_quantity),0)::text AS quantity
++      FROM medicine_warehouse_stock s JOIN distributors d ON d.id=s.distributor_id
++      WHERE d.code=${distributor} AND s.medicine_id=${id}::uuid
++    )
++    SELECT
++      (SELECT coalesce(jsonb_agg(r ORDER BY r.date DESC,r.reference,r.unit_cost::numeric),'[]') FROM receipts r) AS receipts,
++      (SELECT coalesce(jsonb_agg(s ORDER BY s.warehouse_code,s.receipt_reference,s.lot,s.id),'[]') FROM stock s) AS stock,
++      (SELECT coalesce(sum(units::numeric),0)::text FROM receipts) AS purchased,
++      (SELECT coalesce(sum(returned::numeric),0)::text FROM receipts) AS returned,
++      (SELECT coalesce(sum(gross::numeric),0)::text FROM receipts) AS gross,
++      (SELECT coalesce(sum(credit::numeric),0)::text FROM receipts) AS credit,
++      (SELECT coalesce(sum(net::numeric),0)::text FROM receipts) AS net,
++      (SELECT coalesce(sum(quantity::numeric),0)::text FROM stock) AS on_hand,
++      (SELECT coalesce(sum(saleable::numeric),0)::text FROM stock) AS saleable,
++      (SELECT CASE WHEN count(*) FILTER (WHERE value IS NULL)=0 THEN coalesce(sum(value::numeric),0)::text END FROM stock) AS on_hand_cost,
++      (SELECT CASE WHEN count(*) FILTER (WHERE value IS NULL AND saleable::numeric>0)=0
++        THEN coalesce(sum(saleable::numeric*unit_cost::numeric),0)::text END FROM stock) AS saleable_cost,
++      (SELECT coalesce(sum(quantity::numeric) FILTER (WHERE value IS NULL),0)::text FROM stock) AS unknown_quantity,
++      (SELECT quantity FROM legacy) AS legacy_quantity
++  `;
++  return result as Supply;
++}

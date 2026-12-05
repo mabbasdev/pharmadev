@@ -151,3 +151,7 @@ Apply `db/migrations/016_purchase_documents.sql` after migration 015. New purcha
 ### Migration 017 — Purchase delivery parts
 
 Apply after migration 016. Adds linked delivery references, atomic receipt payments, Mobile as a payment method, and audited bulk deletion for drafts. Existing receipts retain their original document codes.
+
+### Migration 018 — Goods receipt drafts and purchase dashboard
+
+Apply migration 018 after 017. A new goods receipt can be saved as an unreceived draft with no payment. You can review and delete it or post it after the delivery arrives. Posted receipts are corrected through returns or revocation. The Dashboard displays net posted purchases, net supplier payments, and pending receipt balances separately.

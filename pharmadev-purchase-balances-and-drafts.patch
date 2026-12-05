@@ -1,0 +1,677 @@
+diff --git a/db/README.md b/db/README.md
+index cafeea2..6c7a1e2 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -147,7 +147,11 @@ To send a one-off test email, save an alert recipient and enable at least one em
+ ### Migration 016 - Purchase documents and balances
+ 
+ Apply `db/migrations/016_purchase_documents.sql` after migration 015. New purchase orders and goods receipts support generated codes and searchable medicine selection. Existing references and balances are preserved. Set `APP_PUBLIC_URL` and a stable private `DOCUMENT_SHARE_SECRET` to enable read-only document QR links in the current development app.
+-
+-### Migration 017 — Purchase delivery parts
+-
+-Apply after migration 016. Adds linked delivery references, atomic receipt payments, Mobile as a payment method, and audited bulk deletion for drafts. Existing receipts retain their original document codes.
++
++### Migration 017 — Purchase delivery parts
++
++Apply after migration 016. Adds linked delivery references, atomic receipt payments, Mobile as a payment method, and audited bulk deletion for drafts. Existing receipts retain their original document codes.
++
++### Migration 018 — Goods receipt drafts and purchase dashboard
++
++Apply migration 018 after 017. A new goods receipt can be saved as an unreceived draft with no payment. You can review and delete it or post it after the delivery arrives. Posted receipts are corrected through returns or revocation. The Dashboard displays net posted purchases, net supplier payments, and pending receipt balances separately.
+diff --git a/db/migrations/018_receipt_drafts.sql b/db/migrations/018_receipt_drafts.sql
+new file mode 100644
+index 0000000..76a9119
+--- /dev/null
++++ b/db/migrations/018_receipt_drafts.sql
+@@ -0,0 +1,65 @@
++BEGIN;
++
++CREATE TABLE goods_receipt_drafts (
++  id uuid PRIMARY KEY,
++  distributor_id uuid NOT NULL REFERENCES distributors(id),
++  payload jsonb NOT NULL CHECK (jsonb_typeof(payload)='object' AND NOT (payload ? 'payment')),
++  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
++  discarded_at timestamptz,
++  posted_at timestamptz,
++  CHECK (discarded_at IS NULL OR posted_at IS NULL)
++);
++CREATE INDEX goods_receipt_drafts_active ON goods_receipt_drafts(distributor_id,created_at DESC)
++  WHERE discarded_at IS NULL AND posted_at IS NULL;
++
++CREATE FUNCTION save_goods_receipt_draft(tenant_code text, request_id uuid, draft jsonb) RETURNS void
++LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; existing goods_receipt_drafts%ROWTYPE;
++BEGIN
++  SELECT id INTO STRICT tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++  IF draft ? 'payment' THEN RAISE EXCEPTION 'Leave the payment blank to save a receipt draft'; END IF;
++  SELECT * INTO existing FROM goods_receipt_drafts WHERE id=request_id;
++  IF FOUND THEN
++    IF existing.distributor_id=tenant AND existing.payload=draft AND existing.discarded_at IS NULL AND existing.posted_at IS NULL
++    THEN RETURN; END IF;
++    RAISE EXCEPTION 'This receipt draft is unavailable';
++  END IF;
++  IF EXISTS (SELECT 1 FROM inventory_documents WHERE id=request_id)
++  THEN RAISE EXCEPTION 'This receipt is already posted'; END IF;
++  INSERT INTO goods_receipt_drafts(id,distributor_id,payload) VALUES(request_id,tenant,draft);
++END $$;
++
++CREATE FUNCTION discard_goods_receipt_draft(tenant_code text, target uuid) RETURNS void
++LANGUAGE plpgsql AS $$
++DECLARE tenant uuid;
++BEGIN
++  SELECT id INTO STRICT tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++  UPDATE goods_receipt_drafts SET discarded_at=coalesce(discarded_at,clock_timestamp())
++    WHERE id=target AND distributor_id=tenant AND posted_at IS NULL
++      AND NOT EXISTS (SELECT 1 FROM inventory_documents WHERE id=target);
++  IF NOT FOUND THEN RAISE EXCEPTION 'Only unposted receipt drafts can be deleted'; END IF;
++END $$;
++
++CREATE FUNCTION post_saved_goods_receipt(tenant_code text, target uuid, received_on date) RETURNS void
++LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; draft goods_receipt_drafts%ROWTYPE;
++BEGIN
++  SELECT id INTO STRICT tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++  SELECT * INTO draft FROM goods_receipt_drafts WHERE id=target AND distributor_id=tenant AND discarded_at IS NULL;
++  IF NOT FOUND THEN RAISE EXCEPTION 'This receipt draft is unavailable'; END IF;
++  IF draft.posted_at IS NOT NULL THEN RETURN; END IF;
++  IF received_on IS NULL THEN RAISE EXCEPTION 'Choose the actual received date'; END IF;
++  PERFORM post_goods_receipt(tenant_code,target,draft.payload||jsonb_build_object('receivedOn',received_on));
++  UPDATE goods_receipt_drafts SET posted_at=clock_timestamp() WHERE id=target;
++END $$;
++
++CREATE FUNCTION post_new_goods_receipt(tenant_code text, request_id uuid, payload jsonb) RETURNS jsonb
++LANGUAGE plpgsql AS $$
++BEGIN
++  PERFORM id FROM distributors WHERE code=tenant_code FOR UPDATE;
++  IF EXISTS (SELECT 1 FROM goods_receipt_drafts WHERE id=request_id)
++  THEN RAISE EXCEPTION 'Open the saved draft to post these goods'; END IF;
++  RETURN post_goods_receipt(tenant_code,request_id,payload);
++END $$;
++
++COMMIT;
+diff --git a/src/app/(dashboard)/dashboard/dashboard-client.tsx b/src/app/(dashboard)/dashboard/dashboard-client.tsx
+index 8bc22ee..dfa5570 100644
+--- a/src/app/(dashboard)/dashboard/dashboard-client.tsx
++++ b/src/app/(dashboard)/dashboard/dashboard-client.tsx
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+ import { useCurrencyFormatter, useFeatureAccess } from "@/components/providers/ProjectSettings";
++import Link from "@/components/ui/feature-link";
+ import StatCard from "@/components/dashboard/StatCard";
+ import type { TimeRange } from "@/lib/business-period";
+ import type { ChartPoint } from "@/lib/reporting/data";
+@@ -11,6 +12,7 @@ import type { Batch,InventoryDocument } from "@/lib/inventory/ledger-types";
+ import QuickActions from "@/components/dashboard/QuickActions";
+ import {
+   DollarSign,
++  Clock,
+   ShoppingCart,
+   Package,
+   AlertTriangle,
+@@ -34,12 +36,30 @@ const statCards = [
+     iconColor: "text-success",
+   },
+   {
+-    title: "Total Purchases",
++    title: "Net Purchases",
++    detail: "Posted receipts less supplier credits",
+     path: "/purchases/all",
+     icon: TrendingUp,
+     iconBg: "bg-info/10",
+     iconColor: "text-info",
+   },
++  {
++    title: "Net Supplier Payments",
++    path: "/purchases/all",
++    detail: "Payments sent less refunds received",
++    icon: DollarSign,
++    iconBg: "bg-info/10",
++    iconColor: "text-info",
++  },
++  {
++    title: "Pending Purchase Payments",
++    path: "/purchases/all",
++    href: "/purchases/all?status=pending",
++    detail: "View unpaid and partially paid receipts",
++    icon: Clock,
++    iconBg: "bg-warning/10",
++    iconColor: "text-warning",
++  },
+   {
+     title: "Total Medicines",
+     path: "/inventory/medicines",
+@@ -80,7 +100,7 @@ function RestrictedCard({ title }: { title: string }) {
+ export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend }: {
+   catalogCounts: Partial<Record<string, number>>;
+   categoryData: { category: string; value: number }[];
+-  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string}} | null;
++  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}} | null;
+   range:TimeRange;
+   trend:ChartPoint[]|null;
+   sales: InventoryDocument[];
+@@ -90,7 +110,8 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
+   const access = useFeatureAccess();
+   const financial: Record<string,string | undefined> = {
+     "Today's Sales":ledger?.totals.today,"Revenue This Month":ledger?.totals.revenue,
+-    "Total Purchases":ledger?.totals.purchases,"Gross Profit":ledger?.totals.profit??undefined,
++    "Net Purchases":ledger?.totals.purchases,"Net Supplier Payments":ledger?.totals.supplier_payments,
++    "Pending Purchase Payments":ledger?.totals.pending_purchase_payments,"Gross Profit":ledger?.totals.profit??undefined,
+   };
+   return (
+     <div className="space-y-6">
+@@ -107,18 +128,14 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
+ 
+       {/* Stat Cards */}
+       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+-        {statCards.filter(({ path }) => access(path) !== "hidden").map((card) => access(card.path) === "disabled" ? (
+-          <RestrictedCard key={card.title} title={card.title} />
+-        ) : (
+-          <StatCard
+-            key={card.title}
+-            title={card.title}
+-            value={financial[card.title] !== undefined ? formatCurrency(Number(financial[card.title])) : catalogCounts[card.title]?.toLocaleString("en") ?? "—"}
+-            icon={card.icon}
+-            iconBg={card.iconBg}
+-            iconColor={card.iconColor}
+-          />
+-        ))}
++        {statCards.filter(({path})=>access(path)!=="hidden").map(card=>{
++          if(access(card.path)==="disabled")return <RestrictedCard key={card.title} title={card.title}/>;
++          const summary=<StatCard title={card.title} detail={card.detail}
++            value={financial[card.title]!==undefined?formatCurrency(Number(financial[card.title])):catalogCounts[card.title]?.toLocaleString("en")??"—"}
++            icon={card.icon} iconBg={card.iconBg} iconColor={card.iconColor}/>;
++          return card.href?<Link key={card.title} href={card.href} className="rounded-xl focus-visible:outline focus-visible:outline-primary">{summary}</Link>:
++            <div key={card.title}>{summary}</div>;
++        })}
+       </div>
+ 
+         {access("/sales/all") !== "hidden" && (
+diff --git a/src/app/(dashboard)/inventory/_ledger/actions.ts b/src/app/(dashboard)/inventory/_ledger/actions.ts
+index 71d3503..34d38cc 100644
+--- a/src/app/(dashboard)/inventory/_ledger/actions.ts
++++ b/src/app/(dashboard)/inventory/_ledger/actions.ts
+@@ -76,7 +76,7 @@ function refresh() {
+   revalidatePath("/inventory", "layout");
+   revalidatePath("/purchases", "layout");
+   revalidatePath("/sales", "layout");
+-  revalidatePath("/reports/profit-loss");
++  revalidatePath("/reports", "layout");
+   revalidatePath("/dashboard");
+ }
+ 
+@@ -91,7 +91,7 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
+     const { sql, distributor } = developmentConnection();
+     const [row] = kind==="sale"
+       ? await sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
+-      : kind==="receipt" ? await sql`SELECT post_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
++      : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
+       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(data.data)}::jsonb)::text AS result`;
+     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
+     refresh();
+@@ -131,3 +131,20 @@ export async function quoteSale(raw: unknown) {
+     return { quote: JSON.parse(row.quote) as SaleQuote };
+   } catch (error) { return { error: message(error) }; }
+ }
++
++export async function saveGoodsReceiptDraft(request:string,raw:unknown){
++  const data=documents.receipt.schema.safeParse(raw);
++  if(!data.success||!id.safeParse(request).success)return {error:"Check all required receipt fields."};
++  const {payment,...draft}=data.data;
++  if(payment&&Number(payment.amount)>0)return {error:"Leave Amount paid now blank when saving a draft."};
++  try{
++    if(!await access(documents.receipt.path))return {error:"Contact your administrator for access."};
++    const {sql,distributor}=developmentConnection();
++    await sql`SELECT save_goods_receipt_draft(${distributor},${request},${JSON.stringify(draft)}::jsonb)`;
++    refresh();
++    return {};
++  }catch(error){
++    const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
++    return {error:message(error),uncertain:!code||code.startsWith("08")||code==="40003"};
++  }
++}
+diff --git a/src/app/(dashboard)/inventory/_ledger/forms.tsx b/src/app/(dashboard)/inventory/_ledger/forms.tsx
+index 1133f45..8ec3633 100644
+--- a/src/app/(dashboard)/inventory/_ledger/forms.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/forms.tsx
+@@ -9,7 +9,7 @@ import { usePathname,useRouter } from "next/navigation";
+ import { Plus, Trash2 } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import type { Batch, Layer, OrderTemplate, PurchaseDraft, Warehouse } from "@/lib/inventory/ledger-types";
+-import { saveInventoryDocument, saveInventoryEntity } from "./actions";
++import { saveGoodsReceiptDraft, saveInventoryDocument, saveInventoryEntity } from "./actions";
+ import { QuantityInput } from "./quantity-input";
+ import { Field, inputStyle, panelStyle } from "./ui";
+ 
+@@ -83,12 +83,19 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
+     const data = new FormData(event.currentTarget);
+     const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), times = data.getAll("expiresTime"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
+     const entered=val(data,"reference").trim();
+-    submit(async id => {
+-      const result = await saveInventoryDocument("receipt",id,{
+-        warehouseId: val(data,"warehouseId"), reference:entered===suggestion?"":entered, supplierReference:val(data,"supplierReference").trim()||null, payment:mode==="purchase"&&val(data,"paymentAmount")?{amount:val(data,"paymentAmount"),method:val(data,"paymentMethod")}:undefined, receivedOn:val(data,"receivedOn"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null, vendorName:val(data,"vendorName").trim()||null,
+-        items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, expiresTime: String(times[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
+-      });
+-      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/purchases/goods-received/${id}`};
++    const saveDraft=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="draft";
++    const payload={
++      warehouseId:val(data,"warehouseId"),reference:entered===suggestion?"":entered,
++      supplierReference:val(data,"supplierReference").trim()||null,
++      payment:mode==="purchase"&&val(data,"paymentAmount")?{amount:val(data,"paymentAmount"),method:val(data,"paymentMethod")}:undefined,
++      receivedOn:val(data,"receivedOn"),mode,orderId:order?.id??null,supplierId:val(data,"supplierId")||null,
++      vendorName:val(data,"vendorName").trim()||null,
++      items:readItems(data).map((item,index)=>({...item,lot:String(lots[index]),expiresOn:String(dates[index])||null,
++        expiresTime:String(times[index])||null,unitCost:String(costs[index]),sellingPrice:String(prices[index])||null})),
++    };
++    submit(async id=>{
++      const result=saveDraft?await saveGoodsReceiptDraft(id,payload):await saveInventoryDocument("receipt",id,payload);
++      return {error:result.error,uncertain:result.uncertain,next:saveDraft?`/purchases/goods-received/drafts/${id}`:`/purchases/goods-received/${id}`};
+     });
+   }
+   return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
+@@ -112,7 +119,11 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
+         <Field label="Payment method"><CatalogSelect name="paymentMethod" label="Payment method" defaultValue="Cash" items={["Cash","Bank transfer","Card","Mobile","Other"].map(value=>({value,label:value}))}/></Field>
+       </div>
+     </section>}
+-    {errorBox(error)}<Button type="submit">{pending ? "Posting…" : "Post receipt"}</Button>
++    {errorBox(error)}
++    <div className="flex flex-wrap gap-2">
++      <Button type="submit" value="post">{pending?"Saving…":"Post receipt"}</Button>
++      <Button type="submit" value="draft" variant="outline">Save unreceived draft</Button>
++    </div>
+   </fieldset></form>;
+ }
+ 
+diff --git a/src/app/(dashboard)/purchases/actions.ts b/src/app/(dashboard)/purchases/actions.ts
+index a112799..a7a7608 100644
+--- a/src/app/(dashboard)/purchases/actions.ts
++++ b/src/app/(dashboard)/purchases/actions.ts
+@@ -30,7 +30,7 @@ async function write(path:string,run:(db:ReturnType<typeof developmentConnection
+     const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
+     if(code==="P0001"&&error instanceof Error)return {error:error.message};
+     if(code==="23505")return {error:"That reference already exists."};
+-    return {error:"Could not confirm the change. Check your connection and migration 017 before retrying.",
++    return {error:"Could not confirm the change. Check your connection and applied migrations before retrying.",
+       uncertain:!code||code.startsWith("08")||code==="40003"};
+   }
+ }
+@@ -84,3 +84,12 @@ export async function removePurchaseDrafts(raw:unknown){
+     await sql`SELECT delete_purchase_drafts(${distributor},${JSON.stringify(data.data.targets)}::jsonb,${data.data.reason})`;
+   });
+ }
++
++export async function changeGoodsReceiptDraft(target:string,operation:"post"|"delete",receivedOn?:unknown){
++  if(!id.safeParse(target).success||!(operation==="post"||operation==="delete"))return {error:"Choose a receipt draft."};
++  if(operation==="post"&&!z.iso.date().safeParse(receivedOn).success)return {error:"Choose a received date."};
++  return write("/purchases/goods-received",async({sql,distributor})=>{
++    if(operation==="post")await sql`SELECT post_saved_goods_receipt(${distributor},${target},${String(receivedOn)}::date)`;
++    else await sql`SELECT discard_goods_receipt_draft(${distributor},${target})`;
++  });
++}
+diff --git a/src/app/(dashboard)/purchases/all/[id]/page.tsx b/src/app/(dashboard)/purchases/all/[id]/page.tsx
+index 549b477..330bebc 100644
+--- a/src/app/(dashboard)/purchases/all/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/all/[id]/page.tsx
+@@ -23,8 +23,8 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
+     <div className="flex flex-wrap items-center gap-3">{purchase.order_reference&&purchase.part&&<span className="text-sm font-medium">{purchase.order_reference}-{deliverySuffix(purchase.part)}</span>}<PurchaseStatus value={purchase.status}/>
+       <span className="text-sm text-muted-foreground">{purchase.vendor?"Third-party vendor":"Registered supplier"}</span>
+       {purchase.supplier_id&&<Link href={`/purchases/suppliers/${purchase.supplier_id}`} className="text-sm font-medium underline">Supplier profile</Link>}</div>
+-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{[
+-      ["Grand total",purchase.total],["Paid",purchase.paid],["Credits",purchase.credit],["Refunds received",purchase.refunded],["Balance due",purchase.balance],
++    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[
++      ["Gross receipt",purchase.total],["Supplier credits",purchase.credit],["Net purchase cost",purchase.net],["Paid",purchase.paid],["Refunds received",purchase.refunded],["Balance due",purchase.balance],
+     ].map(([label,value])=><div className="rounded-xl border bg-card p-4" key={label}><div className="text-sm text-muted-foreground">{label}</div><div className="mt-1 text-lg font-semibold">{money(value)}</div></div>)}</div>
+     <section className={panelStyle}>
+       <h2 className="font-semibold">Medicines received</h2>
+diff --git a/src/app/(dashboard)/purchases/all/page.tsx b/src/app/(dashboard)/purchases/all/page.tsx
+index 1a8a6dc..34b4e71 100644
+--- a/src/app/(dashboard)/purchases/all/page.tsx
++++ b/src/app/(dashboard)/purchases/all/page.tsx
+@@ -25,18 +25,18 @@ export default async function Page({searchParams}:{searchParams:Promise<Record<s
+   const query=new URLSearchParams({q,warehouse,status,...(order?{order}:{}),...(selected?{columns:selected}:{})});
+   const visible=order?data:data.slice(0,50);
+   return <main className="space-y-5">
+-    <Header title="All Purchases" description="Posted goods receipts, supplier credits and payment balances."
++    <Header title={status==="pending"?"Pending purchase payments":"All Purchases"} description={status==="pending"?"Unpaid and partially paid receipts with a balance still due.":"Posted goods receipts, supplier credits and payment balances."}
+       actions={<ActionLink href="/purchases/goods-received/new" primary>Receive goods</ActionLink>}/>
+-    {!order&&<PurchaseOrderSummaries query={q} payment={status} hidden={!!warehouse}/> }
++    {!order&&status!=="pending"&&<PurchaseOrderSummaries query={q} payment={status} hidden={!!warehouse}/> }
+     <form className="grid items-center gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2 xl:grid-cols-[minmax(14rem,1fr)_12rem_12rem_auto]">
+       <SearchInput className="min-w-48 flex-1" name="q" defaultValue={q} placeholder="Search reference, supplier or warehouse"/>
+       {order&&<input type="hidden" name="order" value={order}/>}
+       {selected&&<input type="hidden" name="columns" value={selected}/>}
+       <CatalogSelect label="Warehouse" name="warehouse" defaultValue={warehouse||"all"} items={[{value:"all",label:"All warehouses"},...warehouses.map(w=>({value:w.id,label:w.name}))]}/>
+-      <CatalogSelect label="Payment status" name="status" defaultValue={status||"all"} items={[{value:"all",label:"All payment statuses"},...["Paid","Partially paid","Unpaid","Fully credited","Revoked"].map(value=>({value,label:value}))]}/>
++      <CatalogSelect label="Payment status" name="status" defaultValue={status||"all"} items={[{value:"all",label:"All payment statuses"},{value:"pending",label:"Balance due"},...["Paid","Partially paid","Unpaid","Fully credited","Revoked"].map(value=>({value,label:value}))]}/>
+       <Button type="submit">Apply filters</Button>
+     </form>
+-    <PurchaseColumnsTable columns={columns} query={query.toString()} selection={selected} required={["Purchase order","Payment status"]} defaults={columns.filter(c=>!["Posted","Credits","Refunded","Units received"].includes(c))} rows={visible.map(p=>{
++    <PurchaseColumnsTable columns={columns} query={query.toString()} selection={selected} required={["Purchase order","Payment status",...(status==="pending"?["Balance"]:[])]} defaults={columns.filter(c=>!["Posted","Credits","Refunded","Units received"].includes(c))} rows={visible.map(p=>{
+       const href=`/purchases/all/${p.id}`;const money=(value:string)=>formatCurrency(value,p.currency);
+       return [<Link key="ref" className="font-semibold text-primary underline-offset-4 hover:underline" href={href}>{p.reference}</Link>,p.order_id&&<div key="order"><Link className="text-primary hover:underline" href={`/purchases/orders/${p.order_id}`}>{p.order_reference}</Link>{p.part&&<span className="block text-xs text-muted-foreground">Part {deliverySuffix(p.part)}</span>}</div>,
+         <span key="supplier">{p.supplier}{p.vendor&&<span className="block text-xs text-muted-foreground">Third-party vendor</span>}</span>,
+diff --git a/src/app/(dashboard)/purchases/goods-received/drafts/[id]/page.tsx b/src/app/(dashboard)/purchases/goods-received/drafts/[id]/page.tsx
+new file mode 100644
+index 0000000..851d5ae
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/goods-received/drafts/[id]/page.tsx
+@@ -0,0 +1,31 @@
++import { localDay } from "@/lib/business-period";
++import { notFound } from "next/navigation";
++import { readGoodsReceiptDrafts } from "@/lib/inventory/purchases";
++import { formatCurrency } from "@/lib/utils";
++import { requireInventoryProject } from "@/app/(dashboard)/inventory/_ledger/page-data";
++import { ActionLink,Header,LedgerTable,panelStyle } from "@/app/(dashboard)/inventory/_ledger/ui";
++import { ReceiptDraftControls } from "./receipt-draft-controls";
++
++export default async function Page({params}:{params:Promise<{id:string}>}){
++  const {id}=await params;
++  const project=await requireInventoryProject(id);
++  const [draft]=await readGoodsReceiptDrafts(id);
++  if(!draft)notFound();
++  const money=(amount:string)=>formatCurrency(amount,project.currency);
++  return <main className="space-y-5">
++    <Header title={draft.reference||"Goods receipt draft"} description="Unreceived · No payments recorded"
++      actions={<ActionLink href="/purchases/goods-received">Back to goods received</ActionLink>}/>
++    <section className={panelStyle}>
++      <dl className="grid gap-4 sm:grid-cols-3">
++        <div><dt className="text-sm text-muted-foreground">Warehouse</dt><dd>{draft.warehouse??"—"}</dd></div>
++        <div><dt className="text-sm text-muted-foreground">Supplier or vendor</dt><dd>{draft.supplier??(draft.mode==="opening"?"Opening stock":"—")}</dd></div>
++        <div><dt className="text-sm text-muted-foreground">Purchase order</dt><dd>{draft.order_id?<ActionLink href={`/purchases/orders/${draft.order_id}`}>{draft.order_reference??"View order"}</ActionLink>:"—"}</dd></div>
++      </dl>
++      <LedgerTable title="Draft receipt items" columns={["Medicine","SKU","Units","Unit cost","Lot","Expiry (PKT)"]}
++        rows={draft.items.map(item=>[item.name,item.sku??"—",item.quantity,money(item.unitCost),item.lot||"—",
++          [item.expiresOn,item.expiresTime].filter(Boolean).join(" ")||"—"])}/>
++      <p className="font-semibold">{draft.units} units · {money(draft.total)}</p>
++      <ReceiptDraftControls id={id} today={localDay()}/>
++    </section>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/goods-received/drafts/[id]/receipt-draft-controls.tsx b/src/app/(dashboard)/purchases/goods-received/drafts/[id]/receipt-draft-controls.tsx
+new file mode 100644
+index 0000000..181f7f3
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/goods-received/drafts/[id]/receipt-draft-controls.tsx
+@@ -0,0 +1,43 @@
++"use client";
++
++import { ReportDatePicker } from "@/components/ui/report-date-picker";
++import { useState } from "react";
++import { Button } from "@/components/ui/button";
++import { Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle } from "@/components/ui/dialog";
++import { usePosting } from "@/app/(dashboard)/inventory/_ledger/forms";
++import { changeGoodsReceiptDraft } from "../../../actions";
++
++export function ReceiptDraftControls({id,today}:{id:string;today:string}){
++  const [operation,setOperation]=useState<"post"|"delete"|null>(null);
++  const {submit,pending,error}=usePosting();
++  return <>
++    <div className="flex flex-wrap gap-2">
++      <Button onClick={()=>setOperation("post")}>Post receipt</Button>
++      <Button variant="outline" className="text-destructive" onClick={()=>setOperation("delete")}>Delete draft</Button>
++    </div>
++    <Dialog open={!!operation} onOpenChange={open=>{if(!open&&!pending)setOperation(null);}}>
++      <DialogContent>
++        <DialogHeader>
++          <DialogTitle>{operation==="post"?"Post received goods?":"Delete unreceived draft?"}</DialogTitle>
++          <DialogDescription>{operation==="post"?"Confirm the stock has arrived. Posting records the goods and any supplier balance.":"This removes the draft from the active list. No stock or payments have been posted."}</DialogDescription>
++        </DialogHeader>
++        <form className="space-y-4" onSubmit={event=>{
++          event.preventDefault();
++          if(!operation)return;
++          const date=new FormData(event.currentTarget).get("receivedOn");
++          submit(async()=>({...await changeGoodsReceiptDraft(id,operation,date),
++            next:operation==="post"?`/purchases/goods-received/${id}`:"/purchases/goods-received"}));
++        }}>
++          {operation==="post"&&<ReportDatePicker name="receivedOn" label="Received date (PKT)" initial={today}/>}
++          {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
++          <div className="flex justify-end gap-2">
++            <Button type="button" variant="outline" disabled={pending} onClick={()=>setOperation(null)}>Cancel</Button>
++            <Button type="submit" variant={operation==="post"?"default":"destructive"} disabled={pending}>
++              {pending?"Saving…":operation==="post"?"Confirm posting":"Confirm deletion"}
++            </Button>
++          </div>
++        </form>
++      </DialogContent>
++    </Dialog>
++  </>;
++}
+diff --git a/src/app/(dashboard)/purchases/goods-received/page.tsx b/src/app/(dashboard)/purchases/goods-received/page.tsx
+index ceb21aa..7be3d0e 100644
+--- a/src/app/(dashboard)/purchases/goods-received/page.tsx
++++ b/src/app/(dashboard)/purchases/goods-received/page.tsx
+@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
+ import { receiptSeries } from "../delivery-parts";
+ import { purchaseProgress } from "@/lib/inventory/purchase-deliveries";
+ import { itemTotal } from "@/lib/inventory/group-pricing";
++import { readGoodsReceiptDrafts } from "@/lib/inventory/purchases";
+ import { formatCurrency } from "@/lib/utils";
+ import { readInventoryDocuments,readPurchaseDrafts } from "@/lib/inventory/ledger";
+ import { formatDateTime } from "@/lib/utils";
+@@ -15,7 +16,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{page?:s
+   await requireInventoryProject();
+   const search=await searchParams,offset=pageOffset(search.page);
+   const q=typeof search.q==="string"?search.q.trim().slice(0,160):"";
+-  const [receipts,orders]=await Promise.all([readInventoryDocuments("receipt",undefined,offset,{query:q}),readPurchaseDrafts()]);
++  const [receipts,orders,drafts]=await Promise.all([readInventoryDocuments("receipt",undefined,offset,{query:q}),readPurchaseDrafts(),readGoodsReceiptDrafts(undefined,q)]);
+   const ordersById=new Map(orders.map(order=>[order.id,order]));
+   const tracked=orders.filter(o=>(o.receipt_count||!o.closed_at)&&[o.reference,receiptSeries(o.reference),o.supplier,...o.receipts.map(r=>r.reference)].some(value=>value.toLowerCase().includes(q.toLowerCase())));
+   const url=(page:number)=>`?${new URLSearchParams({q,page:String(page)})}`;
+@@ -25,6 +26,13 @@ export default async function Page({searchParams}:{searchParams:Promise<{page?:s
+       <SearchInput className="flex-1" name="q" defaultValue={q} placeholder="Search receipt, supplier document, supplier or warehouse"/>
+       <Button type="submit" variant="outline">Apply</Button>
+     </form>
++    {drafts.length>0&&<section className={panelStyle}>
++      <h2 className="font-semibold">Unreceived receipt drafts</h2>
++      <LedgerTable title="Unreceived receipt drafts" columns={["Receipt","Purchase order","Warehouse","Units","Status","Actions"]}
++        rows={drafts.map(d=>[d.reference||"Automatic reference on posting",d.order_reference??"—",d.warehouse??"—",d.units,
++          <PurchaseStatus key="status" value="Draft · unpaid"/>,
++          <ActionLink key="review" href={`/purchases/goods-received/drafts/${d.id}`}>Review draft</ActionLink>])}/>
++    </section>}
+     {tracked.length>0&&<section className={panelStyle}>
+       <h2 className="font-semibold">Purchase order deliveries</h2>
+       <LedgerTable title="Purchase order deliveries" columns={["Delivery schedule","Purchase order","Supplier","Remaining units","Remaining value","Receiving","Payment"]} rows={tracked.map(o=>{
+@@ -34,13 +42,14 @@ export default async function Page({searchParams}:{searchParams:Promise<{page?:s
+           o.closed_at?"—":formatCurrency(itemTotal(o.remaining)??"0",o.currency),<PurchaseStatus key="receiving" value={status.receiving}/>,<PurchaseStatus key="payment" value={status.payment}/>];
+       })}/>
+     </section>}
+-    <LedgerTable title="Goods received" columns={["Receipt","Purchase order","Received date","Supplier / vendor","Warehouse","Type","Actions"]}
++    <LedgerTable title="Goods received" columns={["Receipt","Purchase order","Received date","Supplier / vendor","Warehouse","Type","Status","Actions"]}
+       rows={receipts.slice(0,50).map(row=>{
+         const href=`/purchases/goods-received/${row.id}`;
+         const order=row.order_id?ordersById.get(row.order_id):null;
+         return [<Link key="ref" href={href} className="font-semibold text-primary hover:underline">{row.reference||row.id.slice(0,8)}</Link>,
+           order&&<Link key="order" href={`/purchases/orders/${order.id}`} className="text-primary hover:underline">{order.reference}</Link>,
+           row.received_on||formatDateTime(row.posted_at),row.supplier??"—",row.warehouse,row.receipt_mode==="purchase"?"Supplier receipt":"Opening stock",
++          <PurchaseStatus key="status" value={row.receipt_revoked?"Revoked":"Posted"}/>,
+           <PurchaseActions key="actions" href={href}/>];
+       })}/>
+     <div className="flex gap-2">{offset>0&&<ActionLink href={url(offset/50)}>Previous</ActionLink>}
+diff --git a/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx b/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
+index f730bfb..6b0ebb3 100644
+--- a/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
+@@ -13,9 +13,9 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
+   if(!supplier)notFound();
+   return <main className="space-y-5"><Header title={supplier.name} description={`${supplier.purchases} posted purchases · ${supplier.units} units originally received`}
+     actions={<ActionLink href="/purchases/suppliers">Back to suppliers</ActionLink>}/>
+-    <LedgerTable title="Supplier purchase history" columns={["Purchase","Warehouse","Received","Units","Total","Balance","Status"]}
++    <LedgerTable title="Supplier purchase history" columns={["Purchase","Warehouse","Received","Units originally received","Gross","Credits","Balance","Status"]}
+       rows={purchases.slice(0,50).map(p=>[<Link key="purchase" className="font-semibold text-primary hover:underline" href={`/purchases/all/${p.id}`}>{p.reference}</Link>,
+-        p.warehouse,formatDateTime(p.posted_at),p.units,formatCurrency(p.total,p.currency),formatCurrency(p.balance,p.currency),<PurchaseStatus key="status" value={p.status}/>])}/>
++        p.warehouse,formatDateTime(p.posted_at),p.units,formatCurrency(p.total,p.currency),formatCurrency(p.credit,p.currency),formatCurrency(p.balance,p.currency),<PurchaseStatus key="status" value={p.status}/>])}/>
+     <div className="flex gap-2">{offset>0&&<ActionLink href={`?page=${offset/50}`}>Previous</ActionLink>}
+       {purchases.length>50&&<ActionLink href={`?page=${offset/50+2}`}>Next</ActionLink>}</div>
+   </main>;
+diff --git a/src/components/charts/SalesChart.tsx b/src/components/charts/SalesChart.tsx
+index 4f98346..bbed2db 100644
+--- a/src/components/charts/SalesChart.tsx
++++ b/src/components/charts/SalesChart.tsx
+@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
+ 
+ const series=[
+   {key:"sales",label:"Sales before refunds",color:"#2563eb"},
+-  {key:"purchases",label:"Purchases",color:"#b47412"},
++  {key:"purchases",label:"Net purchases",color:"#b47412"},
+   {key:"revenue",label:"Revenue after refunds",color:"#15946b"},
+ ] as const;
+ type Series=typeof series[number]["key"];
+diff --git a/src/components/dashboard/StatCard.tsx b/src/components/dashboard/StatCard.tsx
+index ddf5310..7af3399 100644
+--- a/src/components/dashboard/StatCard.tsx
++++ b/src/components/dashboard/StatCard.tsx
+@@ -5,6 +5,7 @@ import type { LucideIcon } from "lucide-react";
+ interface StatCardProps {
+   title: string;
+   value: string | number;
++  detail?: string;
+   icon: LucideIcon;
+   change?: number;
+   changeLabel?: string;
+@@ -15,6 +16,7 @@ interface StatCardProps {
+ export default function StatCard({
+   title,
+   value,
++  detail,
+   icon: Icon,
+   change,
+   changeLabel = "vs last month",
+@@ -41,6 +43,7 @@ export default function StatCard({
+           <Icon className={cn("h-5 w-5", iconColor)} />
+         </div>
+       </div>
++      {detail&&<p className="mt-2 text-xs text-muted-foreground">{detail}</p>}
+       {change !== undefined && (
+         <div className="flex items-center gap-1.5 mt-3">
+           {isPositive && (
+diff --git a/src/lib/inventory/ledger-types.ts b/src/lib/inventory/ledger-types.ts
+index f35d506..c93ad32 100644
+--- a/src/lib/inventory/ledger-types.ts
++++ b/src/lib/inventory/ledger-types.ts
+@@ -3,7 +3,7 @@ export type Batch = { id: string; medicine_id: string; medicine: string; sku: st
+ export type Layer = { medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string; origin_reference:string; origin_id:string; origin_kind:string; origin_supplier:string|null; sku:string };
+ export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
+ export type InventoryDocument = {
+-  received_on?:string|null; supplier_reference?:string|null; receipt_mode?:string|null; order_id?:string|null; id: string; kind: string; supplier: string | null; customer: string | null; warehouse: string; destination: string | null; group_code: string | null; outstanding: boolean; completion: string | null; currency: string; reference: string; reason: string | null; posted_at: string; net: string | null; cost: string | null; profit: string | null; total: string | null; tax: string | null; paid:string|null; balance:string|null; payment_status:"Paid"|"Partial"|"Unpaid"|"Refunded"|"Partially refunded"|"Revised"|null;
++  received_on?:string|null; supplier_reference?:string|null; receipt_mode?:string|null; receipt_revoked?:boolean; order_id?:string|null; id: string; kind: string; supplier: string | null; customer: string | null; warehouse: string; destination: string | null; group_code: string | null; outstanding: boolean; completion: string | null; currency: string; reference: string; reason: string | null; posted_at: string; net: string | null; cost: string | null; profit: string | null; total: string | null; tax: string | null; paid:string|null; balance:string|null; payment_status:"Paid"|"Partial"|"Unpaid"|"Refunded"|"Partially refunded"|"Revised"|null;
+   replacement_id:string|null; revised_from:string|null; shipment_status:string|null;
+   invoice_appearance:string|null; archived_at:string|null; archive_reason:string|null; credited_total:string|null; refunded_amount:string|null; refund_method:string|null; reversal_reason:string|null;
+   sale_lines:string|null; tax_rate:string|null; customer_group:string|null; customer_kind:string|null; units:string; change:string|null; payment: string | null };
+diff --git a/src/lib/inventory/ledger.ts b/src/lib/inventory/ledger.ts
+index ef160a1..ef73ee8 100644
+--- a/src/lib/inventory/ledger.ts
++++ b/src/lib/inventory/ledger.ts
+@@ -71,7 +71,9 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset
+       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
+       (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,CASE WHEN revision.old_sale_id IS NOT NULL THEN '0' ELSE coalesce(reversal.refunded_amount,account.refunded)::text END AS refunded_amount,reversal.method AS refund_method,
+       a.details->>'reason' AS reason,a.details->>'receivedOn' AS received_on,a.details->>'supplierReference' AS supplier_reference,
+-      a.details->>'mode' AS receipt_mode,a.details->>'orderId' AS order_id,a.posted_at::text,a.result->>'net' AS net,
++      a.details->>'mode' AS receipt_mode,a.details->>'orderId' AS order_id,
++      a.kind='receipt' AND EXISTS (SELECT 1 FROM purchase_returns pr
++        WHERE pr.distributor_id=a.distributor_id AND pr.purchase_id=a.id AND pr.revoked) AS receipt_revoked,a.posted_at::text,a.result->>'net' AS net,
+       a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(CASE WHEN reversal.sale_id IS NULL THEN account.total-account.paid ELSE 0 END)::text AS balance,
+       status.label AS payment_status,revision.replacement_id::text AS replacement_id,prior.old_sale_id::text AS revised_from,fulfillment.status AS shipment_status,
+       a.details->>'customerGroup' AS customer_group,a.details->>'customerKind' AS customer_kind,a.details->>'change' AS change,
+@@ -173,9 +175,13 @@ export async function readDashboardLedger() {
+         AND a.posted_at<((now() AT TIME ZONE 'Asia/Karachi')::date+1)::timestamp AT TIME ZONE 'Asia/Karachi'),0)::text AS revenue,
+       CASE WHEN count(a.result->>'profit') FILTER(WHERE a.kind IN ('sale','sale_reversal'))=count(*) FILTER(WHERE a.kind IN ('sale','sale_reversal')) THEN coalesce(sum((a.result->>'profit')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal')),0)::text END AS profit,
+       coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal') AND (a.posted_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date),0)::text AS today,
+-      (SELECT coalesce(sum(l.quantity_received*l.unit_cost),0)::text FROM inventory_cost_layers l JOIN inventory_documents r ON (r.distributor_id,r.id)=(l.distributor_id,l.receipt_id) WHERE l.distributor_id=d.id AND r.details->>'mode'='purchase') AS purchases
++      (SELECT coalesce(sum(e.purchases),0)::text FROM operations_report_entries e
++        WHERE e.distributor_id=d.id AND e.report='purchases') AS purchases,
++      (SELECT coalesce(sum(p.paid-p.refunded),0)::text FROM purchase_accounts p WHERE p.distributor_id=d.id) AS supplier_payments,
++      (SELECT coalesce(sum(greatest(0,p.total-p.credit-p.paid+p.refund_due)),0)::text FROM purchase_accounts p
++        WHERE p.distributor_id=d.id AND NOT p.revoked) AS pending_purchase_payments
+       FROM distributors d LEFT JOIN inventory_documents a ON a.distributor_id=d.id WHERE d.code=${distributor} GROUP BY d.id`;
+-  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string}};
++  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}};
+ }
+ 
+ export async function readWarehouseMedicines(warehouse:string) {
+diff --git a/src/lib/inventory/notifications.ts b/src/lib/inventory/notifications.ts
+index 2fa24f3..0df85c6 100644
+--- a/src/lib/inventory/notifications.ts
++++ b/src/lib/inventory/notifications.ts
+@@ -36,7 +36,7 @@ export async function readWorkspaceNotifications(policies:FeaturePolicies) {
+     available("/inventory/expiry")?readExpiryNotices(settings.lead_minutes):[],
+     available("/inventory/stock")&&settings.stock_in_app&&featureState("stock_in_app_alerts",policies)==="available"?readStockNotices(settings.repeat_minutes,undefined,true):[],
+     available("/sales/all")?readInventoryDocuments("sale"):[],
+-    available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.detail,e.purchases::text,e.currency FROM operations_report_entries e
++    available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.kind,e.purchases::text,e.currency FROM operations_report_entries e
+       JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases' ORDER BY e.posted_at DESC LIMIT 10`:[],
+   ]);
+   const notices:WorkspaceNotice[]=[
+@@ -44,8 +44,8 @@ export async function readWorkspaceNotifications(policies:FeaturePolicies) {
+     ...stock,
+     ...sales.slice(0,10).map(s=>({id:`sale:${s.id}`,title:s.reference,message:`Sale posted · ${formatCurrency(s.total??"0",s.currency)}`,
+       href:`/sales/all/${s.id}`,kind:"sale",tone:"neutral",read:false} as const)),
+-    ...purchases.map(r=>({id:`purchase:${r.document_id}`,title:r.reference,message:`Purchase received · ${formatCurrency(r.purchases,r.currency)}`,
+-      href:"/purchases/goods-received",kind:"purchase",tone:"neutral",read:false} as const)),
++    ...purchases.map(r=>({id:`purchase:${r.document_id}`,title:r.reference,message:`${r.kind==="Purchase receipt"?"Purchase received":r.kind} · ${formatCurrency(r.purchases,r.currency)}`,
++      href:r.kind==="Purchase receipt"?`/purchases/goods-received/${r.document_id}`:available("/purchases/returns")?`/purchases/returns/${r.document_id}`:"/purchases/goods-received",kind:"purchase",tone:"neutral",read:false} as const)),
+   ];
+   if(!notices.length)return notices;
+   const rows=await sql`SELECT n.alert_key FROM workspace_notification_reads n JOIN distributors d ON d.id=n.distributor_id
+diff --git a/src/lib/inventory/purchases.ts b/src/lib/inventory/purchases.ts
+index 2e57a16..cdc566f 100644
+--- a/src/lib/inventory/purchases.ts
++++ b/src/lib/inventory/purchases.ts
+@@ -9,8 +9,8 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
+       CASE WHEN a.revoked THEN 'Revoked' WHEN a.total=a.credit AND a.credit>0 THEN 'Fully credited'
+         WHEN a.total-a.credit-a.paid+a.refund_due<=0 THEN 'Paid' WHEN a.paid>0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
+     FROM purchase_accounts a JOIN warehouses w ON w.id=a.warehouse_id JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor}
+-  ) SELECT a.id,a.reference,a.supplier,a.warehouse,o.reference,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
+-    a.refunded::text,a.credit::text,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
++  ) SELECT a.id,a.reference,a.supplier,a.warehouse,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
++    a.refunded::text,a.credit::text,(a.total-a.credit)::text AS net,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
+     a.details->>'supplierId' AS supplier_id,o.reference AS order_reference,p.part::int AS part
+   FROM accounts a
+     LEFT JOIN purchase_delivery_parts p ON (p.distributor_id,p.id)=(a.distributor_id,a.id)
+@@ -19,12 +19,12 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
+     AND (${supplier}::text IS NULL OR a.details->>'supplierId'=${supplier})
+     AND (${order}::text IS NULL OR a.details->>'orderId'=${order})
+     AND (${warehouse}='' OR a.warehouse_id::text=${warehouse})
+-    AND (${status}='' OR a.status=${status})
+-    AND (${q}='' OR strpos(lower(concat_ws(' ',a.reference,a.supplier,a.warehouse)),lower(${q}))>0)
++    AND (${status}='' OR a.status=${status} OR (${status}='pending' AND NOT a.revoked AND a.balance>0))
++    AND (${q}='' OR strpos(lower(concat_ws(' ',a.reference,a.supplier,a.warehouse,o.reference)),lower(${q}))>0)
+   ORDER BY a.posted_at DESC,a.id DESC LIMIT CASE WHEN ${order}::text IS NULL THEN 51 END OFFSET ${offset}` as Purchase[];
+ }
+ export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
+-  balance:string;refunded:string;credit:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;part:number|null};
++  balance:string;refunded:string;credit:string;net:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;part:number|null};
+ 
+ export async function readPurchaseLines(id:string,available=false){
+   const {sql,distributor}=developmentConnection();
+@@ -105,3 +105,31 @@ export async function readOrderAccount(id:string){
+   return {totals:totals as {receipts:number;total:string;paid:string;credit:string;refunded:string;refund_due:string;due:string},
+     history:history as {id:string;amount:string;method:string;posted_at:string;receipt_id:string;reference:string;return_id:string|null}[]};
+ }
++
++export async function readGoodsReceiptDrafts(id?:string,q=""){
++  const {sql,distributor}=developmentConnection();
++  return await sql`
++    SELECT draft.id,draft.created_at::text, draft.payload->>'reference' AS reference,
++      w.name AS warehouse,coalesce(draft.payload->>'vendorName',s.name) AS supplier,
++      o.reference AS order_reference,draft.payload->>'orderId' AS order_id,draft.payload->>'mode' AS mode,
++      lines.units,lines.total,lines.items
++    FROM goods_receipt_drafts draft JOIN distributors d ON d.id=draft.distributor_id
++    LEFT JOIN warehouses w ON w.distributor_id=d.id AND w.id::text=draft.payload->>'warehouseId'
++    LEFT JOIN suppliers s ON s.distributor_id=d.id AND s.id::text=draft.payload->>'supplierId'
++    LEFT JOIN inventory_order_drafts o ON o.distributor_id=d.id AND o.id::text=draft.payload->>'orderId'
++    LEFT JOIN LATERAL (
++      SELECT sum((l.item->>'quantity')::numeric)::text AS units,
++        sum((l.item->>'quantity')::numeric*(l.item->>'unitCost')::numeric)::text AS total,
++        jsonb_agg((l.item-'medicineId')||jsonb_build_object('name',coalesce(m.name,'Unavailable medicine'),'sku',m.sku)
++          ORDER BY l.ordinality) AS items
++      FROM jsonb_array_elements(draft.payload->'items') WITH ORDINALITY l(item,ordinality)
++      LEFT JOIN medicines m ON m.distributor_id=d.id AND m.id::text=l.item->>'medicineId'
++    ) lines ON true
++    WHERE d.code=${distributor} AND draft.discarded_at IS NULL AND draft.posted_at IS NULL
++      AND (${id??null}::uuid IS NULL OR draft.id=${id??null}::uuid)
++      AND (${q}='' OR strpos(lower(concat_ws(' ',draft.payload->>'reference',o.reference,s.name,w.name,
++        draft.payload->>'vendorName',draft.payload->>'supplierReference')),lower(${q}))>0)
++    ORDER BY draft.created_at DESC,draft.id DESC
++  ` as {id:string;created_at:string;reference:string;warehouse:string|null;supplier:string|null;order_reference:string|null;order_id:string|null;
++    mode:string;units:string;total:string;items:{name:string;sku:string|null;quantity:number;unitCost:string;lot:string;expiresOn:string|null;expiresTime:string|null}[]}[];
++}

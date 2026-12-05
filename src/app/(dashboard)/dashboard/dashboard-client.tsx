@@ -1,6 +1,7 @@
 "use client";
 
 import { useCurrencyFormatter, useFeatureAccess } from "@/components/providers/ProjectSettings";
+import Link from "@/components/ui/feature-link";
 import StatCard from "@/components/dashboard/StatCard";
 import type { TimeRange } from "@/lib/business-period";
 import type { ChartPoint } from "@/lib/reporting/data";
@@ -11,6 +12,7 @@ import type { Batch,InventoryDocument } from "@/lib/inventory/ledger-types";
 import QuickActions from "@/components/dashboard/QuickActions";
 import {
   DollarSign,
+  Clock,
   ShoppingCart,
   Package,
   AlertTriangle,
@@ -34,11 +36,29 @@ const statCards = [
     iconColor: "text-success",
   },
   {
-    title: "Total Purchases",
+    title: "Net Purchases",
+    detail: "Posted receipts less supplier credits",
     path: "/purchases/all",
     icon: TrendingUp,
     iconBg: "bg-info/10",
     iconColor: "text-info",
+  },
+  {
+    title: "Net Supplier Payments",
+    path: "/purchases/all",
+    detail: "Payments sent less refunds received",
+    icon: DollarSign,
+    iconBg: "bg-info/10",
+    iconColor: "text-info",
+  },
+  {
+    title: "Pending Purchase Payments",
+    path: "/purchases/all",
+    href: "/purchases/all?status=pending",
+    detail: "View unpaid and partially paid receipts",
+    icon: Clock,
+    iconBg: "bg-warning/10",
+    iconColor: "text-warning",
   },
   {
     title: "Total Medicines",
@@ -80,7 +100,7 @@ function RestrictedCard({ title }: { title: string }) {
 export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend }: {
   catalogCounts: Partial<Record<string, number>>;
   categoryData: { category: string; value: number }[];
-  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string}} | null;
+  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}} | null;
   range:TimeRange;
   trend:ChartPoint[]|null;
   sales: InventoryDocument[];
@@ -90,7 +110,8 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
   const access = useFeatureAccess();
   const financial: Record<string,string | undefined> = {
     "Today's Sales":ledger?.totals.today,"Revenue This Month":ledger?.totals.revenue,
-    "Total Purchases":ledger?.totals.purchases,"Gross Profit":ledger?.totals.profit??undefined,
+    "Net Purchases":ledger?.totals.purchases,"Net Supplier Payments":ledger?.totals.supplier_payments,
+    "Pending Purchase Payments":ledger?.totals.pending_purchase_payments,"Gross Profit":ledger?.totals.profit??undefined,
   };
   return (
     <div className="space-y-6">
@@ -107,18 +128,14 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
 
       {/* Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {statCards.filter(({ path }) => access(path) !== "hidden").map((card) => access(card.path) === "disabled" ? (
-          <RestrictedCard key={card.title} title={card.title} />
-        ) : (
-          <StatCard
-            key={card.title}
-            title={card.title}
-            value={financial[card.title] !== undefined ? formatCurrency(Number(financial[card.title])) : catalogCounts[card.title]?.toLocaleString("en") ?? "—"}
-            icon={card.icon}
-            iconBg={card.iconBg}
-            iconColor={card.iconColor}
-          />
-        ))}
+        {statCards.filter(({path})=>access(path)!=="hidden").map(card=>{
+          if(access(card.path)==="disabled")return <RestrictedCard key={card.title} title={card.title}/>;
+          const summary=<StatCard title={card.title} detail={card.detail}
+            value={financial[card.title]!==undefined?formatCurrency(Number(financial[card.title])):catalogCounts[card.title]?.toLocaleString("en")??"—"}
+            icon={card.icon} iconBg={card.iconBg} iconColor={card.iconColor}/>;
+          return card.href?<Link key={card.title} href={card.href} className="rounded-xl focus-visible:outline focus-visible:outline-primary">{summary}</Link>:
+            <div key={card.title}>{summary}</div>;
+        })}
       </div>
 
         {access("/sales/all") !== "hidden" && (

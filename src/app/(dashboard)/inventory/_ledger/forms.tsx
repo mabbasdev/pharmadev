@@ -9,7 +9,7 @@ import { usePathname,useRouter } from "next/navigation";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Batch, Layer, OrderTemplate, PurchaseDraft, Warehouse } from "@/lib/inventory/ledger-types";
-import { saveInventoryDocument, saveInventoryEntity } from "./actions";
+import { saveGoodsReceiptDraft, saveInventoryDocument, saveInventoryEntity } from "./actions";
 import { QuantityInput } from "./quantity-input";
 import { Field, inputStyle, panelStyle } from "./ui";
 
@@ -83,12 +83,19 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
     const data = new FormData(event.currentTarget);
     const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), times = data.getAll("expiresTime"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
     const entered=val(data,"reference").trim();
-    submit(async id => {
-      const result = await saveInventoryDocument("receipt",id,{
-        warehouseId: val(data,"warehouseId"), reference:entered===suggestion?"":entered, supplierReference:val(data,"supplierReference").trim()||null, payment:mode==="purchase"&&val(data,"paymentAmount")?{amount:val(data,"paymentAmount"),method:val(data,"paymentMethod")}:undefined, receivedOn:val(data,"receivedOn"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null, vendorName:val(data,"vendorName").trim()||null,
-        items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, expiresTime: String(times[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
-      });
-      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/purchases/goods-received/${id}`};
+    const saveDraft=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="draft";
+    const payload={
+      warehouseId:val(data,"warehouseId"),reference:entered===suggestion?"":entered,
+      supplierReference:val(data,"supplierReference").trim()||null,
+      payment:mode==="purchase"&&val(data,"paymentAmount")?{amount:val(data,"paymentAmount"),method:val(data,"paymentMethod")}:undefined,
+      receivedOn:val(data,"receivedOn"),mode,orderId:order?.id??null,supplierId:val(data,"supplierId")||null,
+      vendorName:val(data,"vendorName").trim()||null,
+      items:readItems(data).map((item,index)=>({...item,lot:String(lots[index]),expiresOn:String(dates[index])||null,
+        expiresTime:String(times[index])||null,unitCost:String(costs[index]),sellingPrice:String(prices[index])||null})),
+    };
+    submit(async id=>{
+      const result=saveDraft?await saveGoodsReceiptDraft(id,payload):await saveInventoryDocument("receipt",id,payload);
+      return {error:result.error,uncertain:result.uncertain,next:saveDraft?`/purchases/goods-received/drafts/${id}`:`/purchases/goods-received/${id}`};
     });
   }
   return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
@@ -112,7 +119,11 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
         <Field label="Payment method"><CatalogSelect name="paymentMethod" label="Payment method" defaultValue="Cash" items={["Cash","Bank transfer","Card","Mobile","Other"].map(value=>({value,label:value}))}/></Field>
       </div>
     </section>}
-    {errorBox(error)}<Button type="submit">{pending ? "Posting…" : "Post receipt"}</Button>
+    {errorBox(error)}
+    <div className="flex flex-wrap gap-2">
+      <Button type="submit" value="post">{pending?"Saving…":"Post receipt"}</Button>
+      <Button type="submit" value="draft" variant="outline">Save unreceived draft</Button>
+    </div>
   </fieldset></form>;
 }
 

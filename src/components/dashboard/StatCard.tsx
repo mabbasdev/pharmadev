@@ -5,6 +5,7 @@ import type { LucideIcon } from "lucide-react";
 interface StatCardProps {
   title: string;
   value: string | number;
+  detail?: string;
   icon: LucideIcon;
   change?: number;
   changeLabel?: string;
@@ -15,6 +16,7 @@ interface StatCardProps {
 export default function StatCard({
   title,
   value,
+  detail,
   icon: Icon,
   change,
   changeLabel = "vs last month",
@@ -41,6 +43,7 @@ export default function StatCard({
           <Icon className={cn("h-5 w-5", iconColor)} />
         </div>
       </div>
+      {detail&&<p className="mt-2 text-xs text-muted-foreground">{detail}</p>}
       {change !== undefined && (
         <div className="flex items-center gap-1.5 mt-3">
           {isPositive && (

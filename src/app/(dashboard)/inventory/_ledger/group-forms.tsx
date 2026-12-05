@@ -119,13 +119,13 @@ export function OrderEntry({medicines,suppliers,lists,selected,order,suggestion}
       return {error:result.error,next:`/purchases/orders/${order?.id??id}`};
     });
   }}><fieldset disabled={pending} className="space-y-4">
-    <div className="grid gap-4 sm:grid-cols-3">
+    <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <Field label="Purchase order code" hint="Automatically assigned. You can enter your own unique code."><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference??suggestion} required={!!order}/></Field>
       <Field label="Order date (PKT)"><ReportDatePicker name="orderedOn" label="Order date" initial={order?.ordered_on??localDay()}/></Field>
-      <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
-      {!order&&<div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
+      <Field label="Supplier"><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></Field>
+      {!order&&<Field label="Add medicines from">
         <CatalogSelect label="Add medicines from" value={listId} onChange={setListId} items={[{value:"manual",label:"Select medicines individually"},
-          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></div>}
+          ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></Field>}
     </div>
     {list ? <ListPreview list={list} medicines={medicines}/> : <MedicinesInput medicines={medicines} initial={order?.items} requirePrice/>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
