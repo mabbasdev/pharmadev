@@ -1,41 +1,86 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useState,type FormEvent,type ReactNode } from "react";
-import { Columns3,Ellipsis,Eye,PackageCheck,Pencil,RotateCcw } from "lucide-react";
+import { useState,useTransition,type FormEvent,type ReactNode } from "react";
+import { Columns3,Ellipsis,Eye,PackageCheck,Pencil,RotateCcw,Trash2 } from "lucide-react";
 import Link from "@/components/ui/feature-link";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu,DropdownMenuCheckboxItem,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu,DropdownMenuCheckboxItem,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuSeparator,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle } from "@/components/ui/dialog";
-import { CatalogSelect,popupSurface } from "../inventory/medicines/catalog-fields";
+import { CatalogSelect,popupItem,popupSurface } from "../inventory/medicines/catalog-fields";
 import motion from "../inventory/medicines/catalog-motion.module.css";
 import { Field,LedgerTable,inputStyle,tableTheme } from "../inventory/_ledger/ui";
 import { usePosting } from "../inventory/_ledger/forms";
-import { saveOrderChange,savePurchaseReturn,savePurchaseSettlement } from "./actions";
-import { formatCurrency } from "@/lib/utils";
+import { removePurchaseDrafts,saveOrderChange,savePurchaseReturn,savePurchaseSettlement } from "./actions";
+import { Checkbox } from "@/components/ui/checkbox";
+import { cn,formatCurrency } from "@/lib/utils";
 import type { PurchaseLine } from "@/lib/inventory/purchases";
 
-export function PurchaseActions({href,edit,returns,receive}:{href:string;edit?:string;returns?:string;receive?:string}){
-  return <DropdownMenu>
-    <DropdownMenuTrigger asChild><Button variant="ghost" className={tableTheme.trigger} aria-label="Purchase actions"><Ellipsis/></Button></DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className={`${popupSurface} ${motion.popup}`}>
-      <DropdownMenuLabel>Purchase actions</DropdownMenuLabel>
-      <DropdownMenuItem asChild><Link href={href}><Eye/>View details</Link></DropdownMenuItem>
-      {edit&&<DropdownMenuItem asChild><Link href={edit}><Pencil/>Edit order</Link></DropdownMenuItem>}
-      {receive&&<DropdownMenuItem asChild><Link href={receive}><PackageCheck/>Receive goods</Link></DropdownMenuItem>}
-      {returns&&<DropdownMenuItem asChild><Link href={returns}><RotateCcw/>{edit||receive?"Manage order":"Return or revoke"}</Link></DropdownMenuItem>}
-    </DropdownMenuContent>
-  </DropdownMenu>;
-}
-export function PurchaseColumnsTable({columns,rows,selection,query,defaults=columns,title="Purchases",preference="pharmadev_purchase_columns"}:{title?:string;preference?:string;defaults?:string[];columns:string[];rows:ReactNode[][];selection:string;query:string}){
+const menuItem=cn(popupItem,"cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0");
+const menuDanger=cn(menuItem,"text-destructive focus:bg-destructive/10 focus:text-destructive data-[highlighted]:text-destructive");
+type Draft={id:string;version:string};
+
+function DraftDelete({targets,onClose}:{targets:Draft[];onClose:()=>void}){
   const router=useRouter();
+  const [pending,start]=useTransition();
+  const [error,setError]=useState("");
+  return <Dialog open onOpenChange={open=>{if(!open&&!pending)onClose();}}>
+    <DialogContent>
+      <DialogHeader><DialogTitle>{targets.length===1?"Delete purchase order?":`Delete ${targets.length} purchase orders?`}</DialogTitle>
+      <DialogDescription>Only unreceived orders can be deleted. Their references and the reason will appear in Revoked and deleted.</DialogDescription></DialogHeader>
+      <form className="space-y-4" onSubmit={event=>{
+        event.preventDefault();
+        const reason=new FormData(event.currentTarget).get("reason");
+        start(async()=>{
+          const result=await removePurchaseDrafts({targets,reason});
+          if(result.error){setError(result.error);return;}
+          onClose();router.refresh();
+        });
+      }}>
+        <Field label="Reason"><input className={inputStyle} name="reason" minLength={3} maxLength={500} required/></Field>
+        {error&&<p className="text-sm text-destructive" role="alert">{error}</p>}
+        <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
+          <Button variant="destructive" disabled={pending}><Trash2/>{pending?"Deleting…":"Delete"}</Button></div>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
+
+export function PurchaseActions({href,edit,returns,receive,revoke,draft}:{href:string;edit?:string;returns?:string;receive?:string;revoke?:string;draft?:Draft}){
+  const [deleting,setDeleting]=useState(false);
+  return <><DropdownMenu>
+    <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className={tableTheme.trigger} aria-label="Purchase actions"><Ellipsis/></Button></DropdownMenuTrigger>
+    <DropdownMenuContent align="end" sideOffset={6} className={cn(popupSurface,motion.popup,"min-w-52")}>
+      <DropdownMenuLabel className="mb-1 border-b border-border px-2.5 pb-2 text-xs font-semibold text-muted-foreground">Purchase actions</DropdownMenuLabel>
+      <DropdownMenuItem asChild className={menuItem}><Link href={href}><Eye className="text-primary"/>View details</Link></DropdownMenuItem>
+      {edit&&<DropdownMenuItem asChild className={menuItem}><Link href={edit}><Pencil className="text-primary"/>Edit order</Link></DropdownMenuItem>}
+      {receive&&<DropdownMenuItem asChild className={menuItem}><Link href={receive}><PackageCheck className="text-primary"/>Receive goods</Link></DropdownMenuItem>}
+      {returns&&<DropdownMenuItem asChild className={menuItem}><Link href={returns}><RotateCcw className="text-primary"/>Return items</Link></DropdownMenuItem>}
+      {(revoke||draft)&&<DropdownMenuSeparator className="my-1 bg-border"/>}
+      {revoke&&<DropdownMenuItem asChild className={menuDanger}><Link href={revoke}><RotateCcw/>Revoke {receive?"order":"purchase"}</Link></DropdownMenuItem>}
+      {draft&&<DropdownMenuItem className={menuDanger} onSelect={()=>setDeleting(true)}><Trash2/>Delete order</DropdownMenuItem>}
+    </DropdownMenuContent>
+  </DropdownMenu>{deleting&&draft&&<DraftDelete targets={[draft]} onClose={()=>setDeleting(false)}/>}</>;
+}
+export function PurchaseColumnsTable({columns,rows,selection,query,defaults=columns,title="Purchases",preference="pharmadev_purchase_columns",drafts,required=[]}:{required?:string[];drafts?:(Draft|null)[];title?:string;preference?:string;defaults?:string[];columns:string[];rows:ReactNode[][];selection:string;query:string}){
+  const router=useRouter();
+  const [draftIds,setDraftIds]=useState<string[]>([]);
+  const [deleting,setDeleting]=useState(false);
+  const eligible=(drafts??[]).flatMap(draft=>draft?[draft]:[]);
+  const selectedDrafts=eligible.filter(draft=>draftIds.includes(draft.id));
+  const checkboxColumn=eligible.length?["Select"]:[];
   const keys=selection?selection.split(","):defaults;
-  const selected=columns.map((column,index)=>({column,index})).filter(({column,index})=>index===0||column==="Actions"||keys.includes(column));
+  const selected=columns.map((column,index)=>({column,index})).filter(({column,index})=>index===0||column==="Actions"||required.includes(column)||keys.includes(column));
   return <div className="space-y-3">
-    <div className="flex justify-end"><DropdownMenu>
+    <div className="flex flex-wrap items-center justify-end gap-3">
+      {eligible.length>0&&<label className="mr-auto flex items-center gap-2 text-sm"><Checkbox checked={selectedDrafts.length===eligible.length?true:selectedDrafts.length?"indeterminate":false}
+        onCheckedChange={checked=>setDraftIds(checked?eligible.map(d=>d.id):[])}/> Select all eligible drafts</label>}
+      {selectedDrafts.length>0&&<Button type="button" variant="outline" className="text-destructive" disabled={selectedDrafts.length>100} onClick={()=>setDeleting(true)}><Trash2/>Delete selected ({selectedDrafts.length})</Button>}
+      {deleting&&<DraftDelete targets={selectedDrafts} onClose={()=>{setDeleting(false);setDraftIds([]);}}/>}
+      <DropdownMenu>
       <DropdownMenuTrigger asChild><Button variant="outline"><Columns3/>Columns</Button></DropdownMenuTrigger>
       <DropdownMenuContent className={`${popupSurface} ${motion.popup}`} align="end">
         <DropdownMenuLabel>Visible columns</DropdownMenuLabel>
-        {columns.slice(1,-1).map(label=><DropdownMenuCheckboxItem key={label} checked={keys.includes(label)} onCheckedChange={checked=>{
+        {columns.slice(1,-1).filter(label=>!required.includes(label)).map(label=><DropdownMenuCheckboxItem className={popupItem} key={label} checked={keys.includes(label)} onCheckedChange={checked=>{
           const params=new URLSearchParams(query);
           params.set("columns",(checked?[...keys,label]:keys.filter(key=>key!==label)).join(","));
           document.cookie=`${preference}=${encodeURIComponent(params.get("columns")??"")}; Path=/purchases; Max-Age=31536000; SameSite=Lax`;
@@ -43,7 +88,11 @@ export function PurchaseColumnsTable({columns,rows,selection,query,defaults=colu
         }}>{label}</DropdownMenuCheckboxItem>)}
       </DropdownMenuContent>
     </DropdownMenu></div>
-    <LedgerTable title={title} columns={selected.map(({column})=>column)} rows={rows.map(row=>selected.map(({index})=>row[index]))}/>
+    <LedgerTable title={title} columns={[...checkboxColumn,...selected.map(({column})=>column)]} rows={rows.map((row,index)=>{
+      const draft=drafts?.[index];
+      return [...(checkboxColumn.length?[draft?<Checkbox key="select" aria-label="Select purchase order" checked={draftIds.includes(draft.id)}
+        onCheckedChange={checked=>setDraftIds(ids=>checked?[...ids,draft.id]:ids.filter(id=>id!==draft.id))}/>:null]:[]),...selected.map(({index})=>row[index])];
+    })}/>
   </div>;
 }
 export function PurchaseStatus({value}:{value:string}){
@@ -53,8 +102,8 @@ export function PurchaseStatus({value}:{value:string}){
   return <span className={`rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>{value}</span>;
 }
 const reasons=["Duplicate entry","Incorrect supplier or invoice","Wrong item or quantity","Damaged or expired goods"];
-export function PurchaseChange({id,version,lines=[],currency="",allowDelete=false}:{id:string;version?:string;lines?:PurchaseLine[];currency?:string;allowDelete?:boolean}){
-  const [operation,setOperation]=useState<"return"|"revoke"|"delete"|null>(null);
+export function PurchaseChange({id,version,lines=[],currency="",allowDelete=false,initialOperation=null}:{initialOperation?:"return"|"revoke"|null;id:string;version?:string;lines?:PurchaseLine[];currency?:string;allowDelete?:boolean}){
+  const [operation,setOperation]=useState<"return"|"revoke"|"delete"|null>(initialOperation);
   const [reason,setReason]=useState("");
   const {submit,error,pending}=usePosting();
   function change(event:FormEvent<HTMLFormElement>){
@@ -117,7 +166,7 @@ export function PurchaseSettlementForm({id,limit,refund=false,next}:{id:string;l
   }}>
     <div className="flex flex-wrap items-end gap-3">
       <Field label={refund?"Refund received":"Payment amount"}><input name="amount" className={inputStyle} type="number" min="0.0001" max={limit} step="0.0001" required/></Field>
-      <Field label="Method"><CatalogSelect label="Method" name="method" defaultValue="Bank transfer" items={["Bank transfer","Cash","Card","Other"].map(value=>({value,label:value}))}/></Field>
+      <Field label="Method"><CatalogSelect label="Method" name="method" defaultValue="Bank transfer" items={["Bank transfer","Cash","Card","Mobile","Other"].map(value=>({value,label:value}))}/></Field>
       <Button disabled={pending}>{pending?"Recording…":refund?"Record refund":"Record payment"}</Button>
     </div>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}

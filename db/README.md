@@ -147,3 +147,7 @@ To send a one-off test email, save an alert recipient and enable at least one em
 ### Migration 016 - Purchase documents and balances
 
 Apply `db/migrations/016_purchase_documents.sql` after migration 015. New purchase orders and goods receipts support generated codes and searchable medicine selection. Existing references and balances are preserved. Set `APP_PUBLIC_URL` and a stable private `DOCUMENT_SHARE_SECRET` to enable read-only document QR links in the current development app.
+
+### Migration 017 — Purchase delivery parts
+
+Apply after migration 016. Adds linked delivery references, atomic receipt payments, Mobile as a payment method, and audited bulk deletion for drafts. Existing receipts retain their original document codes.

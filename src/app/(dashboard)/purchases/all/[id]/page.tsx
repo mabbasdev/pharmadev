@@ -1,3 +1,4 @@
+import { deliverySuffix } from "@/lib/inventory/purchase-deliveries";
 import { notFound } from "next/navigation";
 import Link from "@/components/ui/feature-link";
 import { readPurchases,readPurchaseLines,readPurchaseHistory,readPurchaseReturns } from "@/lib/inventory/purchases";
@@ -6,18 +7,20 @@ import { requireInventoryProject } from "../../../inventory/_ledger/page-data";
 import { ActionLink,Header,LedgerTable,panelStyle } from "../../../inventory/_ledger/ui";
 import { PurchaseChange,PurchaseSettlementForm,PurchaseStatus } from "../../purchase-controls";
 
-export default async function Page({params}:{params:Promise<{id:string}>}){
+export default async function Page({params,searchParams}:{params:Promise<{id:string}>;searchParams:Promise<{operation?:string}>}){
   const {id}=await params;await requireInventoryProject(id);
   const [[purchase],lines,available,payments,returns]=await Promise.all([
     readPurchases(id),readPurchaseLines(id),readPurchaseLines(id,true),readPurchaseHistory(id),readPurchaseReturns(null,id),
   ]);
   if(!purchase)notFound();
+  const {operation}=await searchParams;
+  const initialOperation=operation==="revoke"||operation==="return"&&available.length?operation:null;
   const money=(value:string|number)=>formatCurrency(value,purchase.currency);
   return <main className="space-y-5">
     <Header title={purchase.reference} description={`${purchase.supplier} · ${purchase.warehouse} · ${formatDateTime(purchase.posted_at)}`}
       actions={<><ActionLink href="/purchases/all">Back to purchases</ActionLink><ActionLink href={`/purchases/goods-received/${id}`}>Goods receipt</ActionLink>
-        {purchase.order_id&&<ActionLink href={`/purchases/orders/${purchase.order_id}`}>Purchase order</ActionLink>}</>}/>
-    <div className="flex flex-wrap items-center gap-3"><PurchaseStatus value={purchase.status}/>
+        {purchase.order_id&&<ActionLink href={`/purchases/orders/${purchase.order_id}`}>{purchase.order_reference??"Purchase order"}</ActionLink>}</>}/>
+    <div className="flex flex-wrap items-center gap-3">{purchase.order_reference&&purchase.part&&<span className="text-sm font-medium">{purchase.order_reference}-{deliverySuffix(purchase.part)}</span>}<PurchaseStatus value={purchase.status}/>
       <span className="text-sm text-muted-foreground">{purchase.vendor?"Third-party vendor":"Registered supplier"}</span>
       {purchase.supplier_id&&<Link href={`/purchases/suppliers/${purchase.supplier_id}`} className="text-sm font-medium underline">Supplier profile</Link>}</div>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{[
@@ -27,7 +30,7 @@ export default async function Page({params}:{params:Promise<{id:string}>}){
       <h2 className="font-semibold">Medicines received</h2>
       <LedgerTable title="Medicines received" columns={["Medicine","SKU","Lot","Units","Unit cost","Line total"]}
         rows={lines.map(line=>[line.name,line.sku,line.lot,line.units,money(line.unit_cost),money(Number(line.unit_cost)*line.units)])}/>
-      {!purchase.revoked&&<PurchaseChange id={id} lines={available} currency={purchase.currency}/>}
+      {!purchase.revoked&&<PurchaseChange key={operation??"manage"} initialOperation={initialOperation} id={id} lines={available} currency={purchase.currency}/>}
     </section>
     <section className={panelStyle}><h2 className="font-semibold">Purchase history</h2>
       <LedgerTable title="Payments and credits" columns={["Date","Action","Status / method","Amount","Details"]} rows={[

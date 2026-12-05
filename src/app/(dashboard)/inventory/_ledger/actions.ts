@@ -27,7 +27,7 @@ const cart = z.object({
 });
 const documents = {
   receipt: { path: "/purchases/goods-received", schema: storage.extend({
-    supplierReference:reference.nullable().optional(), receivedOn:z.iso.date().optional(), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), vendorName:z.string().trim().min(2).max(160).nullable().optional(), orderId: id.nullable().optional(),
+    payment:z.object({amount:money,method:z.enum(["Cash","Bank transfer","Card","Mobile","Other"])}).optional(), supplierReference:reference.nullable().optional(), receivedOn:z.iso.date().optional(), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), vendorName:z.string().trim().min(2).max(160).nullable().optional(), orderId: id.nullable().optional(),
     items: z.array(item.extend({ lot: z.string().trim().max(80), expiresOn: z.iso.date().nullable(), expiresTime:z.iso.time({precision:-1}).nullable().optional(),
       unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn && (!i.expiresTime||!!i.expiresOn))).min(1).max(100),
   }) },

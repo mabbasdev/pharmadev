@@ -1,3 +1,5 @@
+import { DeliveryParts } from "../../delivery-parts";
+import { PurchaseStatus } from "../../purchase-controls";
 import { notFound } from "next/navigation";
 import { allDocumentMovements } from "@/app/(dashboard)/inventory/_ledger/documents";
 import { readInventoryDocuments,readPurchaseDrafts } from "@/lib/inventory/ledger";
@@ -12,11 +14,12 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
   const [[receipt],[purchase]]=await Promise.all([readInventoryDocuments("receipt",id),readPurchases(id)]);
   if(!receipt)notFound();
   const [lines,[order]]=await Promise.all([allDocumentMovements(id),receipt.order_id?readPurchaseDrafts(receipt.order_id):[]]);
+  const deliveries=order?await readPurchases(null,"","","",null,0,order.id):[];
   return <main className="space-y-5">
     <Header title={`Goods receipt ${receipt.reference||id.slice(0,8)}`} description={receipt.receipt_mode==="opening"?"Opening stock receipt":"Inventory receipt"}
       actions={<><ActionLink href="/purchases/goods-received">Back to receipts</ActionLink>
         {purchase&&<ActionLink primary href={`/purchases/all/${id}`}>Purchase and payments</ActionLink>}</>}/>
-    <dl className={`${panelStyle} grid gap-4 sm:grid-cols-2 lg:grid-cols-3`}>
+    <dl className={`${panelStyle} grid gap-4 !space-y-0 sm:grid-cols-2 lg:grid-cols-3`}>
       <div><dt className="text-sm text-muted-foreground">Warehouse</dt><dd>{receipt.warehouse}</dd></div>
       <div><dt className="text-sm text-muted-foreground">Received date (PKT)</dt><dd>{receipt.received_on||formatDateTime(receipt.posted_at)}</dd></div>
       <div><dt className="text-sm text-muted-foreground">Posted at</dt><dd>{formatDateTime(receipt.posted_at)}</dd></div>
@@ -24,6 +27,7 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
       {receipt.supplier_reference&&<div><dt className="text-sm text-muted-foreground">Supplier invoice or delivery note</dt><dd>{receipt.supplier_reference}</dd></div>}
       {order&&<div><dt className="mb-1 text-sm text-muted-foreground">Purchase order</dt><dd><ActionLink href={`/purchases/orders/${order.id}`}>{order.reference}</ActionLink></dd></div>}
     </dl>
+    {purchase&&<div className="flex flex-wrap items-center gap-2"><span className="text-sm text-muted-foreground">Payment</span><PurchaseStatus value={purchase.status}/></div>}
     <LedgerTable title="Received medicines" columns={["Medicine","Manufacturer lot","Units received","Unit cost","Line total"]}
       rows={lines.map(line=>[line.medicine,line.lot||"—",line.delta,line.unit_cost===null?"—":formatCurrency(line.unit_cost,receipt.currency),
         line.unit_cost===null?"—":formatCurrency(Number(line.unit_cost)*line.delta,receipt.currency)])}/>
@@ -31,5 +35,6 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
       <div><dt className="text-sm text-muted-foreground">Units received</dt><dd className="font-semibold">{lines.reduce((n,line)=>n+line.delta,0)}</dd></div>
       {purchase&&<div><dt className="text-sm text-muted-foreground">Grand total</dt><dd className="font-semibold">{formatCurrency(purchase.total,receipt.currency)}</dd></div>}
     </dl>
+    {order&&<DeliveryParts order={order} receipts={deliveries}/>}
   </main>;
 }

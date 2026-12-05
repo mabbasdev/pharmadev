@@ -9,7 +9,7 @@ const id=z.uuid();
 const reason=z.string().trim().min(3).max(500);
 const quantity=z.coerce.number().int().min(1).max(1000000);
 const money=z.string().regex(/^\d{1,18}(\.\d{1,4})?$/);
-const settlement=z.object({document:id,amount:money,method:z.enum(["Cash","Bank transfer","Card","Other"]),refund:z.boolean()});
+const settlement=z.object({document:id,amount:money,method:z.enum(["Cash","Bank transfer","Card","Mobile","Other"]),refund:z.boolean()});
 const returned=z.object({id,operation:z.enum(["return","revoke"]),reason,lines:z.array(z.object({layerId:id,quantity})).max(150)});
 const expiry=z.object({warehouse:id,lines:z.array(z.object({layerId:id,quantity,expiryDate:z.iso.date(),
   expiryTime:z.iso.time({precision:-1}).nullable(),lot:z.string().trim().max(80)})).min(1).max(100)});
@@ -30,7 +30,7 @@ async function write(path:string,run:(db:ReturnType<typeof developmentConnection
     const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
     if(code==="P0001"&&error instanceof Error)return {error:error.message};
     if(code==="23505")return {error:"That reference already exists."};
-    return {error:"Could not confirm the change. Check your connection and migration 015 before retrying.",
+    return {error:"Could not confirm the change. Check your connection and migration 017 before retrying.",
       uncertain:!code||code.startsWith("08")||code==="40003"};
   }
 }
@@ -71,7 +71,16 @@ export async function addPurchaseSupplier(raw:unknown){
   const name=z.string().trim().min(2).max(160).safeParse(raw);
   if(!name.success)return {error:"Enter a supplier name."};
   return write("/purchases/suppliers",async({sql,distributor})=>{
-    await sql`INSERT INTO suppliers(distributor_id,name) SELECT id,${name.data} FROM distributors WHERE code=${distributor}
-      ON CONFLICT(distributor_id,name) DO NOTHING`;
+    const rows=await sql`INSERT INTO suppliers(distributor_id,name) SELECT id,${name.data} FROM distributors WHERE code=${distributor}
+      ON CONFLICT(distributor_id,name) DO NOTHING RETURNING id`;
+    if(!rows.length) throw Object.assign(new Error("Supplier already exists."),{code:"P0001"});
+  });
+}
+
+export async function removePurchaseDrafts(raw:unknown){
+  const data=z.object({targets:z.array(z.object({id,version:z.string().max(80)})).min(1).max(100),reason}).safeParse(raw);
+  if(!data.success)return {error:"Select up to 100 drafts and enter a reason."};
+  return write("/purchases/orders",async({sql,distributor})=>{
+    await sql`SELECT delete_purchase_drafts(${distributor},${JSON.stringify(data.data.targets)}::jsonb,${data.data.reason})`;
   });
 }

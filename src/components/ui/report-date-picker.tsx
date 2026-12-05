@@ -23,10 +23,10 @@ export function ReportDatePicker({id,name,label,initial,optional=false}:{id?:str
     <input type="hidden" name={name} value={value}/>
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild><Button id={id} aria-label={label} type="button" variant="outline" className="justify-start border-border bg-background text-foreground hover:bg-muted dark:text-foreground"><CalendarDays size={15}/>{value?dayFormat.format(new Date(value+"T00:00:00Z")):"Choose date"}</Button></PopoverTrigger>
-      <PopoverContent align="start" className="w-72 rounded-xl border bg-card p-3" aria-label={label}>
+      <PopoverContent align="start" className="w-72 max-w-[calc(100vw-2rem)] rounded-xl border-border bg-card p-3 text-card-foreground" aria-label={label}>
         <div className="mb-2 flex items-center justify-between">
           <Button type="button" size="icon" variant="ghost" aria-label="Previous month" disabled={month<="2000-01"} onClick={()=>go(-1)}><ChevronLeft/></Button>
-          <p aria-live="polite" className="text-sm font-semibold">{monthFormat.format(date)}</p>
+          <p aria-live="polite" className="text-sm font-semibold text-foreground">{monthFormat.format(date)}</p>
           <Button type="button" size="icon" variant="ghost" aria-label="Next month" disabled={month>="2099-12"} onClick={()=>go(1)}><ChevronRight/></Button>
         </div>
         <div className="grid grid-cols-7 text-center">
@@ -34,7 +34,7 @@ export function ReportDatePicker({id,name,label,initial,optional=false}:{id?:str
           {Array.from({length:42},(_,index)=>{
             const day=shiftDay(start,index);
             return <button type="button" key={day} disabled={!day.startsWith(month)} aria-label={dayFormat.format(new Date(day+"T00:00:00Z"))}
-              aria-pressed={value===day} className={cn("grid h-8 place-items-center rounded-md text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:invisible",value===day&&"bg-primary font-bold text-primary-foreground hover:bg-primary")}
+              aria-pressed={value===day} className={cn("grid h-8 place-items-center rounded-md text-sm text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:invisible",value===day&&"bg-primary font-bold !text-primary-foreground hover:bg-primary")}
               onClick={()=>{setValue(day);setOpen(false);}}>{Number(day.slice(-2))}</button>;
           })}
         </div>

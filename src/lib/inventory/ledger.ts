@@ -138,19 +138,26 @@ export async function readSalesTotals(warehouseId?: string) {
 export async function readPurchaseDrafts(id?: string) {
   const {sql,distributor}=developmentConnection();
   const rows=await sql`SELECT o.id,o.group_code,o.group_name,coalesce(o.currency,d.currency) AS currency,o.supplier_id,s.name AS supplier,o.reference,o.items::text,coalesce(o.ordered_on,(o.created_at AT TIME ZONE 'Asia/Karachi')::date)::text AS ordered_on,o.created_at::text,o.updated_at::text AS version,o.closed_at::text,o.close_action, received.quantities::text AS received,
-      (SELECT count(*)::int FROM inventory_documents a WHERE a.distributor_id=o.distributor_id AND a.kind='receipt' AND a.details->>'orderId'=o.id::text) AS receipt_count
+      deliveries.receipt_count,deliveries.active_receipt_count,deliveries.paid_total,deliveries.payable,deliveries.receipts
     FROM inventory_order_drafts o JOIN distributors d ON d.id=o.distributor_id
     JOIN suppliers s ON (s.distributor_id,s.id)=(o.distributor_id,o.supplier_id)
     LEFT JOIN LATERAL (
       SELECT jsonb_object_agg(q.medicine_id,q.quantity) AS quantities FROM purchase_order_received_units q
       WHERE q.distributor_id=o.distributor_id AND q.order_id=o.id
     ) received ON true
+    LEFT JOIN LATERAL (
+      SELECT count(*)::int AS receipt_count,count(*) FILTER(WHERE NOT a.revoked AND (a.total<>a.credit OR a.total=0))::int AS active_receipt_count,
+        coalesce(sum(a.paid) FILTER(WHERE NOT a.revoked AND (a.total<>a.credit OR a.total=0)),0)::text AS paid_total,
+        coalesce(sum(greatest(0,a.total-a.credit-a.paid+a.refund_due)),0)::text AS payable,
+        coalesce(jsonb_agg(jsonb_build_object('id',a.id,'reference',a.reference) ORDER BY a.posted_at,a.id),'[]') AS receipts
+      FROM purchase_accounts a WHERE a.distributor_id=o.distributor_id AND a.details->>'orderId'=o.id::text
+    ) deliveries ON true
     WHERE d.code=${distributor} AND (${id??null}::uuid IS NULL OR o.id=${id??null}::uuid) ORDER BY o.created_at DESC`;
   return rows.map(({items,received,...row})=>{
     const ordered=JSON.parse(items) as import("./ledger-types").TemplateItem[];
     const prior=received ? JSON.parse(received) as Record<string,number> : {};
     return {...row,items:ordered,remaining:ordered
-      .map(item=>({...item,quantity:item.quantity-(prior[item.medicineId]??0)})).filter(item=>item.quantity>0)};
+      .map(item=>({...item,quantity:Math.max(0,item.quantity-Math.max(0,prior[item.medicineId]??0))})).filter(item=>item.quantity>0)};
   }) as import("./ledger-types").PurchaseDraft[];
 }
 

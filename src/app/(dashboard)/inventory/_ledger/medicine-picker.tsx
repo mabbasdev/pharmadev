@@ -25,15 +25,15 @@ export function MedicinePicker({id,medicines,value,onChange}:{
   return <Popover open={open} onOpenChange={next=>{setOpen(next);if(next)setQuery("");}}>
     <input type="hidden" name="medicineId" value={value}/>
     <PopoverTrigger asChild>
-      <Button id={id} type="button" variant="outline" aria-label={selected? `Medicine, ${selected.name}`:"Select medicine"} className="w-full justify-between gap-2 border-border bg-background font-normal">
+      <Button id={id} type="button" variant="outline" aria-label={selected? `Medicine, ${selected.name}`:"Select medicine"} className="w-full justify-between gap-2 border-border bg-background font-normal text-foreground dark:text-foreground">
         <span className="truncate">{selected?.name??"Select medicine"}</span><ChevronDown className="size-4 shrink-0 opacity-60"/>
       </Button>
     </PopoverTrigger>
-    <PopoverContent align="start" className="w-[max(16rem,var(--radix-popover-trigger-width))] max-w-[calc(100vw-2rem)] p-2">
+    <PopoverContent align="start" className="border-border bg-card text-card-foreground w-[max(16rem,var(--radix-popover-trigger-width))] max-w-[calc(100vw-2rem)] p-2">
       <SearchInput aria-label="Search medicines" placeholder="Name, SKU, formula, barcode or category" value={query} onChange={e=>setQuery(e.target.value)}
         onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();if(matches.length)choose(matches[0].id);}if(e.key==="ArrowDown"){e.preventDefault();e.currentTarget.closest("[data-radix-popper-content-wrapper]")?.querySelector<HTMLButtonElement>("[data-medicine-option]")?.focus();}}}/>
       <div className="mt-2 max-h-60 overflow-y-auto" aria-label="Matching medicines">
-        {matches.map(m=><Button data-medicine-option key={m.id} type="button" variant="ghost" onClick={()=>choose(m.id)} className="w-full justify-start gap-2 text-left font-normal">
+        {matches.map(m=><Button data-medicine-option key={m.id} type="button" variant="ghost" onClick={()=>choose(m.id)} className="w-full justify-start gap-2 text-left font-normal text-foreground dark:text-foreground hover:bg-muted">
           {value===m.id&&<Check className="size-4 text-primary"/>}<span className="truncate">{m.name}</span>
         </Button>)}
         {!matches.length&&<p className="p-3 text-sm text-muted-foreground">No matching medicines</p>}

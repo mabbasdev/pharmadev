@@ -6,13 +6,16 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
   return await sql`WITH accounts AS (
     SELECT a.*,w.name AS warehouse,
       greatest(0,a.total-a.credit-a.paid+a.refund_due) AS balance,
-      CASE WHEN a.revoked THEN 'Revoked' WHEN a.total=a.credit THEN 'Fully credited'
+      CASE WHEN a.revoked THEN 'Revoked' WHEN a.total=a.credit AND a.credit>0 THEN 'Fully credited'
         WHEN a.total-a.credit-a.paid+a.refund_due<=0 THEN 'Paid' WHEN a.paid>0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
     FROM purchase_accounts a JOIN warehouses w ON w.id=a.warehouse_id JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor}
-  ) SELECT a.id,a.reference,a.supplier,a.warehouse,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
+  ) SELECT a.id,a.reference,a.supplier,a.warehouse,o.reference,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
     a.refunded::text,a.credit::text,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
-    a.details->>'supplierId' AS supplier_id
-  FROM accounts a WHERE (${id}::uuid IS NULL OR a.id=${id}::uuid)
+    a.details->>'supplierId' AS supplier_id,o.reference AS order_reference,p.part::int AS part
+  FROM accounts a
+    LEFT JOIN purchase_delivery_parts p ON (p.distributor_id,p.id)=(a.distributor_id,a.id)
+    LEFT JOIN inventory_order_drafts o ON o.distributor_id=a.distributor_id AND o.id::text=p.order_id
+    WHERE (${id}::uuid IS NULL OR a.id=${id}::uuid)
     AND (${supplier}::text IS NULL OR a.details->>'supplierId'=${supplier})
     AND (${order}::text IS NULL OR a.details->>'orderId'=${order})
     AND (${warehouse}='' OR a.warehouse_id::text=${warehouse})
@@ -21,7 +24,7 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
   ORDER BY a.posted_at DESC,a.id DESC LIMIT CASE WHEN ${order}::text IS NULL THEN 51 END OFFSET ${offset}` as Purchase[];
 }
 export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
-  balance:string;refunded:string;credit:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null};
+  balance:string;refunded:string;credit:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;part:number|null};
 
 export async function readPurchaseLines(id:string,available=false){
   const {sql,distributor}=developmentConnection();
@@ -54,8 +57,8 @@ export type PurchaseReturn={id:string;purchase_id:string;purchase_reference:stri
   reason:string;revoked:boolean;amount:string;refund_due:string;paid:string;balance:string;status:string};
 export async function readPurchaseHistory(document:string){
   const {sql,distributor}=developmentConnection();
-  return await sql`SELECT s.amount::text,s.method,s.posted_at::text FROM purchase_settlements s JOIN distributors d ON d.id=s.distributor_id
-    WHERE d.code=${distributor} AND s.document_id=${document} ORDER BY s.posted_at DESC` as {amount:string;method:string;posted_at:string}[];
+  return await sql`SELECT s.id,s.amount::text,s.method,s.posted_at::text FROM purchase_settlements s JOIN distributors d ON d.id=s.distributor_id
+    WHERE d.code=${distributor} AND s.document_id=${document} ORDER BY s.posted_at DESC` as {id:string;amount:string;method:string;posted_at:string}[];
 }
 export async function readOrderHistory(order:string){
   const {sql,distributor}=developmentConnection();
@@ -75,9 +78,9 @@ export async function readSuppliers(id:string|null=null,q=""){
     GROUP BY s.id ORDER BY s.name` as {id:string;name:string;purchases:number;units:number}[];
 }
 
-export async function suggestPurchaseReference(prefix:"PO"|"GR") {
+export async function suggestPurchaseReference(prefix:"PO"|"GR",order?:string) {
   const {sql,distributor}=developmentConnection();
-  const [row]=await sql`SELECT next_purchase_reference(id,${prefix}) AS reference FROM distributors WHERE code=${distributor}`;
+  const [row]=await sql`SELECT CASE WHEN ${prefix}='GR' THEN suggested_goods_receipt(id,${order??null}::uuid) ELSE next_purchase_reference(id,${prefix}) END AS reference FROM distributors WHERE code=${distributor}`;
   return String(row?.reference??prefix+"-1");
 }
 
