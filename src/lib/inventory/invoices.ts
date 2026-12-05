@@ -38,6 +38,8 @@ export type InvoiceLine = {
 
 export type InvoiceData = {
   documentLabel?: string;
+  shareUrl?:string;
+  purchaseOrder?:boolean;
   originalReference?: string;
   documentNote?:string;
   appliedCredit?:string;

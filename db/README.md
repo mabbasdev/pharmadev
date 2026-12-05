@@ -143,3 +143,7 @@ Apply `db/migrations/015_purchase_workflow_expiry_assignment.sql` after migratio
 Use **Expiry Management → Assign expiry** to move selected units into dated lots. Assignment preserves stock totals and unit costs, and it retains the original supplier receipt for later returns.
 
 To send a one-off test email, save an alert recipient and enable at least one email alert in Settings. Run `curl -sS -X POST "http://localhost:3000/api/expiry-email?test=1" -H "Authorization: Bearer YOUR_EXPIRY_CRON_SECRET"`. A successful response reports `test-sent`. This sends to the saved recipient and leaves the scheduled digest interval untouched.
+
+### Migration 016 - Purchase documents and balances
+
+Apply `db/migrations/016_purchase_documents.sql` after migration 015. New purchase orders and goods receipts support generated codes and searchable medicine selection. Existing references and balances are preserved. Set `APP_PUBLIC_URL` and a stable private `DOCUMENT_SHARE_SECRET` to enable read-only document QR links in the current development app.

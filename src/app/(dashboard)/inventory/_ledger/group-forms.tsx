@@ -1,5 +1,8 @@
 "use client";
 
+import { ReportDatePicker } from "@/components/ui/report-date-picker";
+import { MedicinePicker } from "./medicine-picker";
+import { localDay } from "@/lib/business-period";
 import { useState, type FormEvent } from "react";
 import { Boxes, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +16,7 @@ import { usePosting } from "./forms";
 import { QuantityInput } from "./quantity-input";
 import { Field, inputStyle, LedgerTable, panelStyle } from "./ui";
 
-export type GroupMedicine = { id: string; name: string; unit: string; price: string | null };
+export type GroupMedicine = { id: string; name: string; unit: string; search?:string; price: string | null };
 type Supplier = { id: string; name: string };
 const values = (form:FormData,name:string) => String(form.get(name) ?? "");
 const blank = {medicineId:"",quantity:1,unitPrice:null};
@@ -32,8 +35,7 @@ function MedicinesInput({medicines,initial,requirePrice=false,priced=true}:{
       return <div key={row.key} className="rounded-xl border border-border bg-background/50 p-3 transition-colors hover:border-primary/30 sm:p-4">
         <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1.4fr)_minmax(9rem,1fr)_minmax(8rem,1fr)_auto]">
           <div className="grid gap-2"><span className="text-sm font-medium">Medicine</span>
-            <CatalogSelect label="Medicine" name="medicineId" value={row.medicineId} placeholder="Select medicine"
-              items={medicines.map(m=>({value:m.id,label:m.name}))} onChange={medicineId=>{
+            <MedicinePicker medicines={medicines} value={row.medicineId} onChange={medicineId=>{
                 const price=medicines.find(m=>m.id===medicineId)?.price??null;
                 update(row.key,{medicineId,unitPrice:price});
               }}/>
@@ -100,8 +102,8 @@ export function GroupEditor({kind,list,medicines}:{kind:"group"|"template";list?
   </form>;
 }
 
-export function OrderEntry({medicines,suppliers,lists,selected,order}:{
-  medicines:GroupMedicine[];suppliers:Supplier[];lists:OrderTemplate[];selected?:string;order?:PurchaseDraft;
+export function OrderEntry({medicines,suppliers,lists,selected,order,suggestion}:{
+  medicines:GroupMedicine[];suppliers:Supplier[];lists:OrderTemplate[];selected?:string;order?:PurchaseDraft;suggestion?:string;
 }){
   const {submit,error,pending}=usePosting();
   const [listId,setListId]=useState(selected && lists.some(l=>l.id===selected)?selected:"manual");
@@ -109,14 +111,17 @@ export function OrderEntry({medicines,suppliers,lists,selected,order}:{
   return <form className={panelStyle} onSubmit={event=>{
     event.preventDefault();
     const form=new FormData(event.currentTarget);
+    const entered=values(form,"reference").trim();
+    const orderedOn=values(form,"orderedOn");
     submit(async id=>{
-      const result=order?await saveOrderChange({id:order.id,version:order.version,edit:{operation:"edit",reference:values(form,"reference"),supplierId:values(form,"supplierId"),items:formItems(form)}}):await saveInventoryEntity("order",id,{templateId:list?.id??null,sourceVersion:list?.version??null,
-        sourceKind:list ? list.group_code ? "group":"template" : null,reference:values(form,"reference"),supplierId:values(form,"supplierId"),items:list?[]:formItems(form)});
+      const result=order?await saveOrderChange({id:order.id,version:order.version,edit:{operation:"edit",reference:entered,orderedOn,supplierId:values(form,"supplierId"),items:formItems(form)}}):await saveInventoryEntity("order",id,{templateId:list?.id??null,sourceVersion:list?.version??null,
+        sourceKind:list ? list.group_code ? "group":"template" : null,reference:entered===suggestion?"":entered,orderedOn,supplierId:values(form,"supplierId"),items:list?[]:formItems(form)});
       return {error:result.error,next:`/purchases/orders/${order?.id??id}`};
     });
   }}><fieldset disabled={pending} className="space-y-4">
     <div className="grid gap-4 sm:grid-cols-3">
-      <Field label="Order reference"><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference} required/></Field>
+      <Field label="Purchase order code" hint="Automatically assigned. You can enter your own unique code."><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference??suggestion} required={!!order}/></Field>
+      <Field label="Order date (PKT)"><ReportDatePicker name="orderedOn" label="Order date" initial={order?.ordered_on??localDay()}/></Field>
       <div className="grid gap-2"><span className="text-sm font-medium">Supplier</span><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></div>
       {!order&&<div className="grid gap-2"><span className="text-sm font-medium">Add medicines from</span>
         <CatalogSelect label="Add medicines from" value={listId} onChange={setListId} items={[{value:"manual",label:"Select medicines individually"},

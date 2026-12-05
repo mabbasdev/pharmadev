@@ -3,6 +3,8 @@ import type { InvoiceData } from "@/lib/inventory/invoices";
 
 export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
   const { jsPDF } = await import("jspdf");
+  const purchase=data.purchaseOrder===true;
+  const qr=data.shareUrl?await (await import("qrcode")).default.toDataURL(data.shareUrl,{margin:4,width:288,errorCorrectionLevel:"M"}):null;
   const modern=format==="modern";
   const width=modern?210:thermalWidth;
   const margin=modern?16:3;
@@ -15,7 +17,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   const money=(amount:string)=>formatCurrency(amount,data.currency);
   const settings=data.settings;
   const facts=[settings.address,settings.phone,settings.email,settings.website].filter(Boolean);
-  const totals:[string,string][]=[
+  const totals:[string,string][]=purchase?[["Grand total",money(data.total)]]:[
     ["Subtotal",money(data.subtotal)],
     ...(Number(data.discount)>0?[["Discount","-"+money(data.discount)] as [string,string]]:[]),
     [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],[data.originalReference?"Total credit":"Grand total",money(data.total)],...(data.originalReference?[]:[["Paid",money(data.paid)] as [string,string]]),
@@ -25,11 +27,11 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     ...(Number(data.change)>0?[["Cash change",money(data.change)] as [string,string]]:[]),
     ...(data.originalReference?[]:[["Balance due",money(data.balance)] as [string,string]]),
   ];
-  const receiptLength=Math.min(297,Math.max(80,70+totals.length*step+
+  const receiptLength=Math.min(297,Math.max(80,70+(qr?38:0)+totals.length*step+
     data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
     [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
   const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
-  doc.setProperties({title:data.reference,author:settings.merchant,subject:modern?"Sales invoice":"Thermal sales receipt"});
+  doc.setProperties({title:data.reference,author:settings.merchant,subject:purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
   let y=margin+4;
   const fit=(height:number)=>{
     if(y+height<doc.internal.pageSize.getHeight()-margin)return;
@@ -66,14 +68,14 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     for(const fact of facts)wrap(fact,usable*.65);
     y+=4;divider();
     const gap=5,column=(usable-gap)/2,right=margin+column+gap;
-    const names=lines(data.customer,column-7), warehouses=lines(data.warehouse,column-7);
+    const names=lines(data.customer,column-7), warehouses=data.warehouse?lines(data.warehouse,column-7):[];
     const group=data.customerGroup?lines(data.customerGroup,column-7):[];
     const panelHeight=Math.max(31,(names.length+warehouses.length+group.length)*step+11);
     fit(panelHeight+step);
     box(margin,y,column,panelHeight);box(right,y,column,panelHeight);
-    y+=6;font(9,true);text("BILL TO",margin+4);text("PAYMENT DETAILS",right+4);
+    y+=6;font(9,true);text(purchase?"SUPPLIER":"BILL TO",margin+4);text(purchase?"ORDER DETAILS":"PAYMENT DETAILS",right+4);
     y+=6;font(10,true);text(data.status,right+4);
-    const rightLines=[data.payment||"Payment method unavailable",data.currency];
+    const rightLines=purchase?[data.currency]:[data.payment||"Payment method unavailable",data.currency];
     for(let index=0;index<rightLines.length;index++){
       const before=y;y+=step*(index+1);font(9,false,detailColor);text(rightLines[index],right+4);y=before;
     }
@@ -129,15 +131,26 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     text(label,start+(modern?4:0));text(value,right-(modern?4:0),"right");
     y+=step;
   }
-  if(modern){
+  if(modern&&!purchase){
     y+=5;box(margin,y-4,usable,13,ink);
     font(10,true,"#c9f15a");text("PAYMENT STATUS",margin+4);
     font(11,true,"#fff");text(data.status,right-4,"right");y+=15;
-  }else{
+  }else if(!modern){
     divider();font(8,true);text(data.status,width/2,"center");y+=step;
   }
   font(modern?9:8,false,detailColor);
   if(data.documentNote)wrap(data.documentNote,usable,true);
   wrap(settings.footer,usable,true);
+  if(qr&&data.shareUrl){
+    const qrSize=modern?33:29;
+    fit(qrSize+step+3);
+    const left=(width-qrSize)/2;
+    y+=2;
+    doc.addImage(qr,"PNG",left,y,qrSize,qrSize);
+    doc.link(left,y,qrSize,qrSize,{url:data.shareUrl});
+    y+=qrSize+step;
+    font(modern?9:8,true);
+    doc.textWithLink("Open read-only document",width/2,y,{url:data.shareUrl,align:"center"});
+  }
   doc.save(`${data.reference}.pdf`);
 }

@@ -27,7 +27,7 @@ const cart = z.object({
 });
 const documents = {
   receipt: { path: "/purchases/goods-received", schema: storage.extend({
-    reference: reference.min(1), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), vendorName:z.string().trim().min(2).max(160).nullable().optional(), orderId: id.nullable().optional(),
+    supplierReference:reference.nullable().optional(), receivedOn:z.iso.date().optional(), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), vendorName:z.string().trim().min(2).max(160).nullable().optional(), orderId: id.nullable().optional(),
     items: z.array(item.extend({ lot: z.string().trim().max(80), expiresOn: z.iso.date().nullable(), expiresTime:z.iso.time({precision:-1}).nullable().optional(),
       unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn && (!i.expiresTime||!!i.expiresOn))).min(1).max(100),
   }) },
@@ -50,7 +50,7 @@ const documents = {
 } as const;
 const entities = {
   order: { path: "/purchases/orders", schema: z.object({ templateId:id.nullable(), sourceVersion:z.string().nullable(),
-    sourceKind:z.enum(["group","template"]).nullable(), supplierId:id, reference:reference.min(1), items:z.array(priced).max(100).refine(uniqueItems) })
+    sourceKind:z.enum(["group","template"]).nullable(), supplierId:id, reference, orderedOn:z.iso.date().optional(), items:z.array(priced).max(100).refine(uniqueItems) })
     .refine(d=>d.templateId ? !!d.sourceKind && !!d.sourceVersion : d.items.length>0) },
   group: {path:"/inventory/batches",schema:z.union([groupFields,archiveGroup])},
   batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), expiresOn:z.iso.date().optional(), expiresTime:z.iso.time({precision:-1}).nullable().optional(), held: z.boolean(), notes: z.string().trim().max(1000), sellingPrice: money.nullable() }) },
@@ -91,6 +91,7 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
     const { sql, distributor } = developmentConnection();
     const [row] = kind==="sale"
       ? await sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
+      : kind==="receipt" ? await sql`SELECT post_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(data.data)}::jsonb)::text AS result`;
     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
     refresh();
@@ -111,7 +112,8 @@ export async function saveInventoryEntity(kind: keyof typeof entities, key: stri
       !await access(data.data.sourceKind==="group" ? "/inventory/batches" : "/inventory/templates")) return {error:"The selected list is unavailable."};
     if (!await access(entity.path)) return { error: "Contact your administrator for access." };
     const { sql, distributor } = developmentConnection();
-    await sql`SELECT edit_inventory_entity(${distributor},${kind},${key},${JSON.stringify(data.data)}::jsonb)`;
+    if(kind==="order") await sql`SELECT create_purchase_order(${distributor},${key},${JSON.stringify(data.data)}::jsonb)`;
+    else await sql`SELECT edit_inventory_entity(${distributor},${kind},${key},${JSON.stringify(data.data)}::jsonb)`;
     refresh();
     return { id: key };
   } catch (error) { return { error: message(error) }; }

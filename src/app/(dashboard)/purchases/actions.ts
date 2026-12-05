@@ -14,7 +14,7 @@ const returned=z.object({id,operation:z.enum(["return","revoke"]),reason,lines:z
 const expiry=z.object({warehouse:id,lines:z.array(z.object({layerId:id,quantity,expiryDate:z.iso.date(),
   expiryTime:z.iso.time({precision:-1}).nullable(),lot:z.string().trim().max(80)})).min(1).max(100)});
 const order=z.object({id,version:z.string().max(80),edit:z.discriminatedUnion("operation",[
-  z.object({operation:z.literal("edit"),reference:z.string().trim().min(1).max(100),supplierId:id,
+  z.object({operation:z.literal("edit"),reference:z.string().trim().min(1).max(100),supplierId:id,orderedOn:z.iso.date().optional(),
     items:z.array(z.object({medicineId:id,quantity,unitPrice:money})).min(1).max(100)
       .refine(items=>new Set(items.map(item=>item.medicineId)).size===items.length)}),
   z.object({operation:z.enum(["revoke","delete"]),reason}),

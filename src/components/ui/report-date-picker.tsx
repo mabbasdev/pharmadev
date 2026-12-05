@@ -4,14 +4,14 @@ import { CalendarDays,ChevronLeft,ChevronRight } from "lucide-react";
 import { Button } from "./button";
 import { Popover,PopoverContent,PopoverTrigger } from "./popover";
 import { cn } from "@/lib/utils";
-import { shiftDay } from "@/lib/business-period";
+import { localDay,shiftDay } from "@/lib/business-period";
 
 const dayFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"short",day:"numeric",timeZone:"UTC"});
 const monthFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"long",timeZone:"UTC"});
 
-export function ReportDatePicker({name,label,initial}:{name:string;label:string;initial:string}) {
+export function ReportDatePicker({id,name,label,initial,optional=false}:{id?:string;name:string;label:string;initial:string;optional?:boolean}) {
   const [value,setValue]=useState(initial);
-  const [month,setMonth]=useState(initial.slice(0,7));
+  const [month,setMonth]=useState((initial||localDay()).slice(0,7));
   const [open,setOpen]=useState(false);
   const first=month+"-01",date=new Date(first+"T00:00:00Z");
   const start=shiftDay(first,-((date.getUTCDay()+6)%7));
@@ -22,7 +22,7 @@ export function ReportDatePicker({name,label,initial}:{name:string;label:string;
   return <>
     <input type="hidden" name={name} value={value}/>
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><Button aria-label={label} type="button" variant="outline" className="justify-start border-border bg-background text-foreground hover:bg-muted dark:text-foreground"><CalendarDays size={15}/>{dayFormat.format(new Date(value+"T00:00:00Z"))}</Button></PopoverTrigger>
+      <PopoverTrigger asChild><Button id={id} aria-label={label} type="button" variant="outline" className="justify-start border-border bg-background text-foreground hover:bg-muted dark:text-foreground"><CalendarDays size={15}/>{value?dayFormat.format(new Date(value+"T00:00:00Z")):"Choose date"}</Button></PopoverTrigger>
       <PopoverContent align="start" className="w-72 rounded-xl border bg-card p-3" aria-label={label}>
         <div className="mb-2 flex items-center justify-between">
           <Button type="button" size="icon" variant="ghost" aria-label="Previous month" disabled={month<="2000-01"} onClick={()=>go(-1)}><ChevronLeft/></Button>
@@ -38,6 +38,7 @@ export function ReportDatePicker({name,label,initial}:{name:string;label:string;
               onClick={()=>{setValue(day);setOpen(false);}}>{Number(day.slice(-2))}</button>;
           })}
         </div>
+        {optional&&value&&<Button type="button" size="sm" variant="ghost" className="mt-2 w-full" onClick={()=>{setValue("");setOpen(false);}}>Clear date</Button>}
       </PopoverContent>
     </Popover>
   </>;

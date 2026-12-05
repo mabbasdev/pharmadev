@@ -1,7 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState,type FormEvent,type ReactNode } from "react";
-import { Columns3,Ellipsis,Eye,Pencil,RotateCcw } from "lucide-react";
+import { Columns3,Ellipsis,Eye,PackageCheck,Pencil,RotateCcw } from "lucide-react";
 import Link from "@/components/ui/feature-link";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu,DropdownMenuCheckboxItem,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -21,14 +21,14 @@ export function PurchaseActions({href,edit,returns,receive}:{href:string;edit?:s
       <DropdownMenuLabel>Purchase actions</DropdownMenuLabel>
       <DropdownMenuItem asChild><Link href={href}><Eye/>View details</Link></DropdownMenuItem>
       {edit&&<DropdownMenuItem asChild><Link href={edit}><Pencil/>Edit order</Link></DropdownMenuItem>}
-      {receive&&<DropdownMenuItem asChild><Link href={receive}>Receive goods</Link></DropdownMenuItem>}
+      {receive&&<DropdownMenuItem asChild><Link href={receive}><PackageCheck/>Receive goods</Link></DropdownMenuItem>}
       {returns&&<DropdownMenuItem asChild><Link href={returns}><RotateCcw/>{edit||receive?"Manage order":"Return or revoke"}</Link></DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
 }
-export function PurchaseColumnsTable({columns,rows,selection,query}:{columns:string[];rows:ReactNode[][];selection:string;query:string}){
+export function PurchaseColumnsTable({columns,rows,selection,query,defaults=columns,title="Purchases",preference="pharmadev_purchase_columns"}:{title?:string;preference?:string;defaults?:string[];columns:string[];rows:ReactNode[][];selection:string;query:string}){
   const router=useRouter();
-  const keys=selection?selection.split(","):columns;
+  const keys=selection?selection.split(","):defaults;
   const selected=columns.map((column,index)=>({column,index})).filter(({column,index})=>index===0||column==="Actions"||keys.includes(column));
   return <div className="space-y-3">
     <div className="flex justify-end"><DropdownMenu>
@@ -38,12 +38,12 @@ export function PurchaseColumnsTable({columns,rows,selection,query}:{columns:str
         {columns.slice(1,-1).map(label=><DropdownMenuCheckboxItem key={label} checked={keys.includes(label)} onCheckedChange={checked=>{
           const params=new URLSearchParams(query);
           params.set("columns",(checked?[...keys,label]:keys.filter(key=>key!==label)).join(","));
-          document.cookie=`pharmadev_purchase_columns=${encodeURIComponent(params.get("columns")??"")}; Path=/purchases/all; Max-Age=31536000; SameSite=Lax`;
+          document.cookie=`${preference}=${encodeURIComponent(params.get("columns")??"")}; Path=/purchases; Max-Age=31536000; SameSite=Lax`;
           router.replace(`?${params}`,{scroll:false});
         }}>{label}</DropdownMenuCheckboxItem>)}
       </DropdownMenuContent>
     </DropdownMenu></div>
-    <LedgerTable title="Purchases" columns={selected.map(({column})=>column)} rows={rows.map(row=>selected.map(({index})=>row[index]))}/>
+    <LedgerTable title={title} columns={selected.map(({column})=>column)} rows={rows.map(row=>selected.map(({index})=>row[index]))}/>
   </div>;
 }
 export function PurchaseStatus({value}:{value:string}){
@@ -91,12 +91,29 @@ export function PurchaseChange({id,version,lines=[],currency="",allowDelete=fals
   </div>;
 }
 
-export function PurchaseSettlementForm({id,limit,refund=false}:{id:string;limit:string;refund?:boolean}){
+export function OrderSettlement({order,receipts}:{order:string;receipts:{id:string;reference:string;balance:string;currency:string}[]}){
+  const [selected,setSelected]=useState("");
+  const receipt=receipts.find(r=>r.id===selected)??receipts[0];
+  if(!receipt)return null;
+  return <div id="order-payment" className="space-y-3 rounded-xl border bg-background/50 p-4">
+    <h3 className="font-semibold">Record a supplier payment</h3>
+    <Field label="Apply payment to receipt"><CatalogSelect label="Receipt to pay" value={receipt.id} onChange={setSelected}
+      items={receipts.map(r=>({value:r.id,label:`${r.reference} · ${formatCurrency(r.balance,r.currency)} due`}))}/></Field>
+    <PurchaseSettlementForm key={receipt.id} id={receipt.id} limit={receipt.balance} next={`/purchases/orders/${order}`}/>
+  </div>;
+}
+
+export function PurchaseSettlementForm({id,limit,refund=false,next}:{id:string;limit:string;refund?:boolean;next?:string}){
   const {submit,error,pending}=usePosting();
-  return <form className="space-y-3 border-t pt-4" onSubmit={event=>{
-    event.preventDefault();const data=new FormData(event.currentTarget);
-    submit(async request=>({...await savePurchaseSettlement(request,{document:id,amount:data.get("amount"),method:data.get("method"),refund}),
-      next:`/purchases/${refund?"returns":"all"}/${id}`}));
+  return <form id="purchase-payment" className="space-y-3 border-t pt-4" onSubmit={event=>{
+    event.preventDefault();
+    const form=event.currentTarget;
+    const data=new FormData(form);
+    submit(async request=>{
+      const result=await savePurchaseSettlement(request,{document:id,amount:data.get("amount"),method:data.get("method"),refund});
+      if(!result.error)form.reset();
+      return {...result,next:next??`/purchases/${refund?"returns":"all"}/${id}`};
+    });
   }}>
     <div className="flex flex-wrap items-end gap-3">
       <Field label={refund?"Refund received":"Payment amount"}><input name="amount" className={inputStyle} type="number" min="0.0001" max={limit} step="0.0001" required/></Field>

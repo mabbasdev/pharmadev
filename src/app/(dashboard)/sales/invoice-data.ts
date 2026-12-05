@@ -1,4 +1,5 @@
 import "server-only";
+import { documentShareUrl } from "@/lib/inventory/document-share";
 import { invoiceDefaults, type InvoiceData } from "@/lib/inventory/invoices";
 import type { InventoryDocument, SaleQuote } from "@/lib/inventory/ledger-types";
 import { readInvoiceSettings } from "@/lib/inventory/sales";
@@ -12,7 +13,7 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
   }));
   const subtotal=lines.reduce((total,line)=>total+Number(line.unitPrice)*line.quantity,0);
   return {
-    settings,lines,reference:sale.reference,date:sale.posted_at,warehouse:sale.warehouse,
+    settings,lines,shareUrl:documentShareUrl("invoice",sale.id),reference:sale.reference,date:sale.posted_at,warehouse:sale.warehouse,
     customer:sale.customer||"Walk-in customer",customerGroup:sale.customer_group,payment:sale.payment,
     currency:sale.currency,taxRate:sale.tax_rate??"0",status:sale.payment_status??"Unpaid",
     subtotal:subtotal.toFixed(2),discount:Math.max(0,subtotal-Number(sale.net??0)).toFixed(2),

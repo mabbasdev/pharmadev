@@ -18,7 +18,7 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
     AND (${warehouse}='' OR a.warehouse_id::text=${warehouse})
     AND (${status}='' OR a.status=${status})
     AND (${q}='' OR strpos(lower(concat_ws(' ',a.reference,a.supplier,a.warehouse)),lower(${q}))>0)
-  ORDER BY a.posted_at DESC,a.id DESC LIMIT 51 OFFSET ${offset}` as Purchase[];
+  ORDER BY a.posted_at DESC,a.id DESC LIMIT CASE WHEN ${order}::text IS NULL THEN 51 END OFFSET ${offset}` as Purchase[];
 }
 export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
   balance:string;refunded:string;credit:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null};
@@ -73,4 +73,32 @@ export async function readSuppliers(id:string|null=null,q=""){
     WHERE d.code=${distributor} AND (${id}::uuid IS NULL OR s.id=${id}::uuid)
       AND (${q}='' OR strpos(lower(s.name),lower(${q}))>0)
     GROUP BY s.id ORDER BY s.name` as {id:string;name:string;purchases:number;units:number}[];
+}
+
+export async function suggestPurchaseReference(prefix:"PO"|"GR") {
+  const {sql,distributor}=developmentConnection();
+  const [row]=await sql`SELECT next_purchase_reference(id,${prefix}) AS reference FROM distributors WHERE code=${distributor}`;
+  return String(row?.reference??prefix+"-1");
+}
+
+export async function readOrderAccount(id:string){
+  const {sql,distributor}=developmentConnection();
+  const [[totals],history]=await Promise.all([
+    sql`SELECT count(a.id)::int AS receipts,coalesce(sum(a.total),0)::text AS total,
+      coalesce(sum(a.paid),0)::text AS paid,coalesce(sum(a.credit),0)::text AS credit,
+      coalesce(sum(a.refunded),0)::text AS refunded,
+      coalesce(sum(a.refund_due-a.refunded),0)::text AS refund_due,
+      coalesce(sum(greatest(0,a.total-a.credit-a.paid+a.refund_due)),0)::text AS due
+      FROM purchase_accounts a JOIN distributors d ON d.id=a.distributor_id
+      WHERE d.code=${distributor} AND a.details->>'orderId'=${id}`,
+    sql`SELECT s.id,s.amount::text,s.method,s.posted_at::text,a.id AS receipt_id,a.reference,
+      r.id AS return_id
+      FROM purchase_settlements s JOIN distributors d ON d.id=s.distributor_id
+      LEFT JOIN purchase_returns r ON r.distributor_id=s.distributor_id AND r.id=s.document_id
+      JOIN purchase_accounts a ON a.distributor_id=s.distributor_id AND a.id=coalesce(r.purchase_id,s.document_id)
+      WHERE d.code=${distributor} AND a.details->>'orderId'=${id}
+      ORDER BY s.posted_at DESC,s.id DESC`,
+  ]);
+  return {totals:totals as {receipts:number;total:string;paid:string;credit:string;refunded:string;refund_due:string;due:string},
+    history:history as {id:string;amount:string;method:string;posted_at:string;receipt_id:string;reference:string;return_id:string|null}[]};
 }

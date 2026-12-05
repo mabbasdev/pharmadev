@@ -66,7 +66,8 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
       a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,number.archive_reason,
       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
       (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,CASE WHEN revision.old_sale_id IS NOT NULL THEN '0' ELSE coalesce(reversal.refunded_amount,account.refunded)::text END AS refunded_amount,reversal.method AS refund_method,
-      a.details->>'reason' AS reason,a.posted_at::text,a.result->>'net' AS net,
+      a.details->>'reason' AS reason,a.details->>'receivedOn' AS received_on,a.details->>'supplierReference' AS supplier_reference,
+      a.details->>'mode' AS receipt_mode,a.details->>'orderId' AS order_id,a.posted_at::text,a.result->>'net' AS net,
       a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(CASE WHEN reversal.sale_id IS NULL THEN account.total-account.paid ELSE 0 END)::text AS balance,
       status.label AS payment_status,revision.replacement_id::text AS replacement_id,prior.old_sale_id::text AS revised_from,fulfillment.status AS shipment_status,
       a.details->>'customerGroup' AS customer_group,a.details->>'customerKind' AS customer_kind,a.details->>'change' AS change,
@@ -88,7 +89,7 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
       AND (${id ?? null}::uuid IS NULL OR a.id=${id ?? null}::uuid)
       AND (number.archived_at IS NULL OR ${!!filters?.history} OR ${id ?? null}::uuid IS NOT NULL)
       AND (${filters?.status ?? ""}='' OR status.label=${filters?.status ?? ""})
-      AND (${filters?.query ?? ""}='' OR strpos(lower(concat_ws(' ',number.invoice_number,a.details->>'customer',w.name)),lower(${filters?.query ?? ""}))>0)
+      AND (${filters?.query ?? ""}='' OR strpos(lower(concat_ws(' ',number.invoice_number,a.reference,a.details->>'customer',supplier.name,a.details->>'vendorName',a.details->>'supplierReference',w.name,w.code)),lower(${filters?.query ?? ""}))>0)
     ORDER BY a.posted_at DESC,a.id DESC LIMIT 51 OFFSET ${offset}
   ` as InventoryDocument[];
 }
@@ -136,7 +137,7 @@ export async function readSalesTotals(warehouseId?: string) {
 
 export async function readPurchaseDrafts(id?: string) {
   const {sql,distributor}=developmentConnection();
-  const rows=await sql`SELECT o.id,o.group_code,o.group_name,coalesce(o.currency,d.currency) AS currency,o.supplier_id,s.name AS supplier,o.reference,o.items::text,o.created_at::text,o.updated_at::text AS version,o.closed_at::text,o.close_action, received.quantities::text AS received,
+  const rows=await sql`SELECT o.id,o.group_code,o.group_name,coalesce(o.currency,d.currency) AS currency,o.supplier_id,s.name AS supplier,o.reference,o.items::text,coalesce(o.ordered_on,(o.created_at AT TIME ZONE 'Asia/Karachi')::date)::text AS ordered_on,o.created_at::text,o.updated_at::text AS version,o.closed_at::text,o.close_action, received.quantities::text AS received,
       (SELECT count(*)::int FROM inventory_documents a WHERE a.distributor_id=o.distributor_id AND a.kind='receipt' AND a.details->>'orderId'=o.id::text) AS receipt_count
     FROM inventory_order_drafts o JOIN distributors d ON d.id=o.distributor_id
     JOIN suppliers s ON (s.distributor_id,s.id)=(o.distributor_id,o.supplier_id)

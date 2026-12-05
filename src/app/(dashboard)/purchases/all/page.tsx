@@ -24,14 +24,14 @@ export default async function Page({searchParams}:{searchParams:Promise<Record<s
   return <main className="space-y-5">
     <Header title="All Purchases" description="Posted goods receipts, supplier credits and payment balances."
       actions={<ActionLink href="/purchases/goods-received/new" primary>Receive goods</ActionLink>}/>
-    <form className="flex flex-wrap gap-3 rounded-xl border bg-card p-4">
+    <form className="grid items-center gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2 xl:grid-cols-[minmax(14rem,1fr)_12rem_12rem_auto]">
       <SearchInput className="min-w-48 flex-1" name="q" defaultValue={q} placeholder="Search reference, supplier or warehouse"/>
       {selected&&<input type="hidden" name="columns" value={selected}/>}
       <CatalogSelect label="Warehouse" name="warehouse" defaultValue={warehouse||"all"} items={[{value:"all",label:"All warehouses"},...warehouses.map(w=>({value:w.id,label:w.name}))]}/>
       <CatalogSelect label="Payment status" name="status" defaultValue={status||"all"} items={[{value:"all",label:"All payment statuses"},...["Paid","Partially paid","Unpaid","Fully credited","Revoked"].map(value=>({value,label:value}))]}/>
       <Button type="submit">Apply filters</Button>
     </form>
-    <PurchaseColumnsTable columns={columns} query={query.toString()} selection={selected} rows={visible.map(p=>{
+    <PurchaseColumnsTable columns={columns} query={query.toString()} selection={selected} defaults={columns.filter(c=>!["Posted","Credits","Refunded","Units received"].includes(c))} rows={visible.map(p=>{
       const href=`/purchases/all/${p.id}`;const money=(value:string)=>formatCurrency(value,p.currency);
       return [<Link key="ref" className="font-semibold text-primary underline-offset-4 hover:underline" href={href}>{p.reference}</Link>,
         <span key="supplier">{p.supplier}{p.vendor&&<span className="block text-xs text-muted-foreground">Third-party vendor</span>}</span>,

@@ -1,7 +1,11 @@
 "use client";
 
+import { ReportDatePicker } from "@/components/ui/report-date-picker";
+import { MedicinePicker } from "./medicine-picker";
+import { CatalogSelect } from "../medicines/catalog-fields";
+import { localDay } from "@/lib/business-period";
 import { useRef, useState, useTransition, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname,useRouter } from "next/navigation";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Batch, Layer, OrderTemplate, PurchaseDraft, Warehouse } from "@/lib/inventory/ledger-types";
@@ -9,13 +13,14 @@ import { saveInventoryDocument, saveInventoryEntity } from "./actions";
 import { QuantityInput } from "./quantity-input";
 import { Field, inputStyle, panelStyle } from "./ui";
 
-type Option = { id: string; name: string };
+type Option = { id: string; name: string; search?:string };
 const activeWarehouses = (warehouses: Warehouse[]) => warehouses.filter(w => w.active);
 const val = (data: FormData, name: string) => String(data.get(name) ?? "");
 const errorBox = (error: string) => error && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}</p>;
 
 export function usePosting() {
   const router = useRouter();
+  const pathname = usePathname();
   const request = useRef<string | null>(null);
   const [error,setError] = useState("");
   const [pending,startTransition] = useTransition();
@@ -27,7 +32,9 @@ export function usePosting() {
       try {
         const result = await run(id);
         if (result.error) { if (!result.uncertain) request.current=null; setError(result.error); return; }
-        router.push(result.next);
+        request.current=null;
+        if(result.next===pathname)router.refresh();
+        else router.push(result.next);
       } catch { setError("Could not confirm the save. Retry with the same form values."); }
     });
   }
@@ -44,11 +51,11 @@ function RowsEditor({ medicines, initial, receipt }: {
   const next = useRef(rows.length);
   return <div className="space-y-3">
     {rows.map(({ key, medicineId, quantity, unitPrice }) => <div key={key} className="grid gap-3 rounded-xl border border-border bg-background/50 p-3 sm:grid-cols-2 lg:grid-cols-3">
-      <Field label="Medicine"><select className={inputStyle} name="medicineId" required defaultValue={medicineId}><Options options={medicines} /></select></Field>
+      <Field label="Medicine"><MedicinePicker medicines={medicines} value={medicineId} onChange={value=>setRows(current=>current.map(row=>row.key===key?{...row,medicineId:value}:row))}/></Field>
       <QuantityInput name="quantity" initial={quantity}/>
       {receipt && <>
         <Field label="Manufacturer lot (optional)"><input className={inputStyle} name="lot" maxLength={80} /></Field>
-        <Field label="Expiry date (for manufacturer lots)"><input className={inputStyle} name="expiresOn" type="date" /></Field>
+        <Field label="Expiry date (for manufacturer lots)"><ReportDatePicker name="expiresOn" label="Lot expiry date" initial="" optional/></Field>
         <Field label="Expiry time (PKT, optional)"><input className={inputStyle} name="expiresTime" type="time" /></Field>
         <Field label="Unit cost"><input className={inputStyle} name="unitCost" defaultValue={unitPrice??""} type="number" min={0} step="0.0001" required /></Field>
         <Field label="Batch selling price (optional)"><input className={inputStyle} name="sellingPrice" type="number" min={0} step="0.0001" /></Field>
@@ -64,8 +71,8 @@ function readItems(data: FormData) {
   return data.getAll("medicineId").map((medicineId,index) => ({ medicineId: String(medicineId), quantity: Number(quantities[index]) }));
 }
 
-export function ReceiptForm({ medicines, suppliers, warehouses, templates, order }: {
-  medicines: Option[]; suppliers: Option[]; warehouses: Warehouse[]; templates: OrderTemplate[]; order?: PurchaseDraft;
+export function ReceiptForm({ medicines, suppliers, warehouses, templates, order, suggestion }: {
+  medicines: Option[]; suppliers: Option[]; warehouses: Warehouse[]; templates: OrderTemplate[]; order?: PurchaseDraft; suggestion:string;
 }) {
   const {submit,error,pending} = usePosting();
   const [template,setTemplate] = useState("");
@@ -75,9 +82,10 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const lots = data.getAll("lot"), dates = data.getAll("expiresOn"), times = data.getAll("expiresTime"), costs = data.getAll("unitCost"), prices = data.getAll("sellingPrice");
+    const entered=val(data,"reference").trim();
     submit(async id => {
       const result = await saveInventoryDocument("receipt",id,{
-        warehouseId: val(data,"warehouseId"), reference: val(data,"reference"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null, vendorName:val(data,"vendorName").trim()||null,
+        warehouseId: val(data,"warehouseId"), reference:entered===suggestion?"":entered, supplierReference:val(data,"supplierReference").trim()||null, receivedOn:val(data,"receivedOn"), mode, orderId: order?.id ?? null, supplierId: val(data,"supplierId") || null, vendorName:val(data,"vendorName").trim()||null,
         items: readItems(data).map((i,n) => ({...i, lot: String(lots[n]), expiresOn: String(dates[n]) || null, expiresTime: String(times[n]) || null, unitCost: String(costs[n]), sellingPrice: String(prices[n]) || null})),
       });
       return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/purchases/goods-received/${id}`};
@@ -85,20 +93,18 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
   }
   return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      <Field label="Warehouse"><select name="warehouseId" className={inputStyle} required><Options options={activeWarehouses(warehouses)} /></select></Field>
-      <Field label="Receipt type"><select className={inputStyle} value={mode} disabled={!!order} onChange={e => setMode(e.target.value)}>
-        <option value="purchase">Supplier receipt</option><option value="opening">New opening balance</option>
-      </select></Field>
-      {mode==="purchase"&&!order&&<Field label="Purchase source"><select className={inputStyle} value={source} onChange={e=>setSource(e.target.value)}>
-        <option value="supplier">Registered supplier</option><option value="vendor">Third-party vendor</option>
-      </select></Field>}
+      <Field label="Warehouse"><CatalogSelect name="warehouseId" label="Warehouse" placeholder="Choose receiving warehouse" items={activeWarehouses(warehouses).map(w=>({value:w.id,label:w.name}))}/></Field>
+      {!order&&<Field label="Receipt type"><CatalogSelect label="Receipt type" value={mode} onChange={setMode} items={[{value:"purchase",label:"Supplier receipt"},{value:"opening",label:"New opening balance"}]}/></Field>}
+      {mode==="purchase"&&!order&&<Field label="Purchase source"><CatalogSelect label="Purchase source" value={source} onChange={setSource} items={[{value:"supplier",label:"Registered supplier"},{value:"vendor",label:"Third-party vendor"}]}/></Field>}
       {mode==="purchase"&&source==="vendor"&&<Field label="Third-party vendor"><input name="vendorName" className={inputStyle} required minLength={2} maxLength={160}/></Field>}
-      {mode === "purchase" && source==="supplier" && <Field label="Supplier"><select name="supplierId" className={inputStyle} required defaultValue={order?.supplier_id}><Options options={order ? suppliers.filter(s=>s.id===order.supplier_id) : suppliers}/></select></Field>}
-      <Field label="Source document reference"><input name="reference" className={inputStyle} required maxLength={100} /></Field>
-      {!order && templates.length > 0 && <Field label="Saved item list (replaces line entries)"><select className={inputStyle} value={template} onChange={e => setTemplate(e.target.value)}><Options options={templates} /></select></Field>}
+      {mode === "purchase" && source==="supplier" && (order?<input type="hidden" name="supplierId" value={order.supplier_id}/>:<Field label="Supplier"><CatalogSelect name="supplierId" label="Supplier" placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></Field>)}
+      <Field label="Goods receipt code" hint="Automatically assigned and editable."><input name="reference" className={inputStyle} defaultValue={suggestion} maxLength={100}/></Field>
+      <Field label="Received date (PKT)"><ReportDatePicker name="receivedOn" label="Received date" initial={localDay()}/></Field>
+      {mode==="purchase"&&<Field label="Supplier invoice or delivery note (optional)" hint="Enter the number printed on the supplier’s paperwork."><input name="supplierReference" className={inputStyle} placeholder="e.g. INV-481 or DN-182" maxLength={100}/></Field>}
+      {!order && templates.length > 0 && <Field label="Saved item list (replaces line entries)"><CatalogSelect label="Saved item list" value={template||"manual"} onChange={setTemplate} items={[{value:"manual",label:"Enter items individually"},...templates.map(t=>({value:t.id,label:t.name}))]}/></Field>}
     </div>
     <p className="text-sm text-muted-foreground">Enter individual units and unit cost. Add a manufacturer lot and its expiry date when you need to record them.</p>
-    <RowsEditor key={template} initial={order?.remaining ?? templates.find(t => t.id === template)?.items} medicines={medicines} receipt />
+    <RowsEditor key={template} initial={order?.remaining ?? templates.find(t => t.id === template)?.items} medicines={order?medicines.filter(m=>order.remaining.some(line=>line.medicineId===m.id)):medicines} receipt />
     {errorBox(error)}<Button type="submit">{pending ? "Posting…" : "Post receipt"}</Button>
   </fieldset></form>;
 }

@@ -11,7 +11,7 @@ export default async function Page({params}:{params:Promise<{id:string}>}){
   if(!order||order.closed_at||order.receipt_count)notFound();
   return <main className="space-y-5"><Header title={`Edit ${order.reference}`} description="Update the draft quantities, unit costs and supplier."
     actions={<ActionLink href={`/purchases/orders/${id}`}>Back to order</ActionLink>}/>
-    <OrderEntry order={order} medicines={catalog.medicines.map(m=>({id:m.id,name:m.name+" · "+m.sku,unit:m.base_unit,price:m.purchase_price}))}
+    <OrderEntry order={order} medicines={catalog.medicines.map(m=>({id:m.id,name:m.name+" · "+m.sku,unit:m.base_unit,search:[m.sku,m.formula,m.barcode,m.category,m.generic_name].join(" "),price:m.purchase_price}))}
       lists={[]} suppliers={catalog.options.filter(o=>o.kind==="supplier")}/>
   </main>;
 }
