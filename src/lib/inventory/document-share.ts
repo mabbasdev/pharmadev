@@ -2,7 +2,7 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
-export const shareKinds=["order","invoice","credit"] as const;
+export const shareKinds=["order","invoice","credit","purchase-return"] as const;
 export type ShareKind=(typeof shareKinds)[number];
 
 function documentSignature(kind:ShareKind,id:string) {

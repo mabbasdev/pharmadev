@@ -263,7 +263,8 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
   const signature=JSON.stringify(draft);
   const quote=signature===review?.signature ? review.quote : null;
-  const subtotal=Number(quote?.net ?? 0);
+  const subtotal=quote?.lines.reduce((sum,line)=>sum+Number(line.unitPrice)*line.quantity,0)??0;
+  const discount=Math.max(0,Math.round((subtotal-Number(quote?.net??0))*100)/100);
   const tax=Number(quote?.tax ?? 0);
   const grandTotal=Number(quote?.total ?? 0);
   const collected=Number(amountReceived);
@@ -598,7 +599,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
           <div><h2 className="text-base font-bold">Payment</h2><p className="text-sm text-muted-foreground">{customer?.name || "Walk-in customer"} · {totalItems} units</p></div>
           <dl className="space-y-2 rounded-xl border bg-background p-3 text-sm">
             <div className="flex justify-between"><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
-            {!!Number(quote.customerDiscount) && <div className="flex justify-between text-success"><dt>Customer group discount applied</dt><dd>{Number(quote.customerDiscount)}%</dd></div>}
+            {discount>0&&<div className="flex justify-between text-success"><dt>Discount{Number(quote.customerDiscount)>0?` (includes ${Number(quote.customerDiscount)}% customer group discount)`:""}</dt><dd>−{formatCurrency(discount)}</dd></div>}
             <div className="flex justify-between"><dt>Tax ({taxRate}%)</dt><dd>{formatCurrency(tax)}</dd></div>
             <div className="flex justify-between border-t pt-2 font-bold"><dt>Total</dt><dd>{formatCurrency(grandTotal)}</dd></div>
           </dl>

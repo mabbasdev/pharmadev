@@ -3,6 +3,7 @@ import { useRef,useState } from "react";
 import { toast } from "sonner";
 import { formatCurrency } from "@/lib/utils";
 import { Plus,Trash2 } from "lucide-react";
+import { ReportDatePicker } from "@/components/ui/report-date-picker";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { saveStockExpiry } from "@/app/(dashboard)/purchases/actions";
@@ -15,12 +16,18 @@ export function AssignExpiryForm({warehouses,layers,initial,currency}:{currency:
   const [warehouse,setWarehouse]=useState(initial?.warehouse_id??warehouses[0]?.id??"");
   const [rows,setRows]=useState([{key:0,layer:initial?.id??""}]);
   const [search,setSearch]=useState("");
+  const [expiryError,setExpiryError]=useState("");
   const next=useRef(1);
   const {submit,error,pending}=usePosting();
   const available=layers.filter(layer=>layer.warehouse_id===warehouse);
   const matches=available.filter(layer=>[layer.medicine,layer.sku,layer.lot,layer.receipt_reference,layer.origin_reference,layer.origin_supplier].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())));
   return <form className={panelStyle} onSubmit={event=>{
     event.preventDefault();const data=new FormData(event.currentTarget);
+    if(rows.some(({key})=>!data.get(`expiry-${key}`))){
+      setExpiryError("Choose an expiry date for each stock line.");
+      return;
+    }
+    setExpiryError("");
     const target=data.get(`lot-${rows[0].key}`);
     submit(async request=>{
       const result=await saveStockExpiry(request,{warehouse,lines:rows.map(({key,layer})=>({
@@ -48,14 +55,14 @@ export function AssignExpiryForm({warehouses,layers,initial,currency}:{currency:
           {layer&&<p className="text-sm text-muted-foreground">Original document {layer.origin_reference||layer.origin_id.slice(0,8)} · {layer.origin_supplier??"Stock source"} · {layer.unit_cost===null?"Unknown unit cost":`${formatCurrency(layer.unit_cost,currency)} per unit`}</p>}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Units"><input className={inputStyle} name={`quantity-${row.key}`} type="number" min={1} max={layer?.quantity} required/></Field>
-            <Field label="Expiry date"><input className={inputStyle} name={`expiry-${row.key}`} type="date" required/></Field>
+            <Field label="Expiry date"><ReportDatePicker name={`expiry-${row.key}`} label="Expiry date" initial=""/></Field>
             <Field label="Expiry time (PKT)"><input className={inputStyle} name={`time-${row.key}`} type="time"/></Field>
             <Field label="New lot label (optional)"><input className={inputStyle} name={`lot-${row.key}`} maxLength={80}/></Field>
           </div>
           {rows.length>1&&<Button type="button" variant="ghost" onClick={()=>setRows(current=>current.filter(r=>r.key!==row.key))}><Trash2/>Remove row</Button>}
         </div>;
       })}
-      {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+      {(expiryError||error)&&<p role="alert" className="text-sm text-destructive">{expiryError||error}</p>}
       <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={!available.length||rows.length>=100}
         onClick={()=>{const key=next.current++;setRows(current=>[...current,{key,layer:""}]);}}><Plus/>Add stock line</Button>
         <Button disabled={pending||!warehouse||rows.some(row=>!row.layer)}>{pending?"Assigning…":"Assign expiry"}</Button></div>

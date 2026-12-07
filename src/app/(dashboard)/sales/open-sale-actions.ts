@@ -39,5 +39,5 @@ export async function setShipmentStatus(id:string,status:unknown) {
   try{
     await sql`SELECT update_sale_fulfillment(${distributor},${id},${state.data})`;
     refreshSale();return null;
-  }catch{return "That shipment transition is unavailable. Pickups require a fully paid shipment.";}
+  }catch{return "That shipment transition is unavailable. Dispatch the parcel before marking it picked up or delivered.";}
 }

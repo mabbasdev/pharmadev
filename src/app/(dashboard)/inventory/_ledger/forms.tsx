@@ -11,6 +11,8 @@ import { Button } from "@/components/ui/button";
 import type { Batch, Layer, OrderTemplate, PurchaseDraft, Warehouse } from "@/lib/inventory/ledger-types";
 import { saveGoodsReceiptDraft, saveInventoryDocument, saveInventoryEntity } from "./actions";
 import { QuantityInput } from "./quantity-input";
+import { itemTotal } from "@/lib/inventory/group-pricing";
+import { formatCurrency } from "@/lib/utils";
 import { Field, inputStyle, panelStyle } from "./ui";
 
 type Option = { id: string; name: string; search?:string };
@@ -44,15 +46,16 @@ export function usePosting() {
 function Options({ options }: { options: Option[] }) {
   return <><option value="">Select an option</option>{options.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</>;
 }
-function RowsEditor({ medicines, initial, receipt }: {
-  medicines: Option[]; initial?: OrderTemplate["items"]; receipt: boolean;
+function RowsEditor({ medicines, initial, receipt, onRowsChange }: {
+  medicines: Option[]; initial?: OrderTemplate["items"]; receipt: boolean; onRowsChange?:()=>void;
 }) {
   const [rows,setRows] = useState(() => (initial?.length ? initial : [{ medicineId: "", quantity: 1, unitPrice: null }]).map((entry,index) => ({ ...entry, key: index })));
   const next = useRef(rows.length);
+  function refreshTotals(){if(onRowsChange)requestAnimationFrame(onRowsChange);}
   return <div className="space-y-3">
     {rows.map(({ key, medicineId, quantity, unitPrice }) => <div key={key} className="grid gap-3 rounded-xl border border-border bg-background/50 p-3 sm:grid-cols-2 lg:grid-cols-3">
-      <Field label="Medicine"><MedicinePicker medicines={medicines} value={medicineId} onChange={value=>setRows(current=>current.map(row=>row.key===key?{...row,medicineId:value}:row))}/></Field>
-      <QuantityInput name="quantity" initial={quantity}/>
+      <Field label="Medicine"><MedicinePicker medicines={medicines} value={medicineId} onChange={value=>{setRows(current=>current.map(row=>row.key===key?{...row,medicineId:value}:row));refreshTotals();}}/></Field>
+      <QuantityInput name="quantity" initial={quantity} onCountChange={refreshTotals}/>
       {receipt && <>
         <Field label="Manufacturer lot (optional)"><input className={inputStyle} name="lot" maxLength={80} /></Field>
         <Field label="Expiry date (for manufacturer lots)"><ReportDatePicker name="expiresOn" label="Lot expiry date" initial="" optional/></Field>
@@ -60,9 +63,9 @@ function RowsEditor({ medicines, initial, receipt }: {
         <Field label="Unit cost"><input className={inputStyle} name="unitCost" defaultValue={unitPrice??""} type="number" min={0} step="0.0001" required /></Field>
         <Field label="Batch selling price (optional)"><input className={inputStyle} name="sellingPrice" type="number" min={0} step="0.0001" /></Field>
       </>}
-      {rows.length > 1 && <Button className="justify-self-start" type="button" variant="ghost" onClick={() => setRows(rows.filter(r => r.key !== key))}><Trash2 /> Remove line</Button>}
+      {rows.length > 1 && <Button className="justify-self-start" type="button" variant="ghost" onClick={() => {setRows(rows.filter(r => r.key !== key));refreshTotals();}}><Trash2 /> Remove line</Button>}
     </div>)}
-    <Button type="button" variant="outline" disabled={rows.length >= 100} onClick={() => setRows([...rows,{ medicineId: "", quantity: 1, unitPrice: null, key: next.current++ }])}><Plus /> Add item</Button>
+    <Button type="button" variant="outline" disabled={rows.length >= 100} onClick={() => {setRows([...rows,{ medicineId: "", quantity: 1, unitPrice: null, key: next.current++ }]);refreshTotals();}}><Plus /> Add item</Button>
   </div>;
 }
 
@@ -71,13 +74,36 @@ function readItems(data: FormData) {
   return data.getAll("medicineId").map((medicineId,index) => ({ medicineId: String(medicineId), quantity: Number(quantities[index]) }));
 }
 
-export function ReceiptForm({ medicines, suppliers, warehouses, templates, order, suggestion }: {
-  medicines: Option[]; suppliers: Option[]; warehouses: Warehouse[]; templates: OrderTemplate[]; order?: PurchaseDraft; suggestion:string;
+export function ReceiptForm({ medicines, suppliers, warehouses, templates, order, suggestion, vendorSuggestion, currency }: {
+  medicines: Option[]; suppliers: Option[]; warehouses: Warehouse[]; templates: OrderTemplate[]; order?: PurchaseDraft; suggestion:string; vendorSuggestion:string; currency:string;
 }) {
   const {submit,error,pending} = usePosting();
   const [template,setTemplate] = useState("");
   const [mode,setMode] = useState("purchase");
   const [source,setSource]=useState("supplier");
+  const [customReference,setCustomReference]=useState<string|null>(null);
+  const [preview,setPreview]=useState<{template:string;items:ReturnType<typeof readItems>;total:string|null}|null>(null);
+  const [paymentAmount,setPaymentAmount]=useState("");
+  const receiptForm=useRef<HTMLFormElement>(null);
+  function measure(){
+    if(!receiptForm.current)return;
+    const data=new FormData(receiptForm.current);
+    const items=readItems(data);
+    const costs=data.getAll("unitCost");
+    setPreview({template,items,total:itemTotal(items.map((item,index)=>({...item,unitPrice:String(costs[index]??"")})))});
+  }
+  const activePreview=preview?.template===template?preview:null;
+  const initialItems=order?.remaining??templates.find(t=>t.id===template)?.items??[];
+  const items=activePreview?.items??initialItems;
+  const totalsByMedicine=new Map<string,number>();
+  for(const item of items) totalsByMedicine.set(item.medicineId,(totalsByMedicine.get(item.medicineId)??0)+item.quantity);
+  const fullFirst=order&&!order.receipt_count&&totalsByMedicine.size===order.remaining.length
+    &&order.remaining.every(item=>totalsByMedicine.get(item.medicineId)===item.quantity);
+  const automaticReference=fullFirst?`GR-${order.reference.replace(/^PO[- ]*/i,"")}`
+    :mode==="purchase"&&source==="vendor"?vendorSuggestion:suggestion;
+  const total=(activePreview?activePreview.total:itemTotal(initialItems))??"0.0000";
+  const whole=total.split(".")[0];
+  const offerRounded=whole!=="0"&&/[1-9]/.test(total.split(".")[1]);
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -85,7 +111,7 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
     const entered=val(data,"reference").trim();
     const saveDraft=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="draft";
     const payload={
-      warehouseId:val(data,"warehouseId"),reference:entered===suggestion?"":entered,
+      warehouseId:val(data,"warehouseId"),reference:customReference===null?"":entered,
       supplierReference:val(data,"supplierReference").trim()||null,
       payment:mode==="purchase"&&val(data,"paymentAmount")?{amount:val(data,"paymentAmount"),method:val(data,"paymentMethod")}:undefined,
       receivedOn:val(data,"receivedOn"),mode,orderId:order?.id??null,supplierId:val(data,"supplierId")||null,
@@ -98,26 +124,31 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
       return {error:result.error,uncertain:result.uncertain,next:saveDraft?`/purchases/goods-received/drafts/${id}`:`/purchases/goods-received/${id}`};
     });
   }
-  return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
+  return <form ref={receiptForm} className={panelStyle} onSubmit={onSubmit} onChange={measure}><fieldset disabled={pending} className="min-w-0 space-y-4">
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <Field label="Warehouse"><CatalogSelect name="warehouseId" label="Warehouse" placeholder="Choose receiving warehouse" items={activeWarehouses(warehouses).map(w=>({value:w.id,label:w.name}))}/></Field>
       {!order&&<Field label="Receipt type"><CatalogSelect label="Receipt type" value={mode} onChange={setMode} items={[{value:"purchase",label:"Supplier receipt"},{value:"opening",label:"New opening balance"}]}/></Field>}
       {mode==="purchase"&&!order&&<Field label="Purchase source"><CatalogSelect label="Purchase source" value={source} onChange={setSource} items={[{value:"supplier",label:"Registered supplier"},{value:"vendor",label:"Third-party vendor"}]}/></Field>}
       {mode==="purchase"&&source==="vendor"&&<Field label="Third-party vendor"><input name="vendorName" className={inputStyle} required minLength={2} maxLength={160}/></Field>}
       {mode === "purchase" && source==="supplier" && (order?<input type="hidden" name="supplierId" value={order.supplier_id}/>:<Field label="Supplier"><CatalogSelect name="supplierId" label="Supplier" placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></Field>)}
-      <Field label="Goods receipt code" hint="Automatically assigned and editable."><input name="reference" className={inputStyle} defaultValue={suggestion} maxLength={100}/></Field>
+      <Field label="Goods receipt code" hint="Automatically assigned and editable."><input name="reference" className={inputStyle} value={customReference??automaticReference} onChange={event=>setCustomReference(event.target.value===automaticReference?null:event.target.value)} maxLength={100}/></Field>
       <Field label="Received date (PKT)"><ReportDatePicker name="receivedOn" label="Received date" initial={localDay()}/></Field>
       {mode==="purchase"&&<Field label="Supplier invoice or delivery note (optional)" hint="Enter the number printed on the supplier’s paperwork."><input name="supplierReference" className={inputStyle} placeholder="e.g. INV-481 or DN-182" maxLength={100}/></Field>}
       {!order && templates.length > 0 && <Field label="Saved item list (replaces line entries)"><CatalogSelect label="Saved item list" value={template||"manual"} onChange={setTemplate} items={[{value:"manual",label:"Enter items individually"},...templates.map(t=>({value:t.id,label:t.name}))]}/></Field>}
     </div>
     <p className="text-sm text-muted-foreground">Enter individual units and unit cost. Add a manufacturer lot and its expiry date when you need to record them.</p>
-    <RowsEditor key={template} initial={order?.remaining ?? templates.find(t => t.id === template)?.items} medicines={order?medicines.filter(m=>order.remaining.some(line=>line.medicineId===m.id)):medicines} receipt />
+    <RowsEditor key={template} onRowsChange={measure} initial={order?.remaining ?? templates.find(t => t.id === template)?.items} medicines={order?medicines.filter(m=>order.remaining.some(line=>line.medicineId===m.id)):medicines} receipt />
     {mode==="purchase"&&<section className="space-y-3 border-t border-border pt-4">
       <div><h2 className="font-semibold">Payment for this delivery</h2><p className="text-sm text-muted-foreground">Enter any amount paid now. Leave it blank to record the delivery as unpaid.</p></div>
       <div className="grid items-start gap-4 sm:grid-cols-2">
-        <Field label="Amount paid now"><input name="paymentAmount" type="number" min="0" step="0.0001" className={inputStyle} placeholder="0.00"/></Field>
+        <Field label="Amount paid now"><input name="paymentAmount" type="number" min="0" max={total} step="0.0001" className={inputStyle} placeholder="0.00" value={paymentAmount} onChange={event=>setPaymentAmount(event.target.value)}/></Field>
         <Field label="Payment method"><CatalogSelect name="paymentMethod" label="Payment method" defaultValue="Cash" items={["Cash","Bank transfer","Card","Mobile","Other"].map(value=>({value,label:value}))}/></Field>
       </div>
+      <p className="font-semibold">Delivery total <span className="tabular-nums">{formatCurrency(total,currency)}</span></p>
+      {Number(total)>0&&<div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" variant="outline" onClick={()=>setPaymentAmount(total)}>Exact amount</Button>
+        {offerRounded&&<Button type="button" size="sm" variant="outline" onClick={()=>setPaymentAmount(whole)}>Round down to {formatCurrency(whole,currency)}</Button>}
+      </div>}
     </section>}
     {errorBox(error)}
     <div className="flex flex-wrap gap-2">

@@ -42,7 +42,7 @@ export function SaleActionsMenu({id,invoice,paid,status,archived=false}: {
         {!archived&&returnAccess==="available"&&!reversed&&<DropdownMenuItem className={itemClass} asChild>
           <Link href={`/sales/returns/new/${id}`}><RotateCcw/>Issue Refund</Link>
         </DropdownMenuItem>}
-        {!archived&&<><DropdownMenuSeparator/><DropdownMenuItem className={`${popupItem} text-destructive`} onSelect={open}><Trash2/>Delete Sale</DropdownMenuItem></>}
+        {!archived&&<><DropdownMenuSeparator/><DropdownMenuItem className={`${itemClass} text-destructive [&_svg]:!text-destructive`} onSelect={open}><Trash2/>Delete Sale</DropdownMenuItem></>}
       </DropdownMenuContent>
     </DropdownMenu>
     <PrintDialog href={href+"/receipt"} invoice={invoice} open={printing} setOpen={setPrinting}/>

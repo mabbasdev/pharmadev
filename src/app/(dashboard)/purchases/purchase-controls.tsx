@@ -13,6 +13,7 @@ import { usePosting } from "../inventory/_ledger/forms";
 import { removePurchaseDrafts,saveOrderChange,savePurchaseReturn,savePurchaseSettlement } from "./actions";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn,formatCurrency } from "@/lib/utils";
+import { returnDispositions,type ReturnDisposition } from "@/lib/inventory/purchase-deliveries";
 import type { PurchaseLine } from "@/lib/inventory/purchases";
 
 const menuItem=cn(popupItem,"cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0");
@@ -61,7 +62,7 @@ export function PurchaseActions({href,edit,returns,receive,revoke,draft}:{href:s
     </DropdownMenuContent>
   </DropdownMenu>{deleting&&draft&&<DraftDelete targets={[draft]} onClose={()=>setDeleting(false)}/>}</>;
 }
-export function PurchaseColumnsTable({columns,rows,selection,query,defaults=columns,title="Purchases",preference="pharmadev_purchase_columns",drafts,required=[]}:{required?:string[];drafts?:(Draft|null)[];title?:string;preference?:string;defaults?:string[];columns:string[];rows:ReactNode[][];selection:string;query:string}){
+export function PurchaseColumnsTable({columns,rows,selection,query,defaults=columns,title="Purchases",preference="pharmadev_purchase_columns",preferencePath="/purchases",drafts,required=[]}:{required?:string[];drafts?:(Draft|null)[];title?:string;preference?:string;preferencePath?:string;defaults?:string[];columns:string[];rows:ReactNode[][];selection:string;query:string}){
   const router=useRouter();
   const [draftIds,setDraftIds]=useState<string[]>([]);
   const [deleting,setDeleting]=useState(false);
@@ -83,7 +84,7 @@ export function PurchaseColumnsTable({columns,rows,selection,query,defaults=colu
         {columns.slice(1,-1).filter(label=>!required.includes(label)).map(label=><DropdownMenuCheckboxItem className={popupItem} key={label} checked={keys.includes(label)} onCheckedChange={checked=>{
           const params=new URLSearchParams(query);
           params.set("columns",(checked?[...keys,label]:keys.filter(key=>key!==label)).join(","));
-          document.cookie=`${preference}=${encodeURIComponent(params.get("columns")??"")}; Path=/purchases; Max-Age=31536000; SameSite=Lax`;
+          document.cookie=`${preference}=${encodeURIComponent(params.get("columns")??"")}; Path=${preferencePath}; Max-Age=31536000; SameSite=Lax`;
           router.replace(`?${params}`,{scroll:false});
         }}>{label}</DropdownMenuCheckboxItem>)}
       </DropdownMenuContent>
@@ -97,28 +98,42 @@ export function PurchaseColumnsTable({columns,rows,selection,query,defaults=colu
 }
 export function PurchaseStatus({value}:{value:string}){
   const tone=["Paid","Received","Refunded"].includes(value)?"bg-success/10 text-success":
-    ["Revoked","Deleted","Unpaid"].includes(value)?"bg-destructive/10 text-destructive":
+    ["Revoked","Deleted","Unpaid","Fully returned"].includes(value)?"bg-destructive/10 text-destructive":
     /Part|due/.test(value)?"bg-warning/10 text-warning":"bg-muted text-foreground";
   return <span className={`rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>{value}</span>;
 }
 const reasons=["Duplicate entry","Incorrect supplier or invoice","Wrong item or quantity","Damaged or expired goods"];
-export function PurchaseChange({id,version,lines=[],currency="",allowDelete=false,initialOperation=null}:{initialOperation?:"return"|"revoke"|null;id:string;version?:string;lines?:PurchaseLine[];currency?:string;allowDelete?:boolean}){
+export function PurchaseChange({id,version,lines=[],currency="",allowDelete=false,initialOperation=null,orderVersion}:{orderVersion?:string;initialOperation?:"return"|"revoke"|null;id:string;version?:string;lines?:PurchaseLine[];currency?:string;allowDelete?:boolean}){
   const [operation,setOperation]=useState<"return"|"revoke"|"delete"|null>(initialOperation);
   const [reason,setReason]=useState("");
+  const [quantityError,setQuantityError]=useState("");
+  const [disposition,setDisposition]=useState<ReturnDisposition|null>(null);
+  const chooseDisposition=operation==="return"&&!!orderVersion;
   const {submit,error,pending}=usePosting();
   function change(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(!operation)return;
     const data=new FormData(event.currentTarget);
+    const selected=operation==="return"?lines.map(line=>({layerId:line.id,quantity:Number(data.get(line.id)),available:line.available})):[];
+    if(selected.some(line=>!Number.isInteger(line.quantity)||line.quantity<0||line.quantity>line.available)
+      || (operation==="return"&&!selected.some(line=>line.quantity>0))){
+      setQuantityError("Enter a whole return quantity within the available stock.");
+      return;
+    }
+    if(chooseDisposition&&!disposition){
+      setQuantityError("Choose how to handle the remaining purchase order.");
+      return;
+    }
+    setQuantityError("");
     submit(async request=>{
       const next=version?"/purchases/orders?closed=yes":`/purchases/returns/${request}`;
       const result=version?await saveOrderChange({id,version,edit:{operation,reason}}):await savePurchaseReturn(request,{
-        id,operation,reason,lines:operation==="return"?lines.map(line=>({layerId:line.id,quantity:Number(data.get(line.id))})).filter(line=>line.quantity>0):[],
+        id,operation,reason,disposition:chooseDisposition?disposition??undefined:undefined,orderVersion:chooseDisposition?orderVersion:undefined,lines:selected.filter(line=>line.quantity>0).map(({layerId,quantity})=>({layerId,quantity})),
       });
       return {...result,next};
     });
   }
   return <div id="changes" className="flex flex-wrap gap-2">
-    {!version&&lines.length>0&&<Button variant="outline" onClick={()=>{setReason("");setOperation("return");}}>Return items</Button>}
+    {!version&&lines.length>0&&<Button variant="outline" onClick={()=>{setReason("");setDisposition(null);setQuantityError("");setOperation("return");}}>Return items</Button>}
     <Button variant="outline" className="text-destructive" onClick={()=>{setReason("");setOperation("revoke");}}>{version?"Revoke order":"Revoke purchase"}</Button>
     {version&&allowDelete&&<Button variant="ghost" className="text-destructive" onClick={()=>{setReason("");setOperation("delete");}}>Delete draft</Button>}
     <Dialog open={!!operation} onOpenChange={open=>{if(!open&&!pending)setOperation(null);}}>
@@ -129,9 +144,18 @@ export function PurchaseChange({id,version,lines=[],currency="",allowDelete=fals
           {operation==="return"&&<LedgerTable title="Return quantities" columns={["Medicine","Lot","Available","Unit cost","Return quantity"]}
             rows={lines.map(line=>[line.name,line.lot,line.available,formatCurrency(line.unit_cost,currency),
               <input key={line.id} name={line.id} aria-label={`Return quantity for ${line.name} lot ${line.lot}`} className={`${inputStyle} w-24`} type="number" min={0} max={line.available} defaultValue={0} required/>])}/>}
+          {chooseDisposition&&<fieldset className="space-y-2">
+            <legend className="mb-2 font-semibold">What should happen to the purchase order?</legend>
+            {(Object.entries(returnDispositions) as [ReturnDisposition,(typeof returnDispositions)[ReturnDisposition]][]).map(([value,option])=>
+              <label key={value} className={cn("flex cursor-pointer gap-3 rounded-lg border p-3",disposition===value&&"border-primary bg-primary/5")}>
+                <input type="radio" className="mt-1 accent-primary" name="order-disposition" checked={disposition===value} onChange={()=>setDisposition(value)} required/>
+                <span><span className="block text-sm font-semibold">{option.label}</span><span className="text-sm text-muted-foreground">{option.detail}</span></span>
+              </label>)}
+            <p className="text-xs text-muted-foreground">All options post a supplier credit. Record any money received separately on the return.</p>
+          </fieldset>}
           <div className="flex flex-wrap gap-2">{reasons.map(value=><Button key={value} type="button" size="sm" variant="outline" onClick={()=>setReason(value)}>{value}</Button>)}</div>
           <Field label="Reason"><textarea className={`${inputStyle} h-auto py-2`} rows={3} required minLength={3} maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></Field>
-          {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+          {(quantityError||error)&&<p role="alert" className="text-sm text-destructive">{quantityError||error}</p>}
           <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={pending} onClick={()=>setOperation(null)}>Cancel</Button>
             <Button variant={operation==="return"?"default":"destructive"} disabled={pending}>{pending?"Saving…":"Confirm "+operation}</Button></div>
         </form>

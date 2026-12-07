@@ -21,12 +21,14 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
   const money=(amount:string|null)=>amount===null?"—":formatCurrency(amount,order.currency);
   return <main className="space-y-5"><Header title={order.reference} description={`Purchase order · ${order.supplier} · ${order.ordered_on}`}/>
     <div className="flex flex-wrap gap-2 print:hidden"><ActionLink href={order.closed_at?"/purchases/orders?closed=yes":"/purchases/orders"}>Back to orders</ActionLink>
-      <PurchaseOrderDocumentControls order={order}/>{!order.closed_at&&!order.receipt_count&&<ActionLink href={`/purchases/orders/${id}/edit`}>Edit draft</ActionLink>}{!order.closed_at&&order.remaining.length>0 && <ActionLink href={`/purchases/goods-received/new?order=${id}`} primary>Receive items</ActionLink>}</div>
+      <PurchaseOrderDocumentControls order={order}/>{!order.closed_at&&(!order.receipt_count||order.remaining.length>0)&&<ActionLink href={`/purchases/orders/${id}/edit`}>{order.receipt_count?"Amend order":"Edit order"}</ActionLink>}{!order.closed_at&&order.remaining.length>0 && <ActionLink href={`/purchases/goods-received/new?order=${id}`} primary>Receive items</ActionLink>}</div>
     {order.group_code && <p className="rounded-lg bg-primary/8 p-3 text-sm"><strong>Batch {order.group_code}</strong>{order.group_name ? ` · ${order.group_name}` : ""}</p>}
     {!order.closed_at&&order.remaining.length>0&&<section className={panelStyle}>
       <div><h2 className="font-semibold">Outstanding medicines</h2><p className="text-sm text-muted-foreground">{order.remaining.reduce((n,i)=>n+i.quantity,0)} units left to receive</p></div>
       <LedgerTable title="Outstanding medicines" columns={["Medicine","SKU","Remaining units"]} rows={order.remaining.map(i=>[i.medicineName??catalog.medicines.find(m=>m.id===i.medicineId)?.name??i.medicineId,i.sku??"—",i.quantity])}/>
     </section>}
+    {order.cancelled.length>0&&<LedgerTable title="Cancelled on closure" columns={["Medicine","SKU","Cancelled units"]}
+      rows={order.cancelled.map(line=>[line.medicineName??catalog.medicines.find(m=>m.id===line.medicineId)?.name??line.medicineId,line.sku??"—",line.quantity])}/>}
     <LedgerTable title="Purchase order lines" columns={["Medicine","SKU","Unit","Quantity","Price per unit","Line total","Remaining"]}
       rows={order.items.map(i=>{
         const m=catalog.medicines.find(m=>m.id===i.medicineId);
@@ -58,6 +60,7 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
       <LedgerTable title="Order history" columns={["Date","Action","Reference","Total","Details"]}
         rows={history.map(h=>[formatDateTime(h.posted_at),h.action,h.reference,money(h.total),<details key={h.posted_at} className="whitespace-normal"><summary className="cursor-pointer">View snapshot{h.reason?" and reason":""}</summary>
           {h.reason&&<p className="my-2 text-sm">{h.reason}</p>}
+          {h.return_id&&<Link className="text-primary underline" href={`/purchases/returns/${h.return_id}`}>View related return</Link>}
           <ul className="my-2 space-y-1">{h.items.map(line=><li key={line.medicineId}>{line.medicineName??line.sku??line.medicineId} · {line.quantity} × {money(line.unitPrice??null)}</li>)}</ul></details>])}/>
     </section>
   </main>;

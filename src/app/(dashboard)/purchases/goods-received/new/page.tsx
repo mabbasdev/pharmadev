@@ -15,9 +15,9 @@ export default async function Page({searchParams}:{searchParams:Promise<{order?:
   const {order:id,standalone}=await searchParams;
   const canLink=routeFeatureState("/purchases/orders",project.policies)==="available";
   if(id&&(!z.uuid().safeParse(id).success||!canLink))notFound();
-  const [warehouseData,catalog,templates,orders,suggestion]=await Promise.all([readWarehouses(),readCatalog(),
+  const [warehouseData,catalog,templates,orders,suggestion,vendorSuggestion]=await Promise.all([readWarehouses(),readCatalog(),
     routeFeatureState("/inventory/templates",project.policies)==="available" ? readTemplates() : [],
-    canLink?readPurchaseDrafts(id):[],suggestPurchaseReference("GR",id)]);
+    canLink?readPurchaseDrafts(id):[],suggestPurchaseReference("GR",id),id?null:suggestPurchaseReference("VEND")]);
   const order=id?orders[0]:undefined;
   if(id&&!order)notFound();
   const outstanding=order&&!order.closed_at?order.remaining:[];
@@ -40,7 +40,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{order?:
       <div className="flex flex-wrap gap-2"><div className="w-full sm:w-80"><CatalogSelect name="order" label="Open purchase order" placeholder="Select an open order"
         items={eligible.map(o=>({value:o.id,label:`${o.reference} · ${o.supplier}`}))}/></div><Button type="submit" variant="outline">Continue to receipt</Button><ActionLink href="?standalone=yes">Receive without a purchase order</ActionLink></div>
     </form>}
-    {(order?outstanding.length>0:!eligible.length||standalone==="yes")&&<ReceiptForm key={id??"standalone"} suggestion={suggestion}
+    {(order?outstanding.length>0:!eligible.length||standalone==="yes")&&<ReceiptForm currency={project.currency} key={id??"standalone"} suggestion={suggestion} vendorSuggestion={vendorSuggestion ?? "VEND-001"}
       medicines={catalog.medicines.map(m=>({id:m.id,name:m.name+" · "+m.sku+" · "+m.base_unit,search:[m.sku,m.formula,m.barcode,m.category,m.generic_name].join(" ")}))}
       suppliers={catalog.options.filter(o=>o.kind==="supplier")} warehouses={warehouseData} templates={templates} order={order}/>}
   </main>;

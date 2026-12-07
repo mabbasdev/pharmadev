@@ -14,7 +14,9 @@ export const saleColumns = {
   posted_at: "Date",
   customer: "Customer",
   warehouse: "Warehouse",
-  units: "Units",
+  units: "Units sold",
+  units_returned: "Units returned",
+  net_units: "Net units",
   net: "Subtotal",
   tax: "Tax",
   total: "Total",
@@ -37,6 +39,7 @@ export type InvoiceLine = {
 };
 
 export type InvoiceData = {
+  goodsReceipt?:boolean;
   documentLabel?: string;
   shareUrl?:string;
   purchaseOrder?:boolean;

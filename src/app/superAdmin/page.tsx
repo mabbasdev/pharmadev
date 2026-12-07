@@ -5,6 +5,8 @@ import { notFound } from "next/navigation";
 import { isDevelopment } from "@/lib/db/development";
 import { featureGroups, featurePolicy, featureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
+import { qaToolsConfigured } from "@/lib/db/qa-tools";
+import DatabaseTools from "./database-tools";
 import CurrencySettings from "./currency-settings";
 import FeatureToggle from "./feature-toggle";
 import ThemeToggle from "./theme-toggle";
@@ -25,6 +27,7 @@ const sections = [
 export default async function SuperAdminPage() {
   if (!isDevelopment()) notFound();
 
+  const databaseTools = qaToolsConfigured();
   const dashboard = await readFeatureSettings().catch(() => null);
 
   return (
@@ -40,6 +43,7 @@ export default async function SuperAdminPage() {
           <Link href="/superAdmin#configuration" className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">
             <SlidersHorizontal className="size-4"/>Configuration
           </Link>
+          {databaseTools && <Link href="/superAdmin#database" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">QA database tools</Link>}
         </nav>
       </aside>
 
@@ -52,6 +56,7 @@ export default async function SuperAdminPage() {
           <ThemeToggle />
         </header>
         {dashboard && <section id="configuration" aria-label="Configuration"><CurrencySettings currency={dashboard.currency}/></section>}
+        {databaseTools && <DatabaseTools/>}
         {dashboard ? (
           <section aria-label="Module access" className="space-y-3">
             <p className="text-sm leading-relaxed text-muted-foreground">Hide removes a feature from navigation and blocks its URL. Disable leaves the entry visible and directs users to their administrator. Module settings apply to their subfeatures.</p>

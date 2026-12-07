@@ -17,6 +17,7 @@ import { SaleActionsMenu } from "./sale-actions-menu";
 import motion from "../inventory/medicines/catalog-motion.module.css";
 import { SaleStatus } from "./sale-status";
 import { PrintPicker } from "./print-picker";
+import { ExportButtons } from "../reports/report-controls";
 import { saveSaleColumns } from "./sales-actions";
 
 const statuses = ["Paid","Partial","Unpaid","Partially refunded","Refunded","Revised"];
@@ -52,10 +53,10 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
   }
   const visible=(Object.keys(saleColumns) as SaleColumn[]).filter(key=>!hidden.includes(key));
   function cell(row:InventoryDocument,key:SaleColumn) {
-    if(currencyFields.has(key))return formatCurrency(String(row[key]??0),row.currency);
+    if(currencyFields.has(key))return formatCurrency(String(key==="net"?row.subtotal??row.net??0:row[key]??0),row.currency);
     switch(key){
       case "posted_at":return formatDateTime(row.posted_at);
-      case "customer":return row.customer||"Walk-in";
+      case "customer":return row.customer_id?<Link className="text-primary hover:underline" href={`/customers/all/${row.customer_id}`}>{row.customer||"Customer"}</Link>:row.customer||"Walk-in";
       case "payment_status":return <SaleStatus status={row.payment_status}/>;
       case "shipment_status":return shipmentLabels[row.shipment_status as keyof typeof shipmentLabels]??"—";
       case "payment":return <span className="capitalize">{row.payment||"—"}</span>;
@@ -64,7 +65,7 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
   }
   return <main className="space-y-5">
     <Header title={history?"Sales History":invoices?"Invoices":"All Sales"} description={history?"Review posted and archived sales, invoices and refunds.":invoices?"Find, view and print sales invoices.":"Review orders, payments and refunds."}
-      actions={invoices&&<Button variant="outline" asChild><Link href="/sales/invoices/export" download><Download/>Export All</Link></Button>}/>
+      actions={!invoices&&!history?<ExportButtons path="/sales/all/export" query={new URLSearchParams({q:query,status,columns:visible.join(",")}).toString()}/>:invoices&&<Button variant="outline" asChild><Link href="/sales/invoices/export" download><Download/>Export All</Link></Button>}/>
     <div className="grid gap-2 rounded-xl border bg-card p-3 md:grid-cols-[1fr_auto_auto]">
       <div className="min-w-0">
         <SearchInput aria-label={invoices?"Search invoices":"Search sales"} value={text} onChange={event=>setText(event.target.value)}

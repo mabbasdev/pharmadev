@@ -1,3 +1,5 @@
+import { readPurchaseReturns } from "@/lib/inventory/purchases";
+import { formatCurrency,formatDateTime } from "@/lib/utils";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { isDevelopment } from "@/lib/db/development";
@@ -18,8 +20,17 @@ export default async function SharedDocument({params}:{params:Promise<{kind:stri
   const {kind:value,id,token}=await params;
   const kind=readShareKind(value);
   if(!isDevelopment()||!kind||!validDocumentShare(kind,id,token))notFound();
-  const path=kind==="order"?"/purchases/orders":kind==="credit"?"/sales/returns":"/sales/invoices";
+  const path=kind==="purchase-return"?"/purchases/returns":kind==="order"?"/purchases/orders":kind==="credit"?"/sales/returns":"/sales/invoices";
   if(routeFeatureState(path,(await readFeatureSettings()).policies)!=="available")notFound();
+  if(kind==="purchase-return"){
+    const [record]=await readPurchaseReturns(id);
+    if(!record)notFound();
+    return <main className="mx-auto max-w-3xl space-y-4 p-6">
+      <h1 className="text-2xl font-bold">Purchase return {record.reference}</h1>
+      <p>{record.supplier} · {formatDateTime(record.posted_at)} · {record.status}</p>
+      <dl>{[["Supplier credit",record.amount],["Refund received",record.paid],["Refund outstanding",record.balance]].map(([label,value])=><div key={label} className="flex justify-between gap-3 border-b py-2"><dt>{label}</dt><dd>{formatCurrency(value,record.currency)}</dd></div>)}</dl>
+    </main>;
+  }
   const data=await load(kind,id);
   if(!data)notFound();
   return <main className="mx-auto max-w-4xl px-3 py-6 sm:p-8">

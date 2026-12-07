@@ -6,9 +6,9 @@ export const reportNames={sales:"Sales Report",purchases:"Purchase Report",custo
 export type ReportKind=keyof typeof reportNames;
 export type AccountRow={
   entry_id:string; sale_id:string; posted:string; reference:string; customer:string; customer_id:string;
-  kind:string; currency:string; debit:string; credit:string; method:string|null; balance:string;
+  kind:string; currency:string; debit:string; credit:string; method:string|null; balance:string; refund_id?:string|null; can_collect?:boolean;
 };
-export type AccountTotals={count:number;opening:string;invoices:string;payments:string;credits:string;payouts:string;closing:string};
+export type AccountTotals={count:number;opening:string;invoices:string;payments:string;credits:string;payouts:string;closing:string;receivable:string;refundable:string};
 export const pageSize=30;
 
 export async function readAccount(range:TimeRange,{customer=null,entry=null,order="desc",offset=0,limit=pageSize}:
@@ -24,8 +24,12 @@ export async function readAccount(range:TimeRange,{customer=null,entry=null,orde
     ), history AS (
       SELECT *,sum(debit-credit) OVER (PARTITION BY customer_id ORDER BY posted_at,sequence,entry_id)::text AS balance
       FROM scoped
+    ), balances AS (
+      SELECT customer_id,sum(debit-credit) AS balance FROM scoped GROUP BY customer_id
     ), summary AS (
-      SELECT count(*) FILTER(WHERE day>=${range.from}::date)::int AS count,
+      SELECT (SELECT coalesce(sum(greatest(balance,0)),0)::text FROM balances) AS receivable,
+        (SELECT coalesce(sum(greatest(-balance,0)),0)::text FROM balances) AS refundable,
+        count(*) FILTER(WHERE day>=${range.from}::date)::int AS count,
         coalesce(sum(debit-credit) FILTER(WHERE day<${range.from}::date),0)::text AS opening,
         coalesce(sum(debit) FILTER(WHERE day>=${range.from}::date AND kind='Invoice'),0)::text AS invoices,
         coalesce(sum(credit) FILTER(WHERE day>=${range.from}::date AND kind='Payment'),0)::text AS payments,
@@ -34,7 +38,13 @@ export async function readAccount(range:TimeRange,{customer=null,entry=null,orde
         coalesce(sum(debit-credit),0)::text AS closing FROM scoped
     ), page AS (
       SELECT entry_id,sale_id,to_char(posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
-             reference,customer,customer_id,kind,currency,debit::text,credit::text,method,balance,sequence,posted_at
+             reference,customer,customer_id,kind,currency,debit::text,credit::text,method,balance,sequence,posted_at,
+             CASE WHEN kind IN ('Credit note','Refund payout') THEN
+                 (SELECT r.id::text FROM pos_item_refunds r WHERE entry_id LIKE r.id::text||':%' LIMIT 1)
+             END AS refund_id,
+             EXISTS(SELECT 1 FROM pos_adjusted_accounts a WHERE a.id=history.sale_id AND NOT a.fully_returned AND a.total>a.paid
+               AND NOT EXISTS(SELECT 1 FROM sale_reversals r WHERE r.sale_id=a.id)
+               AND EXISTS(SELECT 1 FROM sale_invoice_numbers n WHERE n.sale_id=a.id AND n.archived_at IS NULL)) AS can_collect
       FROM history WHERE day>=${range.from}::date AND (${entry}::text IS NULL OR entry_id=${entry})
       ORDER BY CASE WHEN ${order}='asc' THEN posted_at END ASC, CASE WHEN ${order}='asc' THEN sequence END ASC,
                CASE WHEN ${order}='asc' THEN entry_id END ASC,posted_at DESC,sequence DESC,entry_id DESC

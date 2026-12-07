@@ -32,7 +32,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
   const canRevise=open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
   const money=(amount:string)=>formatCurrency(amount,sale.currency);
   return <main className="max-w-5xl space-y-5">
-    <Header title={invoices?sale.reference:`Sale Details — ${sale.reference}`}
+    <Header title={invoices?sale.reference:`Sale ${sale.reference}`}
       actions={<><ActionLink href={path}>Back to {history?"history":invoices?"invoices":"sales"}</ActionLink>
         <PrintPicker invoice={sale.reference} href={`${path}/${id}/receipt`}/>
         {!invoices&&!history&&<SaleActionsMenu id={id} invoice={sale.reference} paid={sale.paid} status={sale.payment_status} archived={!!sale.archived_at}/>}
@@ -43,7 +43,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
         <span className="rounded-full border bg-muted px-2.5 py-1 text-xs">{sale.archived_at?"Archived":sale.reversal_reason?"Reversed":"Sale completed"}</span></div>
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         {([{label:"Invoice",value:sale.reference,icon:FileText},{label:"Payment method",value:data.payment||"—",icon:CreditCard},
-          {label:"Customer",value:data.customer,icon:UserRound},{label:"Units",value:sale.units,icon:Package},
+          {label:"Customer",value:data.customer,icon:UserRound},{label:"Units sold",value:sale.units,icon:Package},{label:"Units returned",value:sale.units_returned??"0",icon:Package},{label:"Net units",value:sale.net_units??sale.units,icon:Package},
           {label:"Date",value:formatDateTime(sale.posted_at),icon:CalendarDays},{label:"Warehouse",value:sale.warehouse,icon:Store}]).map(({label,value,icon:Icon})=>
             <div key={label} className="flex flex-wrap items-center gap-2"><Icon className="size-4 text-primary"/>
               <dt className="text-muted-foreground">{label}</dt><dd className="font-medium capitalize">{value}</dd>
@@ -65,10 +65,10 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
       </dl>
     </section>}
     {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
-      {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} paid={Number(sale.balance)===0} editable={canEdit}/>}
+      {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} editable={canEdit}/>}
       <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
         {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
-      canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&Number(sale.balance)===0&&["pending","dispatched"].includes(sale.shipment_status??"")}/>}
+      canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&sale.shipment_status==="pending"}/>}
       </div>
     </section>}
     {(sale.replacement_id||sale.revised_from)&&<section className={panelStyle}><h2 className="font-semibold">Invoice history</h2>
@@ -86,7 +86,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
     {sale.archived_at&&<p className="rounded-xl border bg-card p-4 text-sm"><strong>Archived {formatDateTime(sale.archived_at)}</strong>
       {sale.archive_reason&&` · ${sale.archive_reason}`}</p>}
     {sale.reversal_reason&&<p className="rounded-xl border bg-card p-4 text-sm"><strong>Reversal reason</strong> · {sale.reversal_reason}{sale.refund_method&&` · ${sale.refund_method}`}</p>}
-    {(payments.length>0||Number(data.balance)>0)&&<section className={panelStyle}>
+    {(payments.length>0||Number(data.balance)>0)&&<section id="sale-payments" className={panelStyle}>
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{open?"Manage open sale":"Payments"}</h2>
         {canRevise&&<ActionLink href={`/sales/all/${id}/revise`}>Revise items and totals</ActionLink>}</div>
       {payments.length>0&&<LedgerTable title="Recorded payments" columns={["Date","Method","Amount"]}

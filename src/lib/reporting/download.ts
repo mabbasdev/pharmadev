@@ -23,7 +23,8 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
       if(row.number%2===0)row.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFF0F5F5"}};
       const link=table.links?.[index];
       if(reference&&link){const cell=row.getCell(reference);cell.value={text:String(values[reference-1]),hyperlink:link};cell.font={underline:true,color:{argb:"FF0A6768"}};}
-      row.eachCell(cell=>{if(typeof cell.value==="number")cell.numFmt="#,##0.00##";});
+      row.eachCell((cell,column)=>{if(typeof cell.value==="number")
+        cell.numFmt=/^(Units sold|Units returned|Net units)$/.test(table.columns[column-1])?"#,##0":"#,##0.00##";});
     }
     if(footer&&summary.length){sheet.addRow([]);sheet.addRow(["Report totals"]).font={bold:true};for(const item of summary)sheet.addRow(item);}
     sheet.views=[{state:"frozen",ySplit:header.number}];
@@ -50,10 +51,13 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
         });
         y=52;
       }
-      doc.setFillColor("#003032").rect(margin,y,width,7,"F");
-      doc.setTextColor("#ffffff").setFontSize(8);
-      table.columns.forEach((label,i)=>doc.text(label,margin+i*colWidth+2,y+4.8));
-      y+=7; doc.setTextColor("#003032").setFont("helvetica","normal").setFontSize(8);
+      doc.setFont("helvetica","bold").setFontSize(8);
+      const labels=table.columns.map(label=>doc.splitTextToSize(label,colWidth-4) as string[]);
+      const headerHeight=4+Math.max(...labels.map(label=>label.length))*3.4;
+      doc.setFillColor("#003032").rect(margin,y,width,headerHeight,"F");
+      doc.setTextColor("#ffffff");
+      labels.forEach((lines,i)=>doc.text(lines,margin+i*colWidth+2,y+4.2,{lineHeightFactor:1.2}));
+      y+=headerHeight; doc.setTextColor("#003032").setFont("helvetica","normal").setFontSize(8);
     }
     heading(true);
     for(const [index,row] of table.rows.entries()){

@@ -10,6 +10,8 @@ import type { WorkspaceNotice } from "@/lib/inventory/notifications";
 
 const icons={expiry:AlertTriangle,stock:Package,sale:ReceiptText,purchase:Package};
 const endpoint="/api/workspace-notifications";
+const noticeTime=new Intl.DateTimeFormat("en-PK",{timeZone:"Asia/Karachi",dateStyle:"medium",timeStyle:"short"});
+const relativeTime=new Intl.RelativeTimeFormat("en");
 
 function useWorkspaceNotices(initial?:WorkspaceNotice[]) {
   const [items,setItems]=useState(initial??[]);
@@ -41,12 +43,26 @@ function useWorkspaceNotices(initial?:WorkspaceNotice[]) {
   return {items,mark,error,reload};
 }
 
+function NoticeTime({postedAt}:{postedAt:string}){
+  const [now,setNow]=useState<number|null>(null);
+  useEffect(()=>{
+    const timer=window.setInterval(()=>setNow(Date.now()),1000);
+    return ()=>window.clearInterval(timer);
+  },[]);
+  const elapsed=now===null?0:Math.max(0,Math.floor((now-Date.parse(postedAt))/1000));
+  const unit=elapsed>=86400?"day":elapsed>=3600?"hour":elapsed>=60?"minute":"second";
+  const count=Math.floor(elapsed/({day:86400,hour:3600,minute:60,second:1}[unit]));
+  return <time dateTime={new Date(postedAt).toISOString()} className="mt-1 block text-xs text-muted-foreground">
+    {noticeTime.format(new Date(postedAt))} PKT · {count<5&&unit==="second"?"Just now":relativeTime.format(-count,unit)}
+  </time>;
+}
+
 function Notice({item,mark}:{item:WorkspaceNotice;mark:()=>void}) {
   const Icon=icons[item.kind];
   return <div className={cn("flex items-start gap-3 border-b p-3 last:border-b-0",!item.read&&"bg-primary/5")}>
     <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg",item.tone==="critical"?"bg-destructive/10 text-destructive":item.tone==="warning"?"bg-warning/10 text-warning":"bg-primary/10 text-primary")}><Icon className="size-4"/></span>
     <div className="min-w-0 flex-1"><Link href={item.href} className="text-sm font-semibold hover:underline">{item.title}</Link>
-      <p className="mt-0.5 text-xs text-muted-foreground">{item.message}</p></div>
+      <p className="mt-0.5 text-xs text-muted-foreground">{item.message}</p>{item.postedAt&&<NoticeTime postedAt={item.postedAt}/>}</div>
     {!item.read&&<button type="button" className="mt-1 rounded-md p-1 text-primary hover:bg-muted" onClick={mark} aria-label={`Mark ${item.title} as read`}><CheckCheck className="size-4"/></button>}
   </div>;
 }

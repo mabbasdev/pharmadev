@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 
 const statCards = [
+  {title:"Expiry Alerts",detail:"Expired or within the configured alert window",path:"/inventory/expiry",href:"/inventory/expiry",
+    icon:AlertTriangle,iconBg:"bg-warning/10",iconColor:"text-warning"},
   {
     title: "Today's Sales",
     path: "/sales/all",

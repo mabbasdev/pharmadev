@@ -10,7 +10,8 @@ const reason=z.string().trim().min(3).max(500);
 const quantity=z.coerce.number().int().min(1).max(1000000);
 const money=z.string().regex(/^\d{1,18}(\.\d{1,4})?$/);
 const settlement=z.object({document:id,amount:money,method:z.enum(["Cash","Bank transfer","Card","Mobile","Other"]),refund:z.boolean()});
-const returned=z.object({id,operation:z.enum(["return","revoke"]),reason,lines:z.array(z.object({layerId:id,quantity})).max(150)});
+const returned=z.object({id,operation:z.enum(["return","revoke"]),reason,lines:z.array(z.object({layerId:id,quantity})).max(150),
+  disposition:z.enum(["replace","reduce","close"]).optional(),orderVersion:z.string().min(1).max(80).optional()});
 const expiry=z.object({warehouse:id,lines:z.array(z.object({layerId:id,quantity,expiryDate:z.iso.date(),
   expiryTime:z.iso.time({precision:-1}).nullable(),lot:z.string().trim().max(80)})).min(1).max(100)});
 const order=z.object({id,version:z.string().max(80),edit:z.discriminatedUnion("operation",[
@@ -48,7 +49,8 @@ export async function savePurchaseReturn(request:string,raw:unknown){
   if(!data.success||!id.safeParse(request).success)return {error:"Choose quantities and enter a reason."};
   const entry=data.data;
   return write(entry.operation==="revoke"?"/purchases/all":"/purchases/returns",async({sql,distributor})=>{
-    await sql`SELECT post_purchase_return(${distributor},${request},${entry.id},${entry.operation},${entry.reason},${JSON.stringify(entry.lines)}::jsonb)`;
+    await sql`SELECT post_purchase_return_with_disposition(${distributor},${request},${entry.id},${entry.operation},${entry.reason},
+      ${JSON.stringify(entry.lines)}::jsonb,${entry.disposition??null},${entry.orderVersion??null}::timestamptz)`;
   });
 }
 export async function saveOrderChange(raw:unknown){
@@ -91,5 +93,13 @@ export async function changeGoodsReceiptDraft(target:string,operation:"post"|"de
   return write("/purchases/goods-received",async({sql,distributor})=>{
     if(operation==="post")await sql`SELECT post_saved_goods_receipt(${distributor},${target},${String(receivedOn)}::date)`;
     else await sql`SELECT discard_goods_receipt_draft(${distributor},${target})`;
+  });
+}
+
+export async function correctPurchaseReturnReason(target:string,raw:unknown){
+  const explanation=reason.safeParse(raw);
+  if(!id.safeParse(target).success||!explanation.success)return {error:"Enter a reason between 3 and 500 characters."};
+  return write("/purchases/returns",async({sql,distributor})=>{
+    await sql`SELECT correct_purchase_return_reason(${distributor},${target},${explanation.data})`;
   });
 }

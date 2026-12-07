@@ -145,6 +145,9 @@ export async function saveGoodsReceiptDraft(request:string,raw:unknown){
     return {};
   }catch(error){
     const code=typeof error==="object"&&error&&"code" in error?String(error.code):"";
-    return {error:message(error),uncertain:!code||code.startsWith("08")||code==="40003"};
+    return {error:code==="42702"||code==="42883"||code==="42P01"
+      ?"Receipt drafts require migration 020 on the database used by this app."
+      :code==="P0001"?message(error):"Could not save the receipt draft. Verify the connection and migration 020.",
+      uncertain:!code||code.startsWith("08")||code==="40003"};
   }
 }

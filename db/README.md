@@ -155,3 +155,20 @@ Apply after migration 016. Adds linked delivery references, atomic receipt payme
 ### Migration 018 — Goods receipt drafts and purchase dashboard
 
 Apply migration 018 after 017. A new goods receipt can be saved as an unreceived draft with no payment. You can review and delete it or post it after the delivery arrives. Posted receipts are corrected through returns or revocation. The Dashboard displays net posted purchases, net supplier payments, and pending receipt balances separately.
+
+### QA maintenance from Super Admin
+
+Apply migration 019 to the dedicated QA branch before using third-party receipts. On the development machine, install PostgreSQL client tools (`psql`, `pg_dump`, and `pg_restore`) and make them available on PATH. Use a `pg_dump` major version at least as recent as the server.
+
+Set these server-only values in `.env.local`:
+
+```dotenv
+PHARMADEV_QA_DATABASE_URL=
+PHARMADEV_QA_ADMIN_KEY=
+```
+
+Use the direct, non-pooler connection string from the dedicated QA branch. The app's existing `DATABASE_URL` must point to the same branch and database. Set a random maintenance key of at least 32 characters. Restart the app, keep it local, and open **Super Admin → QA database tools**. The tools are available only in development and require the key on each request.
+
+1. Download a database backup. The custom archive can be inspected with `pg_restore --list` and restored with `pg_restore --no-owner --no-acl --exit-on-error` into a separate empty test database. The download is limited to 64 MiB and two minutes.
+2. On an existing workspace named **PharmaDev QA**, type `RESET PHARMADEV QA` and choose **Reset database data**. It clears the allowlisted application tables and preserves schema objects. Start with **Bootstrap workspace** if the QA database has an empty, migrated schema.
+3. Bootstrap the workspace and apply feature switches. Choose **Insert all medicine data**, then **Insert basic config data** for the original QA fixtures and the QA Restock template. For delivery or email tests, set the QA pharmacy address and recipient in the app after seeding.

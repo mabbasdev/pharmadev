@@ -16,7 +16,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{q?:stri
   const closed=search.closed==="yes";
   const orders=(await readPurchaseDrafts()).filter(o=>Boolean(o.closed_at)===closed&&[o.reference,o.supplier,o.group_code??"",...o.receipts.map(r=>r.reference)].some(value=>value.toLowerCase().includes(q.toLowerCase())));
   const statusOf=(o:typeof orders[number])=>purchaseProgress(o).receiving;
-  const states=closed?["Revoked","Deleted"]:["Open","Partially received","Received"];
+  const states=closed?["Closed after return","Revoked","Deleted"]:["Open","Partially received","Received"];
   const state=states.includes(search.state??"")?search.state!:"all";
   const preference=search.columns??(await cookies()).get("pharmadev_order_columns")?.value??"";
   let selected=preference;
@@ -24,7 +24,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{q?:stri
   const query=new URLSearchParams({q,state,...(closed?{closed:"yes"}:{})});
   const visible=orders.filter(o=>state==="all"||statusOf(o)===state);
   return <main className="space-y-5"><Header title={closed?"Closed Purchase Orders":"Purchase Orders"} description="Review order quantities, costing and goods receipts."
-    actions={<><ActionLink href={closed?"/purchases/orders":"/purchases/orders?closed=yes"}>{closed?"Current orders":"Revoked and deleted"}</ActionLink>
+    actions={<><ActionLink href={closed?"/purchases/orders":"/purchases/orders?closed=yes"}>{closed?"Current orders":"Closed orders"}</ActionLink>
       <ActionLink href="/purchases/orders/new" primary>New purchase order</ActionLink></>}/>
     <form className="grid gap-3 rounded-xl border bg-card p-4 sm:grid-cols-[minmax(12rem,1fr)_12rem_auto]">
       {closed&&<input type="hidden" name="closed" value="yes"/>}<SearchInput name="q" defaultValue={q} placeholder="Search order, supplier or batch"/><CatalogSelect name="state" label="Order status" defaultValue={state} items={[{value:"all",label:"All order statuses"},...states.map(value=>({value,label:value}))]}/><Button>Apply filters</Button>
@@ -35,7 +35,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{q?:stri
         const state=purchaseProgress(o);
         return [<Link key="order" href={href} className="font-semibold text-primary hover:underline">{o.reference}{o.group_code&&<span className="block text-xs text-muted-foreground">{o.group_code}</span>}</Link>,
           o.supplier,o.ordered_on,state.ordered,state.remaining,total===null?"—":formatCurrency(total,o.currency),
-          <PurchaseStatus key="status" value={state.receiving}/>,<PurchaseStatus key="payment" value={state.payment}/>,<div key="receipts" className="flex max-w-56 flex-wrap gap-x-2 gap-y-1">{o.receipts.map(r=><Link key={r.id} className="text-primary hover:underline" href={`/purchases/goods-received/${r.id}`}>{r.reference}</Link>)}</div>,<PurchaseActions key="actions" href={href} edit={!o.closed_at&&!o.receipt_count?href+"/edit":undefined}
+          <PurchaseStatus key="status" value={state.receiving}/>,<PurchaseStatus key="payment" value={state.payment}/>,<div key="receipts" className="flex max-w-56 flex-wrap gap-x-2 gap-y-1">{o.receipts.map(r=><Link key={r.id} className="text-primary hover:underline" href={`/purchases/goods-received/${r.id}`}>{r.reference}</Link>)}</div>,<PurchaseActions key="actions" href={href} edit={!o.closed_at&&(!o.receipt_count||o.remaining.length)?href+"/edit":undefined}
             receive={!o.closed_at&&o.remaining.length?`/purchases/goods-received/new?order=${o.id}`:undefined} revoke={!o.closed_at&&o.remaining.length?href+"?operation=revoke#changes":undefined} draft={!o.closed_at&&!o.receipt_count?{id:o.id,version:o.version}:undefined}/>];
       })}/>
   </main>;

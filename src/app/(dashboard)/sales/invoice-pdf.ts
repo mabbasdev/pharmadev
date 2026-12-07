@@ -4,6 +4,7 @@ import type { InvoiceData } from "@/lib/inventory/invoices";
 export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
   const { jsPDF } = await import("jspdf");
   const purchase=data.purchaseOrder===true;
+  const receipt=data.goodsReceipt===true;
   const qr=data.shareUrl?await (await import("qrcode")).default.toDataURL(data.shareUrl,{margin:4,width:288,errorCorrectionLevel:"M"}):null;
   const modern=format==="modern";
   const width=modern?210:thermalWidth;
@@ -17,7 +18,15 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   const money=(amount:string)=>formatCurrency(amount,data.currency);
   const settings=data.settings;
   const facts=[settings.address,settings.phone,settings.email,settings.website].filter(Boolean);
-  const totals:[string,string][]=purchase?[["Grand total",money(data.total)]]:[
+  const totals:[string,string][]=purchase?[["Grand total",money(data.total)]]:receipt?[
+    ["Grand total",money(data.total)],
+    ...(data.status==="Not applicable"?[]:[
+      ["Paid",money(data.paid)] as [string,string],
+      ["Credits",money(data.credited??"0")] as [string,string],
+      ["Refunded",money(data.refunded)] as [string,string],
+      ["Balance due",money(data.balance)] as [string,string]
+    ]),
+  ]:[
     ["Subtotal",money(data.subtotal)],
     ...(Number(data.discount)>0?[["Discount","-"+money(data.discount)] as [string,string]]:[]),
     [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],[data.originalReference?"Total credit":"Grand total",money(data.total)],...(data.originalReference?[]:[["Paid",money(data.paid)] as [string,string]]),
@@ -31,7 +40,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
     [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
   const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
-  doc.setProperties({title:data.reference,author:settings.merchant,subject:purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
+  doc.setProperties({title:data.reference,author:settings.merchant,subject:receipt?"Goods receipt":purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
   let y=margin+4;
   const fit=(height:number)=>{
     if(y+height<doc.internal.pageSize.getHeight()-margin)return;
@@ -73,9 +82,9 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     const panelHeight=Math.max(31,(names.length+warehouses.length+group.length)*step+11);
     fit(panelHeight+step);
     box(margin,y,column,panelHeight);box(right,y,column,panelHeight);
-    y+=6;font(9,true);text(purchase?"SUPPLIER":"BILL TO",margin+4);text(purchase?"ORDER DETAILS":"PAYMENT DETAILS",right+4);
+    y+=6;font(9,true);text(receipt?"SUPPLIER / VENDOR":purchase?"SUPPLIER":"BILL TO",margin+4);text(purchase?"ORDER DETAILS":"PAYMENT DETAILS",right+4);
     y+=6;font(10,true);text(data.status,right+4);
-    const rightLines=purchase?[data.currency]:[data.payment||"Payment method unavailable",data.currency];
+    const rightLines=purchase||receipt?[data.currency]:[data.payment||"Payment method unavailable",data.currency];
     for(let index=0;index<rightLines.length;index++){
       const before=y;y+=step*(index+1);font(9,false,detailColor);text(rightLines[index],right+4);y=before;
     }
@@ -101,7 +110,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     if(modern){box(margin,y-4.5,usable,7,ink);font(8,true,"#fff");}
     else font(8,true);
     text("Medicine / item",margin+(modern?3:0));
-    if(modern){text("Qty",right-58,"right");text("Unit price",right-32,"right");}
+    if(modern){text("Qty",right-58,"right");text(receipt?"Unit cost":"Unit price",right-32,"right");}
     text("Amount",right-(modern?3:0),"right");
     y+=step+2;
   }
@@ -132,7 +141,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     y+=step;
   }
   if(modern&&!purchase){
-    y+=5;box(margin,y-4,usable,13,ink);
+    fit(23);y+=5;box(margin,y-4,usable,13,ink);
     font(10,true,"#c9f15a");text("PAYMENT STATUS",margin+4);
     font(11,true,"#fff");text(data.status,right-4,"right");y+=15;
   }else if(!modern){

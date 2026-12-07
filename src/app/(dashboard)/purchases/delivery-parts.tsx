@@ -32,7 +32,7 @@ export function DeliveryParts({order,receipts}:{order:PurchaseDraft;receipts:Pur
     </div>
     <LedgerTable title="Delivery parts" columns={["Order part","Goods receipt","Units","Value","Paid","Posted balance","Receiving","Payment","Actions"]} rows={[
       ...rows,
-      ...(pending?[[`${order.reference}-${progress.pendingPart}`,`${group}-${progress.pendingPart} (planned)`,progress.remaining,pendingValue,money("0"),"—",
+      ...(pending?[[`${order.reference}-${progress.pendingPart}`,order.receipt_count?`${group}-${progress.pendingPart} (planned)`:`Full: ${group} · Partial: ${group}-A`,progress.remaining,pendingValue,money("0"),"—",
         <PurchaseStatus key="waiting" value="Awaiting delivery"/>,<PurchaseStatus key="payment" value="Unpaid"/>,
         <ActionLink key="post" href={`/purchases/goods-received/new?order=${order.id}`}>Receive goods</ActionLink>]]:[]),
     ]}/>

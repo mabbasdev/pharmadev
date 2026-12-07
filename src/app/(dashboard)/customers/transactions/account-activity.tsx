@@ -28,13 +28,13 @@ export async function AccountActivity({path,search,customer}:{path:string;search
       description="Invoices, collections, credits and balances in Pakistan time."
       actions={<ExportButtons path="/reports/customers/download" query={exportQuery.toString()}/>}/>
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-      {([["Transactions",totals.count],["Opening balance",totals.opening],["Invoiced",totals.invoices],["Payments received",totals.payments],["Closing balance",totals.closing]] as const)
+      {([["Transactions",totals.count],["Opening balance",totals.opening],["Invoiced",totals.invoices],["Payments received",totals.payments],["Credits issued",totals.credits],["Refunds paid",totals.payouts],["Closing balance",totals.closing],["Pending to receive",totals.receivable],["Pending to refund",totals.refundable]] as const)
         .map(([label,value])=><article key={label} className="rounded-xl border bg-card p-4"><p className="text-xs font-medium text-muted-foreground">{label}</p>
           <p className="mt-2 text-xl font-bold">{typeof value==="number"?value:formatCurrency(value,project.currency)}</p></article>)}
     </div>
     <section className={panelStyle}><PeriodFilter key={query.toString()} path={path} range={range} defaultOrder={order}
       customer={selected??"all"} customerChoices={directory?.customers.map(item=>({value:item.id,label:item.name+(item.archived_at?" (archived)":"")}))}/></section>
-    <AccountTable rows={rows.slice(0,pageSize)} hiddenColumns={hidden} query={exportQuery.toString()}/>
+    <AccountTable rows={rows.slice(0,pageSize)} hiddenColumns={hidden} individual={!!customer}/>
     <ReportPagination path={path} query={query.toString()} page={page} more={rows.length>pageSize}/>
   </section>;
 }

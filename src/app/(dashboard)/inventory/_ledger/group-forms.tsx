@@ -120,9 +120,11 @@ export function OrderEntry({medicines,suppliers,lists,selected,order,suggestion}
     });
   }}><fieldset disabled={pending} className="space-y-4">
     <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      <Field label="Purchase order code" hint="Automatically assigned. You can enter your own unique code."><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference??suggestion} required={!!order}/></Field>
-      <Field label="Order date (PKT)"><ReportDatePicker name="orderedOn" label="Order date" initial={order?.ordered_on??localDay()}/></Field>
-      <Field label="Supplier"><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></Field>
+      <Field label="Purchase order code" hint="Automatically assigned. You can enter your own unique code."><input className={inputStyle} name="reference" maxLength={100} defaultValue={order?.reference??suggestion} readOnly={!!order?.receipt_count} required={!!order}/></Field>
+      {order?.receipt_count?<label className="grid gap-2 text-sm font-medium">Order date (PKT)<input className={inputStyle} name="orderedOn" readOnly value={order.ordered_on}/></label>:
+      <Field label="Order date (PKT)"><ReportDatePicker name="orderedOn" label="Order date" initial={order?.ordered_on??localDay()}/></Field>}
+      {order?.receipt_count?<label className="grid gap-2 text-sm font-medium">Supplier<input type="hidden" name="supplierId" value={order.supplier_id}/><input className={inputStyle} readOnly value={order.supplier}/></label>:
+      <Field label="Supplier"><CatalogSelect label="Supplier" name="supplierId" defaultValue={order?.supplier_id} placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></Field>}
       {!order&&<Field label="Add medicines from">
         <CatalogSelect label="Add medicines from" value={listId} onChange={setListId} items={[{value:"manual",label:"Select medicines individually"},
           ...lists.map(l=>({value:l.id,label:l.group_code?`${l.group_code} · ${l.name}`:`Template · ${l.name}`}))]}/></Field>}

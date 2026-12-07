@@ -1,0 +1,1087 @@
+diff --git a/db/README.md b/db/README.md
+index 6c7a1e2..39ce7ea 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -155,3 +155,20 @@ Apply after migration 016. Adds linked delivery references, atomic receipt payme
+ ### Migration 018 — Goods receipt drafts and purchase dashboard
+ 
+ Apply migration 018 after 017. A new goods receipt can be saved as an unreceived draft with no payment. You can review and delete it or post it after the delivery arrives. Posted receipts are corrected through returns or revocation. The Dashboard displays net posted purchases, net supplier payments, and pending receipt balances separately.
++
++### QA maintenance from Super Admin
++
++Apply migration 019 to the dedicated QA branch before using third-party receipts. On the development machine, install PostgreSQL client tools (`psql`, `pg_dump`, and `pg_restore`) and make them available on PATH. Use a `pg_dump` major version at least as recent as the server.
++
++Set these server-only values in `.env.local`:
++
++```dotenv
++PHARMADEV_QA_DATABASE_URL=
++PHARMADEV_QA_ADMIN_KEY=
++```
++
++Use the direct, non-pooler connection string from the dedicated QA branch. The app's existing `DATABASE_URL` must point to the same branch and database. Set a random maintenance key of at least 32 characters. Restart the app, keep it local, and open **Super Admin → QA database tools**. The tools are available only in development and require the key on each request.
++
++1. Download a database backup. The custom archive can be inspected with `pg_restore --list` and restored with `pg_restore --no-owner --no-acl --exit-on-error` into a separate empty test database. The download is limited to 64 MiB and two minutes.
++2. On an existing workspace named **PharmaDev QA**, type `RESET PHARMADEV QA` and choose **Reset database data**. It clears the allowlisted application tables and preserves schema objects. Start with **Bootstrap workspace** if the QA database has an empty, migrated schema.
++3. Bootstrap the workspace and apply feature switches. Choose **Insert all medicine data**, then **Insert basic config data** for the original QA fixtures and the QA Restock template. For delivery or email tests, set the QA pharmacy address and recipient in the app after seeding.
+diff --git a/db/migrations/019_vendor_receipt_references.sql b/db/migrations/019_vendor_receipt_references.sql
+new file mode 100644
+index 0000000..39e8224
+--- /dev/null
++++ b/db/migrations/019_vendor_receipt_references.sql
+@@ -0,0 +1,79 @@
++BEGIN;
++
++CREATE FUNCTION suggested_vendor_receipt(tenant uuid) RETURNS text
++LANGUAGE sql STABLE AS $$
++  SELECT 'VEND-' || lpad(next_value,greatest(3,length(next_value)),'0')
++  FROM (SELECT (coalesce(max(substring(code FROM '[0-9]+$')::numeric),0)+1)::text AS next_value
++  FROM (
++    SELECT reference AS code FROM inventory_documents WHERE distributor_id=tenant AND kind='receipt'
++    UNION ALL
++    SELECT payload->>'reference' FROM goods_receipt_drafts
++      WHERE distributor_id=tenant AND posted_at IS NULL AND discarded_at IS NULL
++  ) references_in_use
++  WHERE code ~* '^VEND-[0-9]{1,18}$') numbering;
++$$;
++
++CREATE OR REPLACE FUNCTION post_goods_receipt(tenant_code text, request uuid, payload jsonb) RETURNS jsonb
++LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; code text; prior inventory_documents%ROWTYPE; posted jsonb;
++  amount numeric := coalesce((payload->'payment'->>'amount')::numeric,0);
++  method text := payload->'payment'->>'method';
++BEGIN
++  SELECT id INTO tenant FROM distributors WHERE distributors.code=tenant_code FOR UPDATE;
++  IF NOT FOUND THEN RAISE EXCEPTION 'Distributor unavailable'; END IF;
++  SELECT * INTO prior FROM inventory_documents WHERE id=request;
++  code:=nullif(btrim(payload->>'reference'),'');
++  IF FOUND THEN
++    code:=coalesce(code,prior.reference);
++  ELSE
++    IF code IS NULL THEN
++      code:=CASE WHEN payload->>'mode'='purchase' AND nullif(btrim(payload->>'vendorName'),'') IS NOT NULL
++        THEN suggested_vendor_receipt(tenant) ELSE suggested_goods_receipt(tenant,(payload->>'orderId')::uuid) END;
++      IF length(code)>100 OR EXISTS(SELECT 1 FROM inventory_documents
++        WHERE distributor_id=tenant AND kind='receipt' AND lower(reference)=lower(code))
++      THEN code:=next_purchase_reference(tenant,'GR'); END IF;
++    END IF;
++    IF EXISTS(SELECT 1 FROM inventory_documents WHERE distributor_id=tenant AND kind='receipt' AND lower(reference)=lower(code))
++      OR EXISTS(SELECT 1 FROM goods_receipt_drafts WHERE distributor_id=tenant AND id<>request
++        AND posted_at IS NULL AND discarded_at IS NULL AND lower(goods_receipt_drafts.payload->>'reference')=lower(code))
++    THEN RAISE EXCEPTION 'That goods receipt code already exists. Choose a different code'; END IF;
++  END IF;
++  IF amount<0 OR amount<>round(amount,4) OR (amount>0 AND
++    (payload->>'mode' IS DISTINCT FROM 'purchase' OR method IS NULL OR method NOT IN ('Cash','Bank transfer','Card','Mobile','Other')))
++  THEN RAISE EXCEPTION 'Enter a valid payment for this delivery'; END IF;
++  posted:=post_inventory_document(tenant_code,request,'receipt',payload||jsonb_build_object('reference',code));
++  IF amount>0 THEN
++    PERFORM record_purchase_settlement(tenant_code,request,request,amount,method,false);
++  END IF;
++  RETURN posted;
++END $$;
++
++CREATE OR REPLACE FUNCTION save_goods_receipt_draft(tenant_code text, request_id uuid, draft jsonb) RETURNS void
++LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; existing goods_receipt_drafts%ROWTYPE; code text := nullif(btrim(draft->>'reference'),'');
++  vendor boolean := draft->>'mode'='purchase' AND nullif(btrim(draft->>'vendorName'),'') IS NOT NULL;
++BEGIN
++  SELECT id INTO STRICT tenant FROM distributors WHERE code=tenant_code FOR UPDATE;
++  IF draft ? 'payment' THEN RAISE EXCEPTION 'Leave the payment blank to save a receipt draft'; END IF;
++  SELECT * INTO existing FROM goods_receipt_drafts WHERE id=request_id;
++  IF FOUND THEN
++    IF existing.distributor_id=tenant AND (existing.payload=draft OR (vendor AND code IS NULL AND existing.payload-'reference'=draft-'reference')) AND existing.discarded_at IS NULL AND existing.posted_at IS NULL
++    THEN RETURN; END IF;
++    RAISE EXCEPTION 'This receipt draft is unavailable';
++  END IF;
++  IF EXISTS (SELECT 1 FROM inventory_documents WHERE id=request_id)
++  THEN RAISE EXCEPTION 'This receipt is already posted'; END IF;
++  IF vendor AND code IS NULL THEN
++    code:=suggested_vendor_receipt(tenant);
++    draft:=draft||jsonb_build_object('reference',code);
++  END IF;
++  IF code IS NOT NULL AND (EXISTS (SELECT 1 FROM inventory_documents
++      WHERE distributor_id=tenant AND kind='receipt' AND lower(reference)=lower(code))
++    OR EXISTS (SELECT 1 FROM goods_receipt_drafts
++      WHERE distributor_id=tenant AND discarded_at IS NULL AND posted_at IS NULL AND lower(payload->>'reference')=lower(code))) THEN
++    RAISE EXCEPTION 'That goods receipt code already exists. Choose a different code';
++  END IF;
++  INSERT INTO goods_receipt_drafts(id,distributor_id,payload) VALUES(request_id,tenant,draft);
++END $$;
++
++COMMIT;
+diff --git a/db/qa/basic-configuration.sql b/db/qa/basic-configuration.sql
+new file mode 100644
+index 0000000..fd37eb2
+--- /dev/null
++++ b/db/qa/basic-configuration.sql
+@@ -0,0 +1,143 @@
++-- Run this single block on your Neon QA branch after the 017 bootstrap
++-- and the Medicine A–H seed. Refresh the app after it succeeds.
++DO $pharmadev_qa$
++DECLARE
++    pharmacy_address text := ''; -- Enter a delivery address you control.
++    test_inbox text := '';       -- Enter an email address you control.
++    send_expiry_email boolean := false;
++    send_stock_email boolean := false;
++
++    workspace_id uuid;
++    fixture record;
++    customer_id uuid;
++    customer_group_id uuid;
++    restock_items jsonb;
++BEGIN
++    SELECT id INTO workspace_id
++    FROM public.distributors
++    WHERE code = 'primary-distributor' AND name = 'PharmaDev QA' AND currency = 'PKR'
++    FOR UPDATE;
++
++    IF workspace_id IS NULL THEN
++        RAISE EXCEPTION 'Expected the PharmaDev QA workspace in PKR. Check the selected Neon branch and bootstrap.';
++    END IF;
++
++    pharmacy_address := btrim(pharmacy_address);
++    test_inbox := btrim(test_inbox);
++    IF (send_expiry_email OR send_stock_email OR test_inbox <> '')
++       AND test_inbox !~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$' THEN
++        RAISE EXCEPTION 'Enter a valid test inbox before enabling email alerts.';
++    END IF;
++
++    SELECT jsonb_agg(jsonb_build_object(
++        'medicineId', m.id, 'quantity', f.quantity, 'unitPrice', f.unit_price
++    ) ORDER BY f.sku)
++    INTO restock_items
++    FROM (VALUES ('QA-A', 60, '10.00'), ('QA-B', 20, '7.50'), ('QA-C', 10, '5.25'))
++        AS f(sku, quantity, unit_price)
++    JOIN public.medicines m ON m.distributor_id = workspace_id AND m.sku = f.sku;
++
++    IF coalesce(jsonb_array_length(restock_items), 0) <> 3 THEN
++        RAISE EXCEPTION 'QA Restock requires QA-A, QA-B and QA-C. Run the Medicine A–H seed first.';
++    END IF;
++
++    INSERT INTO public.warehouses (distributor_id, code, name, location)
++    VALUES (workspace_id, 'MAIN', 'Main Warehouse', 'Islamabad'),
++           (workspace_id, 'EAST', 'East Warehouse', 'Rawalpindi'),
++           (workspace_id, 'TEMP', 'Temporary Warehouse', 'QA only')
++    ON CONFLICT (distributor_id, code) DO NOTHING;
++
++    INSERT INTO public.suppliers (distributor_id, name)
++    VALUES (workspace_id, 'Company B')
++    ON CONFLICT (distributor_id, name) DO NOTHING;
++
++    INSERT INTO public.pos_customer_groups AS g (id, distributor_id, name, discount)
++    VALUES (gen_random_uuid(), workspace_id, 'New', 0),
++           (gen_random_uuid(), workspace_id, 'Verified', 0),
++           (gen_random_uuid(), workspace_id, 'VIP', 10)
++    ON CONFLICT (distributor_id, lower(name)) DO UPDATE
++    SET discount = EXCLUDED.discount
++    WHERE g.discount IS DISTINCT FROM EXCLUDED.discount;
++
++    FOR fixture IN
++        SELECT * FROM (VALUES
++            ('Ayesha QA',        '03000000001', 'individual', 'VIP'),
++            ('Bilal QA',         '03000000002', 'individual', 'New'),
++            ('East QA Pharmacy', '03000000003', 'pharmacy',   'Verified')
++        ) AS f(name, phone, kind, group_name)
++    LOOP
++        SELECT g.id INTO STRICT customer_group_id
++        FROM public.pos_customer_groups g
++        WHERE g.distributor_id = workspace_id AND lower(g.name) = lower(fixture.group_name);
++
++        SELECT c.id INTO customer_id
++        FROM public.pos_customers c
++        WHERE c.distributor_id = workspace_id
++          AND lower(c.name) = lower(fixture.name) AND c.phone = fixture.phone
++          AND c.archived_at IS NULL AND c.deleted_at IS NULL;
++
++        IF EXISTS (
++            SELECT 1 FROM public.pos_customers c
++            WHERE c.distributor_id = workspace_id
++              AND (lower(c.name) = lower(fixture.name) OR c.phone = fixture.phone)
++              AND c.id IS DISTINCT FROM customer_id
++        ) THEN
++            RAISE EXCEPTION 'An existing customer conflicts with % (%). Check the QA customer record.',
++                fixture.name, fixture.phone;
++        END IF;
++
++        IF customer_id IS NULL THEN
++            INSERT INTO public.pos_customers
++                (id, distributor_id, name, phone, kind, group_id, delivery_address)
++            VALUES (gen_random_uuid(), workspace_id, fixture.name, fixture.phone,
++                    fixture.kind, customer_group_id,
++                    CASE WHEN fixture.kind = 'pharmacy' THEN pharmacy_address ELSE '' END);
++        ELSE
++            UPDATE public.pos_customers c
++            SET kind = fixture.kind,
++                group_id = customer_group_id,
++                delivery_address = CASE WHEN fixture.kind = 'pharmacy' AND pharmacy_address <> ''
++                                        THEN pharmacy_address ELSE c.delivery_address END,
++                delivery_lat = CASE WHEN fixture.kind = 'pharmacy' AND pharmacy_address <> ''
++                                         AND c.delivery_address IS DISTINCT FROM pharmacy_address
++                                    THEN NULL ELSE c.delivery_lat END,
++                delivery_lng = CASE WHEN fixture.kind = 'pharmacy' AND pharmacy_address <> ''
++                                         AND c.delivery_address IS DISTINCT FROM pharmacy_address
++                                    THEN NULL ELSE c.delivery_lng END
++            WHERE c.id = customer_id
++              AND (c.kind IS DISTINCT FROM fixture.kind OR c.group_id IS DISTINCT FROM customer_group_id
++                   OR (fixture.kind = 'pharmacy' AND pharmacy_address <> ''
++                       AND c.delivery_address IS DISTINCT FROM pharmacy_address));
++        END IF;
++    END LOOP;
++
++    INSERT INTO public.inventory_order_templates AS t (distributor_id, name, kind, items)
++    VALUES (workspace_id, 'QA Restock', 'template', restock_items)
++    ON CONFLICT (distributor_id, kind, lower(name)) WHERE archived_at IS NULL DO UPDATE
++    SET items = EXCLUDED.items, updated_at = clock_timestamp()
++    WHERE t.items IS DISTINCT FROM EXCLUDED.items;
++
++    INSERT INTO public.invoice_settings AS i (distributor_id, appearance)
++    VALUES (workspace_id, jsonb_build_object(
++        'merchant', 'PharmaDev QA', 'address', 'QA Office, Islamabad',
++        'footer', 'QA Receipt V1', 'thermalWidth', '80'
++    ))
++    ON CONFLICT (distributor_id) DO UPDATE
++    SET appearance = i.appearance || EXCLUDED.appearance;
++
++    INSERT INTO public.expiry_notification_settings
++        (distributor_id, email_enabled, recipient, lead_days, lead_minutes,
++         repeat_minutes, stock_email_enabled, stock_in_app)
++    VALUES (workspace_id, send_expiry_email, test_inbox, 3, 4320, 60, send_stock_email, true)
++    ON CONFLICT (distributor_id) DO UPDATE SET
++        email_enabled = EXCLUDED.email_enabled,
++        recipient = EXCLUDED.recipient,
++        lead_days = EXCLUDED.lead_days,
++        lead_minutes = EXCLUDED.lead_minutes,
++        repeat_minutes = EXCLUDED.repeat_minutes,
++        stock_email_enabled = EXCLUDED.stock_email_enabled,
++        stock_in_app = EXCLUDED.stock_in_app;
++
++    RAISE NOTICE 'QA setup complete. QA Restock contains 90 units at a total of PKR 802.50.';
++END;
++$pharmadev_qa$;
+diff --git a/db/qa/bootstrap.sql b/db/qa/bootstrap.sql
+new file mode 100644
+index 0000000..cf48cf0
+--- /dev/null
++++ b/db/qa/bootstrap.sql
+@@ -0,0 +1,74 @@
++-- PharmaDev client bootstrap for schema migrations 001–017.
++-- Run after the data-only reset or after applying migrations 001–017.
++-- Edit the two client settings below before the first run.
++-- Re-running fills missing defaults and preserves existing client settings.
++
++BEGIN;
++SET LOCAL search_path TO public, pg_catalog;
++
++DO $pharmadev_client$
++DECLARE
++    client_name text := 'PharmaDev QA';
++    client_currency text := 'PKR';
++    workspace_id uuid;
++BEGIN
++    -- The current application resolves this workspace by its code.
++    INSERT INTO public.distributors (code, name, currency)
++    VALUES ('primary-distributor', btrim(client_name), upper(btrim(client_currency)))
++    ON CONFLICT (code) DO NOTHING;
++
++    SELECT id, name INTO STRICT workspace_id, client_name
++    FROM public.distributors
++    WHERE code = 'primary-distributor';
++
++    -- Required form lookups. General and Unspecified are neutral choices.
++    INSERT INTO public.medicine_types (code, name) VALUES
++        ('tablet', 'Tablet'), ('capsule', 'Capsule'), ('bottle', 'Bottle'),
++        ('inhaler', 'Inhaler'), ('tube', 'Tube'), ('sachet', 'Sachet'),
++        ('injection', 'Injection'), ('other', 'Other')
++    ON CONFLICT DO NOTHING;
++
++    INSERT INTO public.medicine_units (distributor_id, name)
++    SELECT workspace_id, unit.name
++    FROM (VALUES ('Tablet'), ('Capsule'), ('Bottle'), ('Inhaler'),
++                 ('Tube'), ('Sachet'), ('Injection'), ('Unit')) AS unit(name)
++    ON CONFLICT (distributor_id, name) DO NOTHING;
++
++    INSERT INTO public.medicine_categories (distributor_id, name)
++    VALUES (workspace_id, 'General')
++    ON CONFLICT (distributor_id, name) DO NOTHING;
++
++    INSERT INTO public.medicine_brands (distributor_id, name)
++    VALUES (workspace_id, 'Unspecified')
++    ON CONFLICT (distributor_id, name) DO NOTHING;
++
++    INSERT INTO public.invoice_settings (distributor_id, appearance)
++    VALUES (workspace_id, jsonb_build_object(
++        'merchant', client_name,
++        'address', '', 'phone', '', 'email', '', 'website', '',
++        'footer', 'Thank you for your purchase. Please keep this receipt for your records.',
++        'thermalWidth', '80'
++    ))
++    ON CONFLICT (distributor_id) DO NOTHING;
++
++    INSERT INTO public.expiry_notification_settings
++        (distributor_id, email_enabled, recipient, lead_days, lead_minutes,
++         repeat_minutes, stock_email_enabled, stock_in_app)
++    VALUES (workspace_id, false, '', 30, 43200, 1440, false, true)
++    ON CONFLICT (distributor_id) DO NOTHING;
++
++    -- Feature flags and per-browser profile preferences use application
++    -- defaults until a user saves a change.
++END;
++$pharmadev_client$;
++
++COMMIT;
++
++SELECT d.code AS workspace_code, d.name AS workspace_name, d.currency,
++       (SELECT count(*) FROM public.medicine_types) AS medicine_types,
++       (SELECT count(*) FROM public.medicine_units u WHERE u.distributor_id = d.id) AS units,
++       (SELECT count(*) FROM public.medicines m WHERE m.distributor_id = d.id) AS medicines,
++       (SELECT count(*) FROM public.pos_customers c WHERE c.distributor_id = d.id) AS customers,
++       (SELECT count(*) FROM public.inventory_documents i WHERE i.distributor_id = d.id) AS inventory_documents
++FROM public.distributors d
++WHERE d.code = 'primary-distributor';
+diff --git a/db/qa/medicines.sql b/db/qa/medicines.sql
+new file mode 100644
+index 0000000..d81307a
+--- /dev/null
++++ b/db/qa/medicines.sql
+@@ -0,0 +1,77 @@
++-- Run on a clean PharmaDev QA database after migrations 001–017 and the client bootstrap.
++-- Creates Medicine A–H and the lookup records needed for them. Stock starts empty.
++BEGIN;
++SET LOCAL search_path TO public, pg_catalog;
++
++DO $qa$
++DECLARE
++  workspace uuid;
++  reference_supplier uuid;
++  fixture record;
++  medicine uuid;
++BEGIN
++  SELECT id INTO STRICT workspace FROM distributors
++  WHERE code = 'primary-distributor' AND name = 'PharmaDev QA' AND currency = 'PKR'
++  FOR UPDATE;
++
++  IF EXISTS (SELECT 1 FROM inventory_documents WHERE distributor_id = workspace)
++     OR EXISTS (SELECT 1 FROM inventory_order_drafts WHERE distributor_id = workspace) THEN
++    RAISE EXCEPTION 'Use a fresh QA database. This workspace already has inventory documents or purchase orders.';
++  END IF;
++
++  INSERT INTO medicine_categories (distributor_id, name)
++  SELECT workspace, value FROM unnest(ARRAY['Pain Relief','Allergy Care','Digestive Care','QA Unused']) AS value
++  ON CONFLICT (distributor_id, name) DO NOTHING;
++
++  INSERT INTO suppliers (distributor_id, name)
++  VALUES (workspace, 'Company A')
++  ON CONFLICT (distributor_id, name) DO NOTHING;
++
++  SELECT id INTO STRICT reference_supplier FROM suppliers
++  WHERE distributor_id = workspace AND name = 'Company A';
++
++  FOR fixture IN
++    SELECT * FROM (VALUES
++      ('A','Pain Relief','Tablet',false,'active',20.00,10.00,5),
++      ('B','Allergy Care','Capsule',true,'active',12.50,7.50,5),
++      ('C','Digestive Care','Bottle',false,'active',9.75,5.25,3),
++      ('D','Pain Relief','Tablet',true,'active',30.00,17.20,5),
++      ('E','Allergy Care','Tablet',false,'active',4.50,2.25,2),
++      ('F','Digestive Care','Capsule',true,'inactive',15.00,8.00,2),
++      ('G','Allergy Care','Bottle',false,'active',22.00,13.10,2),
++      ('H','Pain Relief','Capsule',true,'active',26.00,14.00,2)
++    ) AS m(suffix, category, unit_name, rx, status, sell, cost, threshold)
++  LOOP
++    INSERT INTO medicines (
++      distributor_id, sku, name, generic_name, formula, barcode, category_id,
++      brand_id, base_unit_id, medicine_type_code, requires_prescription,
++      status, selling_price, low_stock_threshold
++    )
++    SELECT workspace, 'QA-' || fixture.suffix, 'Medicine ' || fixture.suffix,
++           'Compound ' || fixture.suffix, 'Example composition ' || fixture.suffix,
++           lpad((ascii(fixture.suffix) - ascii('A') + 1)::text, 13, '0'),
++           c.id, b.id, u.id, lower(fixture.unit_name), fixture.rx,
++           fixture.status, fixture.sell, fixture.threshold
++    FROM medicine_categories c
++    JOIN medicine_brands b ON b.distributor_id = workspace AND b.name = 'Unspecified'
++    JOIN medicine_units u ON u.distributor_id = workspace AND u.name = fixture.unit_name
++    WHERE c.distributor_id = workspace AND c.name = fixture.category
++    ON CONFLICT (distributor_id, sku) DO NOTHING
++    RETURNING id INTO medicine;
++
++    IF medicine IS NOT NULL THEN
++      INSERT INTO medicine_purchase_costs
++        (distributor_id, medicine_id, supplier_id, amount, updates_reference)
++      VALUES (workspace, medicine, reference_supplier, fixture.cost, true);
++    END IF;
++  END LOOP;
++
++  IF (SELECT count(*) FROM medicines WHERE distributor_id = workspace AND sku IN
++      ('QA-A','QA-B','QA-C','QA-D','QA-E','QA-F','QA-G','QA-H')) <> 8 THEN
++    RAISE EXCEPTION 'Expected all eight QA medicines. Check bootstrap units and brand.';
++  END IF;
++
++END
++$qa$;
++
++COMMIT;
+diff --git a/db/qa/reset.sql b/db/qa/reset.sql
+new file mode 100644
+index 0000000..8b3109c
+--- /dev/null
++++ b/db/qa/reset.sql
+@@ -0,0 +1,77 @@
++-- Destructive: run only on the selected, dedicated QA branch, with the app stopped.
++-- The Super Admin handler verifies the QA target, key, and typed confirmation before running this file.
++BEGIN;
++SET LOCAL search_path TO pg_catalog, public;
++SET LOCAL lock_timeout TO '5s';
++SELECT set_config('pharmadev.qa_reset_confirmation', :'qa_reset_confirmation', true);
++
++DO $reset$
++DECLARE
++  expected_workspace_name constant text := 'PharmaDev QA';
++  confirmation constant text := current_setting('pharmadev.qa_reset_confirmation', true);
++  tables constant text[] := ARRAY[
++    'customer_lifecycle_audit', 'customer_statement_links', 'customer_transaction_preferences', 'distributor_feature_flags',
++    'distributors', 'expiry_email_attempts', 'expiry_notification_settings', 'goods_receipt_drafts', 'inventory_batches',
++    'inventory_cost_layers', 'inventory_documents', 'inventory_ledger', 'inventory_metadata_audit',
++    'inventory_order_drafts', 'inventory_order_templates', 'inventory_shipment_requests', 'invoice_settings',
++    'medicine_brands', 'medicine_catalog_events', 'medicine_catalog_preferences', 'medicine_categories',
++    'medicine_images', 'medicine_purchase_costs', 'medicine_types', 'medicine_units',
++    'medicine_warehouse_stock', 'medicines', 'pos_customer_groups', 'pos_customer_history',
++    'pos_customers', 'pos_delivery_dispatches', 'pos_item_refund_lines', 'pos_item_refunds',
++    'pos_sale_payments', 'profile_images', 'purchase_order_history', 'purchase_returns',
++    'purchase_settlements', 'sale_fulfillment', 'sale_invoice_numbers', 'sale_reversals',
++    'sale_revisions', 'sale_table_preferences', 'stock_alert_cycles', 'suppliers',
++    'warehouses', 'workspace_alert_email_attempts', 'workspace_notification_reads'
++  ];
++  table_list text;
++  actual_workspace text;
++BEGIN
++  IF confirmation IS DISTINCT FROM 'RESET PHARMADEV QA' THEN
++    RAISE EXCEPTION 'Confirm the isolated QA branch before resetting.';
++  END IF;
++
++  IF to_regclass('public.goods_receipt_drafts') IS NULL THEN
++    RAISE EXCEPTION 'Migration 018 was not detected. Check the selected database.';
++  END IF;
++
++  IF EXISTS (
++    SELECT 1 FROM unnest(tables) AS t(name)
++    WHERE to_regclass(format('%I.%I', 'public', t.name)) IS NULL
++  ) THEN
++    RAISE EXCEPTION 'A table expected from migrations 001–018 is missing.';
++  END IF;
++
++  -- Fail closed if the public schema differs from the reviewed application schema.
++  IF EXISTS (
++    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
++    WHERE n.nspname = 'public' AND c.relkind IN ('r','p','f','m')
++      AND NOT (c.relname = ANY(tables))
++      AND NOT EXISTS (
++        SELECT 1 FROM pg_depend d
++        WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
++      )
++  ) THEN
++    RAISE EXCEPTION 'Unexpected public table or materialized view. Review the reset list before proceeding.';
++  END IF;
++
++  SELECT name INTO STRICT actual_workspace FROM public.distributors
++  WHERE code = 'primary-distributor' FOR UPDATE;
++  IF actual_workspace IS DISTINCT FROM expected_workspace_name
++     OR (SELECT count(*) FROM public.distributors) <> 1 THEN
++    RAISE EXCEPTION 'Unexpected workspace name or multiple distributors. Reset cancelled.';
++  END IF;
++
++  SELECT string_agg(format('%I.%I', 'public', t.name), ', ' ORDER BY t.name)
++  INTO table_list FROM unnest(tables) AS t(name);
++
++  EXECUTE 'TRUNCATE TABLE ' || table_list || ' RESTART IDENTITY RESTRICT';
++END
++$reset$;
++
++SELECT
++  (SELECT count(*) FROM public.distributors) AS workspaces,
++  (SELECT count(*) FROM public.medicines) AS medicines,
++  (SELECT count(*) FROM public.inventory_documents) AS inventory_documents,
++  (SELECT count(*) FROM public.purchase_settlements) AS purchase_settlements,
++  (SELECT count(*) FROM public.goods_receipt_drafts) AS goods_receipt_drafts;
++COMMIT;
+diff --git a/src/app/(dashboard)/inventory/_ledger/forms.tsx b/src/app/(dashboard)/inventory/_ledger/forms.tsx
+index d4c6548..009d7b8 100644
+--- a/src/app/(dashboard)/inventory/_ledger/forms.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/forms.tsx
+@@ -71,13 +71,15 @@ function readItems(data: FormData) {
+   return data.getAll("medicineId").map((medicineId,index) => ({ medicineId: String(medicineId), quantity: Number(quantities[index]) }));
+ }
+ 
+-export function ReceiptForm({ medicines, suppliers, warehouses, templates, order, suggestion }: {
+-  medicines: Option[]; suppliers: Option[]; warehouses: Warehouse[]; templates: OrderTemplate[]; order?: PurchaseDraft; suggestion:string;
++export function ReceiptForm({ medicines, suppliers, warehouses, templates, order, suggestion, vendorSuggestion }: {
++  medicines: Option[]; suppliers: Option[]; warehouses: Warehouse[]; templates: OrderTemplate[]; order?: PurchaseDraft; suggestion:string; vendorSuggestion:string;
+ }) {
+   const {submit,error,pending} = usePosting();
+   const [template,setTemplate] = useState("");
+   const [mode,setMode] = useState("purchase");
+-  const [source,setSource]=useState("supplier");
++  const [source,setSource]=useState("supplier");
++  const [customReference,setCustomReference]=useState<string|null>(null);
++  const automaticReference=mode==="purchase"&&source==="vendor"?vendorSuggestion:suggestion;
+   function onSubmit(event: FormEvent<HTMLFormElement>) {
+     event.preventDefault();
+     const data = new FormData(event.currentTarget);
+@@ -85,7 +87,7 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
+     const entered=val(data,"reference").trim();
+     const saveDraft=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="draft";
+     const payload={
+-      warehouseId:val(data,"warehouseId"),reference:entered===suggestion?"":entered,
++      warehouseId:val(data,"warehouseId"),reference:customReference===null?"":entered,
+       supplierReference:val(data,"supplierReference").trim()||null,
+       payment:mode==="purchase"&&val(data,"paymentAmount")?{amount:val(data,"paymentAmount"),method:val(data,"paymentMethod")}:undefined,
+       receivedOn:val(data,"receivedOn"),mode,orderId:order?.id??null,supplierId:val(data,"supplierId")||null,
+@@ -105,7 +107,7 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
+       {mode==="purchase"&&!order&&<Field label="Purchase source"><CatalogSelect label="Purchase source" value={source} onChange={setSource} items={[{value:"supplier",label:"Registered supplier"},{value:"vendor",label:"Third-party vendor"}]}/></Field>}
+       {mode==="purchase"&&source==="vendor"&&<Field label="Third-party vendor"><input name="vendorName" className={inputStyle} required minLength={2} maxLength={160}/></Field>}
+       {mode === "purchase" && source==="supplier" && (order?<input type="hidden" name="supplierId" value={order.supplier_id}/>:<Field label="Supplier"><CatalogSelect name="supplierId" label="Supplier" placeholder="Choose supplier" items={suppliers.map(s=>({value:s.id,label:s.name}))}/></Field>)}
+-      <Field label="Goods receipt code" hint="Automatically assigned and editable."><input name="reference" className={inputStyle} defaultValue={suggestion} maxLength={100}/></Field>
++      <Field label="Goods receipt code" hint="Automatically assigned and editable."><input name="reference" className={inputStyle} value={customReference??automaticReference} onChange={event=>setCustomReference(event.target.value===automaticReference?null:event.target.value)} maxLength={100}/></Field>
+       <Field label="Received date (PKT)"><ReportDatePicker name="receivedOn" label="Received date" initial={localDay()}/></Field>
+       {mode==="purchase"&&<Field label="Supplier invoice or delivery note (optional)" hint="Enter the number printed on the supplier’s paperwork."><input name="supplierReference" className={inputStyle} placeholder="e.g. INV-481 or DN-182" maxLength={100}/></Field>}
+       {!order && templates.length > 0 && <Field label="Saved item list (replaces line entries)"><CatalogSelect label="Saved item list" value={template||"manual"} onChange={setTemplate} items={[{value:"manual",label:"Enter items individually"},...templates.map(t=>({value:t.id,label:t.name}))]}/></Field>}
+diff --git a/src/app/(dashboard)/inventory/expiry/assign/form.tsx b/src/app/(dashboard)/inventory/expiry/assign/form.tsx
+index e68ede0..aa15453 100644
+--- a/src/app/(dashboard)/inventory/expiry/assign/form.tsx
++++ b/src/app/(dashboard)/inventory/expiry/assign/form.tsx
+@@ -3,6 +3,7 @@ import { useRef,useState } from "react";
+ import { toast } from "sonner";
+ import { formatCurrency } from "@/lib/utils";
+ import { Plus,Trash2 } from "lucide-react";
++import { ReportDatePicker } from "@/components/ui/report-date-picker";
+ import { Button } from "@/components/ui/button";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { saveStockExpiry } from "@/app/(dashboard)/purchases/actions";
+@@ -14,13 +15,19 @@ import { usePosting } from "../../_ledger/forms";
+ export function AssignExpiryForm({warehouses,layers,initial,currency}:{currency:string;warehouses:Warehouse[];layers:Layer[];initial?:Layer}){
+   const [warehouse,setWarehouse]=useState(initial?.warehouse_id??warehouses[0]?.id??"");
+   const [rows,setRows]=useState([{key:0,layer:initial?.id??""}]);
+-  const [search,setSearch]=useState("");
++  const [search,setSearch]=useState("");
++  const [expiryError,setExpiryError]=useState("");
+   const next=useRef(1);
+   const {submit,error,pending}=usePosting();
+   const available=layers.filter(layer=>layer.warehouse_id===warehouse);
+   const matches=available.filter(layer=>[layer.medicine,layer.sku,layer.lot,layer.receipt_reference,layer.origin_reference,layer.origin_supplier].some(value=>value?.toLowerCase().includes(search.trim().toLowerCase())));
+   return <form className={panelStyle} onSubmit={event=>{
+     event.preventDefault();const data=new FormData(event.currentTarget);
++    if(rows.some(({key})=>!data.get(`expiry-${key}`))){
++      setExpiryError("Choose an expiry date for each stock line.");
++      return;
++    }
++    setExpiryError("");
+     const target=data.get(`lot-${rows[0].key}`);
+     submit(async request=>{
+       const result=await saveStockExpiry(request,{warehouse,lines:rows.map(({key,layer})=>({
+@@ -48,14 +55,14 @@ export function AssignExpiryForm({warehouses,layers,initial,currency}:{currency:
+           {layer&&<p className="text-sm text-muted-foreground">Original document {layer.origin_reference||layer.origin_id.slice(0,8)} · {layer.origin_supplier??"Stock source"} · {layer.unit_cost===null?"Unknown unit cost":`${formatCurrency(layer.unit_cost,currency)} per unit`}</p>}
+           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+             <Field label="Units"><input className={inputStyle} name={`quantity-${row.key}`} type="number" min={1} max={layer?.quantity} required/></Field>
+-            <Field label="Expiry date"><input className={inputStyle} name={`expiry-${row.key}`} type="date" required/></Field>
++            <Field label="Expiry date"><ReportDatePicker name={`expiry-${row.key}`} label="Expiry date" initial=""/></Field>
+             <Field label="Expiry time (PKT)"><input className={inputStyle} name={`time-${row.key}`} type="time"/></Field>
+             <Field label="New lot label (optional)"><input className={inputStyle} name={`lot-${row.key}`} maxLength={80}/></Field>
+           </div>
+           {rows.length>1&&<Button type="button" variant="ghost" onClick={()=>setRows(current=>current.filter(r=>r.key!==row.key))}><Trash2/>Remove row</Button>}
+         </div>;
+       })}
+-      {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
++      {(expiryError||error)&&<p role="alert" className="text-sm text-destructive">{expiryError||error}</p>}
+       <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={!available.length||rows.length>=100}
+         onClick={()=>{const key=next.current++;setRows(current=>[...current,{key,layer:""}]);}}><Plus/>Add stock line</Button>
+         <Button disabled={pending||!warehouse||rows.some(row=>!row.layer)}>{pending?"Assigning…":"Assign expiry"}</Button></div>
+diff --git a/src/app/(dashboard)/purchases/orders/[id]/download-order.tsx b/src/app/(dashboard)/purchases/download-document.tsx
+similarity index 64%
+rename from src/app/(dashboard)/purchases/orders/[id]/download-order.tsx
+rename to src/app/(dashboard)/purchases/download-document.tsx
+index 1a2348d..2587496 100644
+--- a/src/app/(dashboard)/purchases/orders/[id]/download-order.tsx
++++ b/src/app/(dashboard)/purchases/download-document.tsx
+@@ -5,19 +5,19 @@ import { Download } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import type { InvoiceData } from "@/lib/inventory/invoices";
+ 
+-export function DownloadOrder({data}:{data:InvoiceData}){
++export function DownloadPurchaseDocument({data}:{data:InvoiceData}){
+   const [pending,setPending]=useState(false);
+   const [error,setError]=useState(false);
+   return <><Button type="button" variant="outline" disabled={pending} onClick={async()=>{
+     setPending(true);setError(false);
+     try {
+-      const {downloadInvoice}=await import("../../../sales/invoice-pdf");
++      const {downloadInvoice}=await import("../sales/invoice-pdf");
+       await downloadInvoice(data,"modern",80);
+     }catch{
+       setError(true);
+     }finally{
+       setPending(false);
+     }
+-  }}><Download/>{pending?"Preparing PDF…":"Download purchase order PDF"}</Button>
+-  {error&&<span role="alert" className="self-center text-sm text-destructive">The purchase order PDF could not be downloaded.</span>}</>;
++  }}><Download/>{pending?"Preparing PDF…":`Download ${data.documentLabel?.toLowerCase()||"document"} PDF`}</Button>
++  {error&&<span role="alert" className="self-center text-sm text-destructive">The PDF could not be downloaded.</span>}</>;
+ }
+diff --git a/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx b/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
+index 4d76c5e..76d8c3a 100644
+--- a/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
+@@ -1,3 +1,6 @@
++import { DownloadPurchaseDocument } from "../../download-document";
++import { readInvoiceSettings } from "@/lib/inventory/sales";
++import type { InvoiceData } from "@/lib/inventory/invoices";
+ import { DeliveryParts } from "../../delivery-parts";
+ import { PurchaseStatus } from "../../purchase-controls";
+ import { notFound } from "next/navigation";
+@@ -13,11 +16,21 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
+   await requireInventoryProject(id);
+   const [[receipt],[purchase]]=await Promise.all([readInventoryDocuments("receipt",id),readPurchases(id)]);
+   if(!receipt)notFound();
+-  const [lines,[order]]=await Promise.all([allDocumentMovements(id),receipt.order_id?readPurchaseDrafts(receipt.order_id):[]]);
++  const [lines,[order],settings]=await Promise.all([allDocumentMovements(id),receipt.order_id?readPurchaseDrafts(receipt.order_id):[],readInvoiceSettings()]);
+   const deliveries=order?await readPurchases(null,"","","",null,0,order.id):[];
++  const total=purchase?.total??String(lines.reduce((sum,line)=>sum+Number(line.unit_cost)*line.delta,0));
++  const pdf:InvoiceData={
++    goodsReceipt:true,documentLabel:"Goods receipt",reference:receipt.reference||id.slice(0,8),date:receipt.received_on||receipt.posted_at,
++    currency:receipt.currency,customer:receipt.supplier??"Opening stock",warehouse:receipt.warehouse,customerGroup:null,
++    status:purchase?.status??"Not applicable",payment:null,subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,
++    paid:purchase?.paid??"0",credited:purchase?.credit??"0",refunded:purchase?.refunded??"0",balance:purchase?.balance??"0",change:"0",
++    settings:{...settings,footer:""},
++    lines:lines.map(line=>({name:line.medicine,lot:line.lot??"",quantity:line.delta,
++      unitPrice:line.unit_cost??"0",amount:String(Number(line.unit_cost)*line.delta)})),
++  };
+   return <main className="space-y-5">
+     <Header title={`Goods receipt ${receipt.reference||id.slice(0,8)}`} description={receipt.receipt_mode==="opening"?"Opening stock receipt":"Inventory receipt"}
+-      actions={<><ActionLink href="/purchases/goods-received">Back to receipts</ActionLink>
++      actions={<><DownloadPurchaseDocument data={pdf}/><ActionLink href="/purchases/goods-received">Back to receipts</ActionLink>
+         {purchase&&<ActionLink primary href={`/purchases/all/${id}`}>Purchase and payments</ActionLink>}</>}/>
+     <dl className={`${panelStyle} grid gap-4 !space-y-0 sm:grid-cols-2 lg:grid-cols-3`}>
+       <div><dt className="text-sm text-muted-foreground">Warehouse</dt><dd>{receipt.warehouse}</dd></div>
+diff --git a/src/app/(dashboard)/purchases/goods-received/new/page.tsx b/src/app/(dashboard)/purchases/goods-received/new/page.tsx
+index 2bd4482..769df87 100644
+--- a/src/app/(dashboard)/purchases/goods-received/new/page.tsx
++++ b/src/app/(dashboard)/purchases/goods-received/new/page.tsx
+@@ -15,9 +15,9 @@ export default async function Page({searchParams}:{searchParams:Promise<{order?:
+   const {order:id,standalone}=await searchParams;
+   const canLink=routeFeatureState("/purchases/orders",project.policies)==="available";
+   if(id&&(!z.uuid().safeParse(id).success||!canLink))notFound();
+-  const [warehouseData,catalog,templates,orders,suggestion]=await Promise.all([readWarehouses(),readCatalog(),
++  const [warehouseData,catalog,templates,orders,suggestion,vendorSuggestion]=await Promise.all([readWarehouses(),readCatalog(),
+     routeFeatureState("/inventory/templates",project.policies)==="available" ? readTemplates() : [],
+-    canLink?readPurchaseDrafts(id):[],suggestPurchaseReference("GR",id)]);
++    canLink?readPurchaseDrafts(id):[],suggestPurchaseReference("GR",id),id?null:suggestPurchaseReference("VEND")]);
+   const order=id?orders[0]:undefined;
+   if(id&&!order)notFound();
+   const outstanding=order&&!order.closed_at?order.remaining:[];
+@@ -40,7 +40,7 @@ export default async function Page({searchParams}:{searchParams:Promise<{order?:
+       <div className="flex flex-wrap gap-2"><div className="w-full sm:w-80"><CatalogSelect name="order" label="Open purchase order" placeholder="Select an open order"
+         items={eligible.map(o=>({value:o.id,label:`${o.reference} · ${o.supplier}`}))}/></div><Button type="submit" variant="outline">Continue to receipt</Button><ActionLink href="?standalone=yes">Receive without a purchase order</ActionLink></div>
+     </form>}
+-    {(order?outstanding.length>0:!eligible.length||standalone==="yes")&&<ReceiptForm key={id??"standalone"} suggestion={suggestion}
++    {(order?outstanding.length>0:!eligible.length||standalone==="yes")&&<ReceiptForm key={id??"standalone"} suggestion={suggestion} vendorSuggestion={vendorSuggestion ?? "VEND-001"}
+       medicines={catalog.medicines.map(m=>({id:m.id,name:m.name+" · "+m.sku+" · "+m.base_unit,search:[m.sku,m.formula,m.barcode,m.category,m.generic_name].join(" ")}))}
+       suppliers={catalog.options.filter(o=>o.kind==="supplier")} warehouses={warehouseData} templates={templates} order={order}/>}
+   </main>;
+diff --git a/src/app/(dashboard)/purchases/orders/[id]/document-controls.tsx b/src/app/(dashboard)/purchases/orders/[id]/document-controls.tsx
+index e01dc92..954575c 100644
+--- a/src/app/(dashboard)/purchases/orders/[id]/document-controls.tsx
++++ b/src/app/(dashboard)/purchases/orders/[id]/document-controls.tsx
+@@ -1,9 +1,9 @@
+ import type { PurchaseDraft } from "@/lib/inventory/ledger-types";
+ import { purchaseOrderDocumentData } from "../document-data";
+-import { DownloadOrder } from "./download-order";
++import { DownloadPurchaseDocument } from "../../download-document";
+ import { ActionLink } from "@/app/(dashboard)/inventory/_ledger/ui";
+ 
+ export async function PurchaseOrderDocumentControls({order}:{order:PurchaseDraft}){
+   const data=await purchaseOrderDocumentData(order);
+-  return <><DownloadOrder data={data}/>{data.shareUrl&&<ActionLink href={data.shareUrl}>Open shareable order</ActionLink>}</>;
++  return <><DownloadPurchaseDocument data={data}/>{data.shareUrl&&<ActionLink href={data.shareUrl}>Open shareable order</ActionLink>}</>;
+ }
+diff --git a/src/app/(dashboard)/sales/invoice-pdf.ts b/src/app/(dashboard)/sales/invoice-pdf.ts
+index 7127563..f93e0d1 100644
+--- a/src/app/(dashboard)/sales/invoice-pdf.ts
++++ b/src/app/(dashboard)/sales/invoice-pdf.ts
+@@ -3,7 +3,8 @@ import type { InvoiceData } from "@/lib/inventory/invoices";
+ 
+ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
+   const { jsPDF } = await import("jspdf");
+-  const purchase=data.purchaseOrder===true;
++  const purchase=data.purchaseOrder===true;
++  const receipt=data.goodsReceipt===true;
+   const qr=data.shareUrl?await (await import("qrcode")).default.toDataURL(data.shareUrl,{margin:4,width:288,errorCorrectionLevel:"M"}):null;
+   const modern=format==="modern";
+   const width=modern?210:thermalWidth;
+@@ -17,7 +18,15 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+   const money=(amount:string)=>formatCurrency(amount,data.currency);
+   const settings=data.settings;
+   const facts=[settings.address,settings.phone,settings.email,settings.website].filter(Boolean);
+-  const totals:[string,string][]=purchase?[["Grand total",money(data.total)]]:[
++  const totals:[string,string][]=purchase?[["Grand total",money(data.total)]]:receipt?[
++    ["Grand total",money(data.total)],
++    ...(data.status==="Not applicable"?[]:[
++      ["Paid",money(data.paid)] as [string,string],
++      ["Credits",money(data.credited??"0")] as [string,string],
++      ["Refunded",money(data.refunded)] as [string,string],
++      ["Balance due",money(data.balance)] as [string,string]
++    ]),
++  ]:[
+     ["Subtotal",money(data.subtotal)],
+     ...(Number(data.discount)>0?[["Discount","-"+money(data.discount)] as [string,string]]:[]),
+     [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],[data.originalReference?"Total credit":"Grand total",money(data.total)],...(data.originalReference?[]:[["Paid",money(data.paid)] as [string,string]]),
+@@ -31,7 +40,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+     data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
+     [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
+   const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
+-  doc.setProperties({title:data.reference,author:settings.merchant,subject:purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
++  doc.setProperties({title:data.reference,author:settings.merchant,subject:receipt?"Goods receipt":purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
+   let y=margin+4;
+   const fit=(height:number)=>{
+     if(y+height<doc.internal.pageSize.getHeight()-margin)return;
+@@ -73,9 +82,9 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+     const panelHeight=Math.max(31,(names.length+warehouses.length+group.length)*step+11);
+     fit(panelHeight+step);
+     box(margin,y,column,panelHeight);box(right,y,column,panelHeight);
+-    y+=6;font(9,true);text(purchase?"SUPPLIER":"BILL TO",margin+4);text(purchase?"ORDER DETAILS":"PAYMENT DETAILS",right+4);
++    y+=6;font(9,true);text(receipt?"SUPPLIER / VENDOR":purchase?"SUPPLIER":"BILL TO",margin+4);text(purchase?"ORDER DETAILS":"PAYMENT DETAILS",right+4);
+     y+=6;font(10,true);text(data.status,right+4);
+-    const rightLines=purchase?[data.currency]:[data.payment||"Payment method unavailable",data.currency];
++    const rightLines=purchase||receipt?[data.currency]:[data.payment||"Payment method unavailable",data.currency];
+     for(let index=0;index<rightLines.length;index++){
+       const before=y;y+=step*(index+1);font(9,false,detailColor);text(rightLines[index],right+4);y=before;
+     }
+@@ -101,7 +110,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+     if(modern){box(margin,y-4.5,usable,7,ink);font(8,true,"#fff");}
+     else font(8,true);
+     text("Medicine / item",margin+(modern?3:0));
+-    if(modern){text("Qty",right-58,"right");text("Unit price",right-32,"right");}
++    if(modern){text("Qty",right-58,"right");text(receipt?"Unit cost":"Unit price",right-32,"right");}
+     text("Amount",right-(modern?3:0),"right");
+     y+=step+2;
+   }
+@@ -132,7 +141,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+     y+=step;
+   }
+   if(modern&&!purchase){
+-    y+=5;box(margin,y-4,usable,13,ink);
++    fit(23);y+=5;box(margin,y-4,usable,13,ink);
+     font(10,true,"#c9f15a");text("PAYMENT STATUS",margin+4);
+     font(11,true,"#fff");text(data.status,right-4,"right");y+=15;
+   }else if(!modern){
+diff --git a/src/app/(dashboard)/sales/returns/refund-form.tsx b/src/app/(dashboard)/sales/returns/refund-form.tsx
+index f1cc77f..2d419e8 100644
+--- a/src/app/(dashboard)/sales/returns/refund-form.tsx
++++ b/src/app/(dashboard)/sales/returns/refund-form.tsx
+@@ -9,7 +9,10 @@ import { Field, inputStyle, panelStyle, LedgerTable } from "../../inventory/_led
+ import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
+ import { refundSaleItems } from "../sales-actions";
+ 
++const reasons=["Customer returned item","Incorrect item supplied","Damaged item","Billing error"];
++
+ export function RefundForm({id,currency,lines}:{id:string;currency:string;lines:RefundableLine[]}) {
++  const [reason,setReason]=useState("");
+   const [method,setMethod]=useState("cash");
+   const [pending,start]=useTransition();
+   const [error,setError]=useState("");
+@@ -46,7 +49,10 @@ export function RefundForm({id,currency,lines}:{id:string;currency:string;lines:
+         ])}/>
+       <p className="text-sm text-muted-foreground">Credit first reduces what the customer owes. Any excess is recorded as a payout. Select Restock only for returned units eligible for sale.</p>
+       <div className="grid gap-3 sm:grid-cols-2">
+-        <Field label="Reason"><input className={inputStyle} name="reason" required maxLength={500}/></Field>
++        <div className="space-y-1"><Field label="Reason"><input className={inputStyle} name="reason" required maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></Field>
++          <span className="flex flex-wrap gap-2 pt-1">{reasons.map(suggestion=><Button key={suggestion} type="button" size="sm" variant="outline"
++            aria-pressed={reason===suggestion} onClick={()=>setReason(suggestion)}>{suggestion}</Button>)}</span>
++        </div>
+         <Field label="Refund method"><CatalogSelect label="Refund method" value={method} onChange={setMethod}
+           items={[{value:"cash",label:"Cash"},{value:"card",label:"Card"},{value:"mobile",label:"Mobile"}]}/></Field>
+       </div>
+diff --git a/src/app/superAdmin/database-tools.tsx b/src/app/superAdmin/database-tools.tsx
+new file mode 100644
+index 0000000..f7f717c
+--- /dev/null
++++ b/src/app/superAdmin/database-tools.tsx
+@@ -0,0 +1,71 @@
++"use client";
++
++import { useState, type FormEvent } from "react";
++import { useRouter } from "next/navigation";
++import { Button } from "@/components/ui/button";
++
++export default function DatabaseTools() {
++  const router = useRouter();
++  const [status, setStatus] = useState("");
++  const [pending, setPending] = useState(false);
++
++  async function submit(event: FormEvent<HTMLFormElement>) {
++    event.preventDefault();
++    const form = new FormData(event.currentTarget);
++    const operation = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
++    if (!operation || pending) return;
++
++    setPending(true);
++    setStatus("");
++    try {
++      const response = await fetch("/superAdmin/database", {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({ operation, key: form.get("key"), confirmation: form.get("confirmation") }),
++      });
++      if (operation === "backup" && response.ok) {
++        const url = URL.createObjectURL(await response.blob());
++        const link = document.createElement("a");
++        link.href = url;
++        link.download = "pharmadev-qa-backup.dump";
++        link.click();
++        window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
++        setStatus("QA database backup downloaded.");
++        return;
++      }
++      const result = await response.json();
++      setStatus(result.message);
++      if (response.ok) router.refresh();
++    } catch {
++      setStatus("Could not confirm the result. Verify the QA database before retrying.");
++    } finally {
++      setPending(false);
++    }
++  }
++
++  const input = "w-full rounded-lg border border-border bg-background px-3 py-2 text-foreground";
++  return <section id="database" className="space-y-3 rounded-xl border border-border bg-card p-5">
++    <h2 className="text-lg font-bold">QA database tools</h2>
++    <p className="text-sm text-muted-foreground">Use the configured QA branch. Download a backup before resetting. After reset, bootstrap the workspace, save your feature settings, insert medicines, then insert basic configuration.</p>
++    <form onSubmit={submit}>
++      <fieldset disabled={pending} className="space-y-4">
++        <label className="block max-w-sm space-y-1 text-sm">QA maintenance key
++          <input type="password" name="key" autoComplete="off" required className={input}/>
++        </label>
++        <div className="flex flex-wrap gap-2">
++          <Button value="backup" variant="outline">Download database backup</Button>
++          <Button value="bootstrap" variant="outline">Bootstrap workspace</Button>
++          <Button value="medicines" variant="outline">Insert all medicine data</Button>
++          <Button value="basic-configuration" variant="outline">Insert basic config data</Button>
++        </div>
++        <div className="space-y-2 border-t border-border pt-3">
++          <label className="block max-w-sm space-y-1 text-sm">Type RESET PHARMADEV QA to remove all QA data
++            <input type="text" name="confirmation" autoComplete="off" className={input}/>
++          </label>
++          <Button value="reset" variant="destructive">Reset database data</Button>
++        </div>
++      </fieldset>
++    </form>
++    <p role="status" className="text-sm text-muted-foreground">{pending ? "Running QA database operation…" : status}</p>
++  </section>;
++}
+diff --git a/src/app/superAdmin/database/route.ts b/src/app/superAdmin/database/route.ts
+new file mode 100644
+index 0000000..919f8db
+--- /dev/null
++++ b/src/app/superAdmin/database/route.ts
+@@ -0,0 +1,35 @@
++import { NextRequest, NextResponse } from "next/server";
++import { authorizeQaTool, qaOperations, qaToolsConfigured, runQaTool, type QaOperation } from "@/lib/db/qa-tools";
++
++export const runtime = "nodejs";
++
++const headers = { "Cache-Control": "no-store" };
++const reply = (message: string, status: number) => NextResponse.json({ message }, { status, headers });
++
++export async function POST(request: NextRequest) {
++  if (!qaToolsConfigured()) return reply("QA database tools are unavailable.", 404);
++  if (request.headers.get("origin") !== request.nextUrl.origin) return reply("Request rejected.", 403);
++
++  const form = await request.json().catch(() => null);
++  const env = authorizeQaTool(form?.key);
++  if (!env) return reply("The QA maintenance key is incorrect.", 403);
++  const operation = qaOperations.find((entry) => entry === form?.operation) as QaOperation | undefined;
++  if (!operation) return reply("Choose a database operation.", 400);
++  if (operation === "reset" && form?.confirmation !== "RESET PHARMADEV QA")
++    return reply("Type RESET PHARMADEV QA to confirm.", 400);
++
++  try {
++    const backup = await runQaTool(operation, env, request.signal);
++    if (backup) return new NextResponse(new Uint8Array(backup), { headers: {
++      ...headers, "Content-Type": "application/octet-stream",
++      "Content-Disposition": `attachment; filename="pharmadev-qa-${new Date().toISOString().slice(0, 10)}.dump"`,
++    } });
++    return reply("QA database operation completed.", 200);
++  } catch (error) {
++    if (typeof error === "object" && error && "code" in error && error.code === "ENOENT")
++      return reply("Install PostgreSQL client tools and restart the app so they are on PATH.", 503);
++    return reply(operation === "backup"
++      ? "Backup failed or exceeded the download limit. Check the QA connection and pg_dump version."
++      : "The script did not report success. Check the QA workspace, migration and seed order, then verify the database before retrying.", 409);
++  }
++}
+diff --git a/src/app/superAdmin/page.tsx b/src/app/superAdmin/page.tsx
+index 2f1f67d..6d771a2 100644
+--- a/src/app/superAdmin/page.tsx
++++ b/src/app/superAdmin/page.tsx
+@@ -5,6 +5,8 @@ import { notFound } from "next/navigation";
+ import { isDevelopment } from "@/lib/db/development";
+ import { featureGroups, featurePolicy, featureState } from "@/lib/features/definitions";
+ import { readFeatureSettings } from "@/lib/features/settings";
++import { qaToolsConfigured } from "@/lib/db/qa-tools";
++import DatabaseTools from "./database-tools";
+ import CurrencySettings from "./currency-settings";
+ import FeatureToggle from "./feature-toggle";
+ import ThemeToggle from "./theme-toggle";
+@@ -25,6 +27,7 @@ const sections = [
+ export default async function SuperAdminPage() {
+   if (!isDevelopment()) notFound();
+ 
++  const databaseTools = qaToolsConfigured();
+   const dashboard = await readFeatureSettings().catch(() => null);
+ 
+   return (
+@@ -40,6 +43,7 @@ export default async function SuperAdminPage() {
+           <Link href="/superAdmin#configuration" className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">
+             <SlidersHorizontal className="size-4"/>Configuration
+           </Link>
++          {databaseTools && <Link href="/superAdmin#database" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">QA database tools</Link>}
+         </nav>
+       </aside>
+ 
+@@ -52,6 +56,7 @@ export default async function SuperAdminPage() {
+           <ThemeToggle />
+         </header>
+         {dashboard && <section id="configuration" aria-label="Configuration"><CurrencySettings currency={dashboard.currency}/></section>}
++        {databaseTools && <DatabaseTools/>}
+         {dashboard ? (
+           <section aria-label="Module access" className="space-y-3">
+             <p className="text-sm leading-relaxed text-muted-foreground">Hide removes a feature from navigation and blocks its URL. Disable leaves the entry visible and directs users to their administrator. Module settings apply to their subfeatures.</p>
+diff --git a/src/lib/db/qa-tools.ts b/src/lib/db/qa-tools.ts
+new file mode 100644
+index 0000000..144ed24
+--- /dev/null
++++ b/src/lib/db/qa-tools.ts
+@@ -0,0 +1,64 @@
++import "server-only";
++
++import { execFile } from "node:child_process";
++import { timingSafeEqual } from "node:crypto";
++import { join } from "node:path";
++import { promisify } from "node:util";
++import { isDevelopment } from "./development";
++
++const run = promisify(execFile);
++
++export const qaOperations = ["backup", "reset", "bootstrap", "medicines", "basic-configuration"] as const;
++export type QaOperation = typeof qaOperations[number];
++
++function connection() {
++  const key = process.env.PHARMADEV_QA_ADMIN_KEY;
++  if (!isDevelopment() || !key || key.length < 32) return null;
++  try {
++    const qa = new URL(process.env.PHARMADEV_QA_DATABASE_URL ?? "");
++    const app = new URL(process.env.DATABASE_URL ?? "");
++    // Neon’s direct and pooler endpoints can refer to the same branch.
++    const directHost = (url: URL) => url.hostname.replace(/-pooler(?=\.)/, "");
++    const postgres = (url: URL) => ["postgres:", "postgresql:"].includes(url.protocol);
++    if (!postgres(qa) || !postgres(app) || qa.hostname !== directHost(qa) ||
++        !qa.hostname || qa.pathname.length < 2 || !qa.username ||
++        qa.hostname !== directHost(app) || qa.pathname !== app.pathname ||
++        (qa.port || "5432") !== (app.port || "5432")) return null;
++
++    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
++      ["PATH", "Path", "SystemRoot", "WINDIR", "PATHEXT", "LD_LIBRARY_PATH", "HOME", "APPDATA", "TMP", "TEMP"].includes(name)));
++    return { key, env: {
++      ...env,
++      PGHOST: qa.hostname, PGPORT: qa.port || "5432", PGDATABASE: decodeURIComponent(qa.pathname.slice(1)),
++      PGUSER: decodeURIComponent(qa.username), PGPASSWORD: decodeURIComponent(qa.password),
++      PGSSLMODE: qa.searchParams.get("sslmode") ?? "require",
++      PGCHANNELBINDING: qa.searchParams.get("channel_binding") ?? "prefer",
++      PGCONNECT_TIMEOUT: "10", PGAPPNAME: "pharmadev-qa-admin", NODE_ENV: "development" as const,
++    } };
++  } catch {
++    return null;
++  }
++}
++
++export function qaToolsConfigured() {
++  return connection() !== null;
++}
++
++export function authorizeQaTool(candidate: unknown) {
++  const target = connection();
++  if (!target || typeof candidate !== "string") return null;
++  const supplied = Buffer.from(candidate);
++  const expected = Buffer.from(target.key);
++  return supplied.length === expected.length && timingSafeEqual(supplied, expected) ? target.env : null;
++}
++
++export async function runQaTool(operation: QaOperation, env: NodeJS.ProcessEnv, signal: AbortSignal) {
++  const options = { env, signal, timeout: 120_000, maxBuffer: 64 * 1024 * 1024, encoding: "buffer" as const, windowsHide: true };
++  if (operation === "backup") {
++    const { stdout } = await run("pg_dump", ["--no-password", "--format=custom", "--no-owner", "--no-acl"], options);
++    return stdout;
++  }
++  await run("psql", ["--no-password", "--no-psqlrc", "--set=ON_ERROR_STOP=1",
++    ...(operation === "reset" ? ["--set=qa_reset_confirmation=RESET PHARMADEV QA"] : []),
++    "--file", join(process.cwd(), "db", "qa", operation + ".sql")], options);
++}
+diff --git a/src/lib/inventory/invoices.ts b/src/lib/inventory/invoices.ts
+index 317dedf..d4491b7 100644
+--- a/src/lib/inventory/invoices.ts
++++ b/src/lib/inventory/invoices.ts
+@@ -36,7 +36,8 @@ export type InvoiceLine = {
+   amount: string;
+ };
+ 
+-export type InvoiceData = {
++export type InvoiceData = {
++  goodsReceipt?:boolean;
+   documentLabel?: string;
+   shareUrl?:string;
+   purchaseOrder?:boolean;
+diff --git a/src/lib/inventory/ledger.ts b/src/lib/inventory/ledger.ts
+index 1264780..a0ddbda 100644
+--- a/src/lib/inventory/ledger.ts
++++ b/src/lib/inventory/ledger.ts
+@@ -219,3 +219,27 @@ export async function readWarehouseArrivals(warehouse:string,offset:number) {
+     ORDER BY r.posted_at DESC,r.id DESC LIMIT 51 OFFSET ${offset}
+   ` as {id:string;posted_at:string;group_code:string|null;reference:string;source:string;items:string}[];
+ }
++
++export async function readReconciliation() {
++  const { sql, distributor } = developmentConnection();
++  return await sql`
++    WITH balances AS (
++      SELECT l.id,m.name AS medicine,b.lot_number,l.quantity_received,
++        coalesce(sum(g.quantity_delta) FILTER (WHERE a.id<>l.receipt_id
++          AND a.kind NOT IN ('sale','sale_reversal','dispatch','transfer_receipt','transfer_return')),0) AS adjusted,
++        coalesce(sum(-g.quantity_delta) FILTER (WHERE a.kind IN ('sale','sale_reversal')),0) AS sold,
++        coalesce(sum(g.quantity_delta),0) AS on_hand,
++        coalesce(sum(-g.quantity_delta) FILTER (WHERE a.kind='dispatch' AND NOT EXISTS (
++          SELECT 1 FROM inventory_documents r WHERE r.distributor_id=d.id AND r.dispatch_id=a.id)),0) AS in_transit
++      FROM distributors d JOIN inventory_cost_layers l ON l.distributor_id=d.id
++      JOIN inventory_batches b ON (b.distributor_id,b.id)=(d.id,l.batch_id)
++      JOIN medicines m ON (m.distributor_id,m.id)=(d.id,b.medicine_id)
++      LEFT JOIN inventory_ledger g ON (g.distributor_id,g.layer_id)=(d.id,l.id)
++      LEFT JOIN inventory_documents a ON (a.distributor_id,a.id)=(d.id,g.document_id)
++      WHERE d.code=${distributor} GROUP BY d.id,l.id,m.name,b.lot_number
++    )
++    SELECT medicine,lot_number,quantity_received,adjusted::text,sold::text,on_hand::text,in_transit::text,
++      (quantity_received+adjusted-sold-on_hand-in_transit)::text AS difference
++    FROM balances ORDER BY medicine,lot_number,id
++  ` as { medicine:string;lot_number:string;quantity_received:number;adjusted:string;sold:string;on_hand:string;in_transit:string;difference:string }[];
++}
+diff --git a/src/lib/inventory/purchases.ts b/src/lib/inventory/purchases.ts
+index 9f46b36..36c4669 100644
+--- a/src/lib/inventory/purchases.ts
++++ b/src/lib/inventory/purchases.ts
+@@ -78,9 +78,9 @@ export async function readSuppliers(id:string|null=null,q=""){
+     GROUP BY s.id ORDER BY s.name` as {id:string;name:string;purchases:number;units:number}[];
+ }
+ 
+-export async function suggestPurchaseReference(prefix:"PO"|"GR",order?:string) {
++export async function suggestPurchaseReference(prefix:"PO"|"GR"|"VEND",order?:string) {
+   const {sql,distributor}=developmentConnection();
+-  const [row]=await sql`SELECT CASE WHEN ${prefix}='GR' THEN suggested_goods_receipt(id,${order??null}::uuid) ELSE next_purchase_reference(id,${prefix}) END AS reference FROM distributors WHERE code=${distributor}`;
++  const [row]=await sql`SELECT CASE WHEN ${prefix}='GR' THEN suggested_goods_receipt(id,${order??null}::uuid) WHEN ${prefix}='VEND' THEN suggested_vendor_receipt(id) ELSE next_purchase_reference(id,${prefix}) END AS reference FROM distributors WHERE code=${distributor}`;
+   return String(row?.reference??prefix+"-1");
+ }
+ 

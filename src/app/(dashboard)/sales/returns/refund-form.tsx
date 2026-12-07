@@ -9,7 +9,10 @@ import { Field, inputStyle, panelStyle, LedgerTable } from "../../inventory/_led
 import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
 import { refundSaleItems } from "../sales-actions";
 
+const reasons=["Customer returned item","Incorrect item supplied","Damaged item","Billing error"];
+
 export function RefundForm({id,currency,lines}:{id:string;currency:string;lines:RefundableLine[]}) {
+  const [reason,setReason]=useState("");
   const [method,setMethod]=useState("cash");
   const [pending,start]=useTransition();
   const [error,setError]=useState("");
@@ -46,7 +49,10 @@ export function RefundForm({id,currency,lines}:{id:string;currency:string;lines:
         ])}/>
       <p className="text-sm text-muted-foreground">Credit first reduces what the customer owes. Any excess is recorded as a payout. Select Restock only for returned units eligible for sale.</p>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Reason"><input className={inputStyle} name="reason" required maxLength={500}/></Field>
+        <div className="space-y-1"><Field label="Reason"><input className={inputStyle} name="reason" required maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></Field>
+          <span className="flex flex-wrap gap-2 pt-1">{reasons.map(suggestion=><Button key={suggestion} type="button" size="sm" variant="outline"
+            aria-pressed={reason===suggestion} onClick={()=>setReason(suggestion)}>{suggestion}</Button>)}</span>
+        </div>
         <Field label="Refund method"><CatalogSelect label="Refund method" value={method} onChange={setMethod}
           items={[{value:"cash",label:"Cash"},{value:"card",label:"Card"},{value:"mobile",label:"Mobile"}]}/></Field>
       </div>

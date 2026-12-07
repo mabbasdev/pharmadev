@@ -5,6 +5,7 @@ import { readCurrentMedicines } from "@/lib/inventory/catalog";
 import { medicineAvailability } from "@/lib/inventory/availability";
 import { readRange } from "@/lib/business-period";
 import { readReportTrend } from "@/lib/reporting/data";
+import { readExpirySettings } from "@/lib/inventory/notifications";
 import DashboardClient from "./dashboard-client";
 
 export default async function DashboardPage({searchParams}:{searchParams:Promise<Record<string,string|undefined>>}) {
@@ -26,12 +27,17 @@ export default async function DashboardPage({searchParams}:{searchParams:Promise
       categoryCounts.set(category, (categoryCounts.get(category) ?? 0) + 1);
     }
   }
-  const [ledger,sales,expiry,trend] = await Promise.all([
+  const [ledger,sales,expiry,trend,expirySettings] = await Promise.all([
     readDashboardLedger().catch(()=>null),
     routeFeatureState("/sales/all",policies)==="available" ? readInventoryDocuments("sale").catch(()=>[]) : [],
     routeFeatureState("/inventory/expiry",policies)==="available" ? readBatches().catch(()=>[]) : [],
     readReportTrend(range).catch(()=>null),
+    readExpirySettings().catch(()=>null),
   ]);
+  if(expirySettings){
+    catalogCounts["Expiry Alerts"]=expiry.filter(batch=>(Number(batch.physical)>0||Number(batch.in_transit)>0)
+      &&Date.parse(batch.expiry_cutoff)<=Date.now()+expirySettings.lead_minutes*60000).length;
+  }
   const categoryData = [...categoryCounts].map(([category, value]) => ({ category, value }));
   return <DashboardClient catalogCounts={catalogCounts} categoryData={categoryData} ledger={ledger} range={range} trend={trend?.map(point=>({
     ...point,purchases:routeFeatureState("/purchases/all",policies)==="available"?point.purchases:0,

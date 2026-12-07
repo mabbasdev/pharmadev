@@ -62,10 +62,13 @@ export async function readLayers(batchId?: string) {
   ` as Layer[];
 }
 
-export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean }) {
+export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean; limit?:number }) {
   const { sql, distributor } = developmentConnection();
   return await sql`
     SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,coalesce(nullif(a.details->>'vendorName',''),supplier.name) AS supplier,nullif(a.details->>'customer','') AS customer,
+      a.details->>'customerId' AS customer_id,
+      (SELECT sum((l->>'unitPrice')::numeric*(l->>'quantity')::numeric)::text FROM jsonb_array_elements(CASE WHEN a.kind='sale' AND jsonb_typeof(a.result->'lines')='array' THEN a.result->'lines' ELSE '[]'::jsonb END) l) AS subtotal,
+      movement.units::text,returned.units::text AS units_returned,(movement.units-returned.units)::text AS net_units,
       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
       a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,number.archive_reason,
       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
@@ -77,7 +80,6 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
       a.result->>'cost' AS cost,a.result->>'profit' AS profit,a.result->>'total' AS total,account.paid::text AS paid,(CASE WHEN reversal.sale_id IS NULL THEN account.total-account.paid ELSE 0 END)::text AS balance,
       status.label AS payment_status,revision.replacement_id::text AS replacement_id,prior.old_sale_id::text AS revised_from,fulfillment.status AS shipment_status,
       a.details->>'customerGroup' AS customer_group,a.details->>'customerKind' AS customer_kind,a.details->>'change' AS change,
-      coalesce((SELECT sum(-g.quantity_delta)::text FROM inventory_ledger g WHERE (g.distributor_id,g.document_id)=(a.distributor_id,a.id)), '0') AS units,
       a.result->>'tax' AS tax,a.details->>'payment' AS payment
     FROM inventory_documents a JOIN distributors d ON d.id=a.distributor_id
     JOIN warehouses w ON (w.distributor_id,w.id)=(a.distributor_id,a.warehouse_id)
@@ -88,6 +90,11 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
     LEFT JOIN sale_revisions revision ON revision.old_sale_id=a.id
     LEFT JOIN sale_revisions prior ON prior.replacement_id=a.id
     LEFT JOIN sale_fulfillment_status fulfillment ON fulfillment.sale_id=a.id
+    CROSS JOIN LATERAL (SELECT coalesce(sum(-g.quantity_delta),0) AS units FROM inventory_ledger g
+      WHERE (g.distributor_id,g.document_id)=(a.distributor_id,a.id)) movement
+    CROSS JOIN LATERAL (SELECT CASE WHEN reversal.sale_id IS NOT NULL AND revision.old_sale_id IS NULL THEN movement.units
+      ELSE coalesce((SELECT sum(l.quantity) FROM pos_item_refunds r JOIN pos_item_refund_lines l ON l.refund_id=r.id
+        WHERE r.distributor_id=a.distributor_id AND r.sale_id=a.id),0) END AS units) returned
     CROSS JOIN LATERAL (SELECT CASE WHEN revision.old_sale_id IS NOT NULL THEN 'Revised' WHEN reversal.sale_id IS NOT NULL OR account.fully_returned THEN 'Refunded' WHEN account.refunds>0 THEN 'Partially refunded' WHEN account.paid>=account.total THEN 'Paid'
       WHEN account.paid>0 THEN 'Partial' WHEN account.id IS NOT NULL THEN 'Unpaid' END AS label) status
     LEFT JOIN suppliers supplier ON supplier.distributor_id=a.distributor_id AND supplier.id=(a.details->>'supplierId')::uuid
@@ -96,7 +103,7 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
       AND (number.archived_at IS NULL OR ${!!filters?.history} OR ${id ?? null}::uuid IS NOT NULL)
       AND (${filters?.status ?? ""}='' OR status.label=${filters?.status ?? ""})
       AND (${filters?.query ?? ""}='' OR strpos(lower(concat_ws(' ',number.invoice_number,a.reference,a.details->>'customer',supplier.name,a.details->>'vendorName',a.details->>'supplierReference',w.name,w.code)),lower(${filters?.query ?? ""}))>0)
-    ORDER BY a.posted_at DESC,a.id DESC LIMIT 51 OFFSET ${offset}
+    ORDER BY a.posted_at DESC,a.id DESC LIMIT ${filters?.limit??51} OFFSET ${offset}
   ` as InventoryDocument[];
 }
 
@@ -162,8 +169,9 @@ export async function readPurchaseDrafts(id?: string) {
   return rows.map(({items,received,...row})=>{
     const ordered=JSON.parse(items) as import("./ledger-types").TemplateItem[];
     const prior=received ? JSON.parse(received) as Record<string,number> : {};
-    return {...row,items:ordered,remaining:ordered
-      .map(item=>({...item,quantity:Math.max(0,item.quantity-Math.max(0,prior[item.medicineId]??0))})).filter(item=>item.quantity>0)};
+    const outstanding=ordered.map(item=>({...item,quantity:Math.max(0,item.quantity-Math.max(0,prior[item.medicineId]??0))})).filter(item=>item.quantity>0);
+    return {...row,items:ordered,remaining:row.close_action==="close"?[]:outstanding,
+      cancelled:row.close_action==="close"?outstanding:[]};
   }) as import("./ledger-types").PurchaseDraft[];
 }
 
@@ -218,4 +226,28 @@ export async function readWarehouseArrivals(warehouse:string,offset:number) {
     WHERE d.code=${distributor} AND r.warehouse_id=${warehouse} AND r.kind='transfer_receipt'
     ORDER BY r.posted_at DESC,r.id DESC LIMIT 51 OFFSET ${offset}
   ` as {id:string;posted_at:string;group_code:string|null;reference:string;source:string;items:string}[];
+}
+
+export async function readReconciliation() {
+  const { sql, distributor } = developmentConnection();
+  return await sql`
+    WITH balances AS (
+      SELECT l.id,m.name AS medicine,b.lot_number,l.quantity_received,
+        coalesce(sum(g.quantity_delta) FILTER (WHERE a.id<>l.receipt_id
+          AND a.kind NOT IN ('sale','sale_reversal','dispatch','transfer_receipt','transfer_return')),0) AS adjusted,
+        coalesce(sum(-g.quantity_delta) FILTER (WHERE a.kind IN ('sale','sale_reversal')),0) AS sold,
+        coalesce(sum(g.quantity_delta),0) AS on_hand,
+        coalesce(sum(-g.quantity_delta) FILTER (WHERE a.kind='dispatch' AND NOT EXISTS (
+          SELECT 1 FROM inventory_documents r WHERE r.distributor_id=d.id AND r.dispatch_id=a.id)),0) AS in_transit
+      FROM distributors d JOIN inventory_cost_layers l ON l.distributor_id=d.id
+      JOIN inventory_batches b ON (b.distributor_id,b.id)=(d.id,l.batch_id)
+      JOIN medicines m ON (m.distributor_id,m.id)=(d.id,b.medicine_id)
+      LEFT JOIN inventory_ledger g ON (g.distributor_id,g.layer_id)=(d.id,l.id)
+      LEFT JOIN inventory_documents a ON (a.distributor_id,a.id)=(d.id,g.document_id)
+      WHERE d.code=${distributor} GROUP BY d.id,l.id,m.name,b.lot_number
+    )
+    SELECT medicine,lot_number,quantity_received,adjusted::text,sold::text,on_hand::text,in_transit::text,
+      (quantity_received+adjusted-sold-on_hand-in_transit)::text AS difference
+    FROM balances ORDER BY medicine,lot_number,id
+  ` as { medicine:string;lot_number:string;quantity_received:number;adjusted:string;sold:string;on_hand:string;in_transit:string;difference:string }[];
 }

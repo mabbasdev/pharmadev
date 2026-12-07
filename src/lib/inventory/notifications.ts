@@ -8,7 +8,7 @@ import { formatCurrency } from "@/lib/utils";
 type Connection=ReturnType<typeof developmentConnection>;
 export type WorkspaceNotice={
   id:string;title:string;message:string;href:string;kind:"expiry"|"stock"|"sale"|"purchase";
-  tone:"critical"|"warning"|"neutral";read:boolean;
+  tone:"critical"|"warning"|"neutral";read:boolean;postedAt?:string;
 };
 export async function readExpirySettings(connection=developmentConnection()) {
   const {sql,distributor}=connection;
@@ -24,6 +24,7 @@ export async function readExpiryNotices(lead:number,connection:Connection=develo
     const available=Number(batch.physical),transit=Number(batch.in_transit);
     return [{id:`expiry:${batch.id}:${batch.expiry_cutoff}:${expiry.level}`,title:`${batch.medicine} · ${batch.lot_number}`,
       message:`${expiry.message} · ${available} on hand${transit?` · ${transit} in transit`:""}`,
+      postedAt:new Date(Date.parse(batch.expiry_cutoff)-(expiry.level==="expired"?0:Math.min(expiry.level==="critical"?1440:lead,lead))*60000).toISOString(),
       href:`/inventory/expiry/${batch.id}`,kind:"expiry",tone:expiry.level==="soon"?"warning":"critical",read:false} satisfies WorkspaceNotice];
   });
 }
@@ -36,16 +37,16 @@ export async function readWorkspaceNotifications(policies:FeaturePolicies) {
     available("/inventory/expiry")?readExpiryNotices(settings.lead_minutes):[],
     available("/inventory/stock")&&settings.stock_in_app&&featureState("stock_in_app_alerts",policies)==="available"?readStockNotices(settings.repeat_minutes,undefined,true):[],
     available("/sales/all")?readInventoryDocuments("sale"):[],
-    available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.kind,e.purchases::text,e.currency FROM operations_report_entries e
+    available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.kind,e.purchases::text,e.currency,e.posted_at::text FROM operations_report_entries e
       JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases' ORDER BY e.posted_at DESC LIMIT 10`:[],
   ]);
   const notices:WorkspaceNotice[]=[
     ...expiry,
     ...stock,
     ...sales.slice(0,10).map(s=>({id:`sale:${s.id}`,title:s.reference,message:`Sale posted · ${formatCurrency(s.total??"0",s.currency)}`,
-      href:`/sales/all/${s.id}`,kind:"sale",tone:"neutral",read:false} as const)),
+      postedAt:s.posted_at,href:`/sales/all/${s.id}`,kind:"sale",tone:"neutral",read:false} as const)),
     ...purchases.map(r=>({id:`purchase:${r.document_id}`,title:r.reference,message:`${r.kind==="Purchase receipt"?"Purchase received":r.kind} · ${formatCurrency(r.purchases,r.currency)}`,
-      href:r.kind==="Purchase receipt"?`/purchases/goods-received/${r.document_id}`:available("/purchases/returns")?`/purchases/returns/${r.document_id}`:"/purchases/goods-received",kind:"purchase",tone:"neutral",read:false} as const)),
+      postedAt:r.posted_at,href:r.kind==="Purchase receipt"?`/purchases/goods-received/${r.document_id}`:available("/purchases/returns")?`/purchases/returns/${r.document_id}`:"/purchases/goods-received",kind:"purchase",tone:"neutral",read:false} as const)),
   ];
   if(!notices.length)return notices;
   const rows=await sql`SELECT n.alert_key FROM workspace_notification_reads n JOIN distributors d ON d.id=n.distributor_id
@@ -68,6 +69,6 @@ export async function readStockNotices(repeat:number,connection:Connection=devel
     const empty=row.quantity===0;
     return {id:`stock:${row.id}:${empty?"out":"low"}:${row.started_at??"digest"}`,title:row.name,
       message:empty?"Out of stock":`Low stock · ${row.quantity} saleable units (threshold ${row.low_stock_threshold})`,
-      href:"/inventory/stock",kind:"stock",tone:empty?"critical":"warning",read:false};
+      postedAt:row.started_at??undefined,href:"/inventory/stock",kind:"stock",tone:empty?"critical":"warning",read:false};
   });
 }

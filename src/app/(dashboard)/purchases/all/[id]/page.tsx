@@ -28,9 +28,9 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
     ].map(([label,value])=><div className="rounded-xl border bg-card p-4" key={label}><div className="text-sm text-muted-foreground">{label}</div><div className="mt-1 text-lg font-semibold">{money(value)}</div></div>)}</div>
     <section className={panelStyle}>
       <h2 className="font-semibold">Medicines received</h2>
-      <LedgerTable title="Medicines received" columns={["Medicine","SKU","Lot","Units","Unit cost","Line total"]}
-        rows={lines.map(line=>[line.name,line.sku,line.lot,line.units,money(line.unit_cost),money(Number(line.unit_cost)*line.units)])}/>
-      {!purchase.revoked&&<PurchaseChange key={operation??"manage"} initialOperation={initialOperation} id={id} lines={available} currency={purchase.currency}/>}
+      <LedgerTable title="Medicines received" columns={["Medicine","SKU","Lot","Received","Returned","Status","Unit cost","Line total"]}
+        rows={lines.map(line=>[line.name,line.sku,line.lot,line.units,line.returned,<PurchaseStatus key="status" value={line.returned>=line.units?"Fully returned":line.returned>0?"Partially returned":"Received"}/>,money(line.unit_cost),money(Number(line.unit_cost)*line.units)])}/>
+      {!purchase.revoked&&<PurchaseChange key={operation??"manage"} initialOperation={initialOperation} id={id} lines={available} currency={purchase.currency} orderVersion={purchase.open_order_version??undefined}/>}
     </section>
     <section className={panelStyle}><h2 className="font-semibold">Purchase history</h2>
       <LedgerTable title="Payments and credits" columns={["Date","Action","Status / method","Amount","Details"]} rows={[

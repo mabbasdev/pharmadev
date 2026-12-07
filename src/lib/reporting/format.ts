@@ -19,5 +19,5 @@ export function operationTable(kind:Exclude<ReportKind,"customers">,rows:Operati
 }
 export function accountSummary(totals:AccountTotals) {
   return [["Opening balance",Number(totals.opening)],["Invoiced",Number(totals.invoices)],["Collected",Number(totals.payments)],
-    ["Credits",Number(totals.credits)],["Payouts",Number(totals.payouts)],["Closing balance",Number(totals.closing)]] as [string,number][];
+    ["Credits issued",Number(totals.credits)],["Refunds paid",Number(totals.payouts)],["Closing balance",Number(totals.closing)],["Pending to receive",Number(totals.receivable)],["Pending to refund",Number(totals.refundable)]] as [string,number][];
 }
