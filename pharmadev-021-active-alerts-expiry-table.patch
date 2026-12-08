@@ -1,0 +1,624 @@
+diff --git a/db/README.md b/db/README.md
+index c2ebed6..367011e 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -126,17 +126,17 @@ Sales, Purchase, Customer and Inventory reports export PDF and XLSX for the sele
+ 
+ Expiry alerts use the dated-lot inventory, including quantities in transit. In **Settings → Notifications**, enter the recipient and lead days and enable the digest. Super Admin can turn off **Expiry alert emails** under Notifications. The workspace bell and notifications page use the same saved read status.
+ 
+-Migration 014 expands the expiry email job to include stock alerts and configurable intervals. Keep mail credentials and the cron secret server-side.
++Migration 014 expands the expiry email job to include stock alerts and configurable intervals. Keep mail credentials and the optional manual test secret server-side.
+ 
+ ### Migration 014 — Lot expiry, stock alerts, sales reports and customer audit
+ 
+ Apply `db/migrations/014_expiry_stock_sales_profiles.sql` after migration 013, before starting the updated app. Date-only lots stay valid through the end of their existing expiry date in Pakistan time. Adding a time sets an exact cutoff. Unbatched inventory has no lot expiry.
+ 
+-Set the recipient and alert intervals in **Settings → Notifications**. For local development, start the app with `npm run dev`, then run `npm run alerts:watch` in a second terminal from the same directory. The watcher reads `.env.local` and checks for a due digest every 30 seconds. Keep both terminals running. For a different dev port, pass the app origin with `npm run alerts:watch -- http://localhost:3001`.
++Set the recipient and repeat interval in **Settings → Notifications**. Configure the database and SMTP and start with `npm run dev`. The dashboard checks for due expiry and stock digests when a visible tab opens or returns to the foreground, then about every 30 seconds while it stays visible. When all dashboard tabs are hidden or closed, checks resume on the next dashboard visit. PostgreSQL enforces the saved repeat interval across tabs and browsers.
+ 
+-For a hosted workspace, configure an external scheduler to send an HTTPS **POST** to `/api/expiry-email` with the header `Authorization: Bearer <EXPIRY_CRON_SECRET>` and no test query parameter. Set the scheduler cadence to the shortest alert interval you need. The job sends enabled alert types and uses the workspace interval to determine when another digest is due.
++On Vercel, set the database and SMTP variables for the deployment. The same dashboard requests run the digest check during use. The SMTP credentials stay server-side. Existing production access restrictions on the inventory and settings screens still apply.
+ 
+-Both test and scheduled emails include HTML and plain text. Set optional `ALERT_EMAIL_BRAND_NAME`, `ALERT_EMAIL_SUBJECT`, and `ALERT_EMAIL_ACCENT` (six-digit hex, such as `#b6df48`) in the server environment to customize the template. Set `APP_PUBLIC_URL` to the HTTPS origin recipients can open and restart the app after changing environment variables.
++Both test and automatic emails include HTML and plain text. Set optional `ALERT_EMAIL_BRAND_NAME`, `ALERT_EMAIL_SUBJECT`, and `ALERT_EMAIL_ACCENT` (six-digit hex, such as `#b6df48`) in the server environment to customize the template. Set `APP_PUBLIC_URL` to the HTTPS origin recipients can open and restart the app after changing environment variables.
+ 
+ Set `APP_PUBLIC_URL` to the app origin when using a reverse proxy so exported references point to the public deployment. New statement links can be copied again after a refresh. Use a stable, random, server-only `STATEMENT_LINK_SECRET` before generating them if you expect to rotate database credentials. Previously generated statement links remain valid until expiry or revocation and must be replaced once for the profile to recover the URL.
+ 
+@@ -146,7 +146,7 @@ Apply `db/migrations/015_purchase_workflow_expiry_assignment.sql` after migratio
+ 
+ Use **Expiry Management → Assign expiry** to move selected units into dated lots. Assignment preserves stock totals and unit costs, and it retains the original supplier receipt for later returns.
+ 
+-To send a one-off test email, save an alert recipient and enable at least one email alert in Settings. Run `curl -sS -X POST "http://localhost:3000/api/expiry-email?test=1" -H "Authorization: Bearer YOUR_EXPIRY_CRON_SECRET"`. A successful response reports `test-sent`. This sends to the saved recipient and leaves the scheduled digest interval untouched.
++To send a one-off test email, save an alert recipient and enable at least one email alert in Settings. Run `curl -sS -X POST "http://localhost:3000/api/expiry-email?test=1" -H "Authorization: Bearer YOUR_EXPIRY_CRON_SECRET"`. A successful response reports `test-sent`. This sends to the saved recipient and leaves the automatic digest interval untouched.
+ 
+ ### Migration 016 - Purchase documents and balances
+ 
+diff --git a/package.json b/package.json
+index 1b40c9d..e08ad02 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,6 @@
+   "private": true,
+   "scripts": {
+     "dev": "next dev",
+-    "alerts:watch": "node scripts/watch-alert-digests.mjs",
+     "build": "next build",
+     "start": "next start",
+     "lint": "eslint"
+diff --git a/scripts/watch-alert-digests.mjs b/scripts/watch-alert-digests.mjs
+deleted file mode 100644
+index f8e9545..0000000
+--- a/scripts/watch-alert-digests.mjs
++++ /dev/null
+@@ -1,51 +0,0 @@
+-import { setTimeout as wait } from "node:timers/promises";
+-import nextEnv from "@next/env";
+-
+-nextEnv.loadEnvConfig(process.cwd(), true);
+-const secret = process.env.EXPIRY_CRON_SECRET;
+-const checks = { seconds: 30, timeout: 75 };
+-const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
+-
+-function endpoint() {
+-  const url = new URL(process.argv[2] || "http://localhost:3000");
+-  if (url.username || url.password ||
+-      (url.protocol !== "https:" && !(url.protocol === "http:" && loopbackHosts.has(url.hostname)))) {
+-    throw new Error("Use an HTTPS app origin or a local HTTP origin.");
+-  }
+-  return new URL("/api/expiry-email", url);
+-}
+-
+-async function watch() {
+-  if (!secret || secret.length < 24) throw new Error("Set EXPIRY_CRON_SECRET in .env.local (at least 24 characters).");
+-  const url = endpoint();
+-  console.log(`Checking ${url.origin} for scheduled alert digests every ${checks.seconds} seconds. Press Ctrl+C to stop.`);
+-  while (true) {
+-    try {
+-      const response = await fetch(url, {
+-        method: "POST",
+-        headers: { Authorization: `Bearer ${secret}` },
+-        redirect: "error",
+-        signal: AbortSignal.timeout(checks.timeout * 1000),
+-      });
+-      if (response.status === 401) {
+-        throw new Error("The app rejected EXPIRY_CRON_SECRET. Check that the worker and server use the same value.");
+-      }
+-      const { state, notices } = await response.json();
+-      if (typeof state === "string") {
+-        const count = Number.isInteger(notices) ? ` (${notices} alerts)` : "";
+-        console.log(`[${new Date().toISOString()}] ${state}${count}`);
+-      } else {
+-        console.error(`[${new Date().toISOString()}] Unexpected response (HTTP ${response.status}).`);
+-      }
+-    } catch (error) {
+-      if (error instanceof Error && error.message.includes("rejected EXPIRY_CRON_SECRET")) throw error;
+-      console.error(`[${new Date().toISOString()}] Could not check the digest. Confirm the app is running. Retrying.`);
+-    }
+-    await wait(checks.seconds * 1000);
+-  }
+-}
+-
+-watch().catch(error => {
+-  console.error(error instanceof Error ? error.message : "Could not start the digest watcher.");
+-  process.exitCode = 1;
+-});
+diff --git a/src/app/(dashboard)/inventory/expiry/expiry-catalog.tsx b/src/app/(dashboard)/inventory/expiry/expiry-catalog.tsx
+new file mode 100644
+index 0000000..582c9fa
+--- /dev/null
++++ b/src/app/(dashboard)/inventory/expiry/expiry-catalog.tsx
+@@ -0,0 +1,155 @@
++"use client";
++
++import { useState, useTransition } from "react";
++import { useRouter, useSearchParams } from "next/navigation";
++import { CalendarPlus, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import {
++  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
++} from "@/components/ui/dropdown-menu";
++import Link from "@/components/ui/feature-link";
++import { SearchInput } from "@/components/ui/search-input";
++import { expiryLevels, formatExpiryCutoff, type lotExpiryStatus } from "@/lib/inventory/expiry";
++import type { Batch } from "@/lib/inventory/ledger-types";
++import { cn } from "@/lib/utils";
++import { tableTheme } from "../_ledger/ui";
++import { CatalogSelect, popupItem, popupSurface } from "../medicines/catalog-fields";
++import motion from "../medicines/catalog-motion.module.css";
++
++const columns = [
++  ["lot", "Lot"], ["expiry", "Expiry"], ["status", "Status"], ["physical", "On hand"],
++  ["saleable", "Saleable"], ["inTransit", "In transit"],
++] as const;
++const pageSize = 20;
++const menuClass = cn(motion.popup, popupSurface, "min-w-52");
++const rowAction = cn(popupItem, "cursor-pointer gap-3 px-3 [&_svg]:size-4 [&_svg]:shrink-0");
++
++type ExpiryLot = Pick<Batch, "id" | "medicine" | "sku" | "lot_number" | "expiry_cutoff" | "physical" | "saleable" | "in_transit"> & {
++  expiry: ReturnType<typeof lotExpiryStatus>;
++};
++
++export function ExpiryCatalog({ lots, warehouses, warehouse }: {
++  lots: ExpiryLot[];
++  warehouses: { value: string; label: string }[];
++  warehouse: string;
++}) {
++  const router = useRouter();
++  const params = useSearchParams();
++  const [page, setPage] = useState(1);
++  const [hidden, setHidden] = useState<string[]>([]);
++  const [updatingWarehouse, updateWarehouse] = useTransition();
++  const q = (params.get("q") ?? "").slice(0, 160);
++  const requestedStatus = params.get("status") ?? "";
++  const status = Object.hasOwn(expiryLevels, requestedStatus) ? requestedStatus : "all";
++  const search = q.trim().toLowerCase();
++  const matching = lots.filter(lot => [lot.medicine, lot.sku, lot.lot_number].some(value => value.toLowerCase().includes(search)));
++  const filtered = matching.filter(lot => status === "all" || lot.expiry.level === status);
++  const visibleColumns = columns.filter(([key]) => !hidden.includes(key));
++  const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize));
++  const current = Math.min(page, lastPage);
++
++  function setFilter(name: "q" | "warehouse" | "status", value: string) {
++    const next = new URLSearchParams(window.location.search);
++    if (!value || (name !== "q" && value === "all")) next.delete(name);
++    else next.set(name, value);
++    const url = next.size ? `?${next}` : window.location.pathname;
++    setPage(1);
++    if (name === "warehouse") updateWarehouse(() => router.replace(url, { scroll: false }));
++    else window.history.replaceState(null, "", url);
++  }
++
++  return <>
++    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
++      {Object.entries(expiryLevels).map(([key, level]) => <section key={key} className="rounded-xl border bg-card p-4">
++        <p className={`inline-block rounded-full px-2 py-1 text-xs font-semibold ${level.tone}`}>{level.label}</p>
++        <p className="mt-2 text-xl font-bold">{matching.filter(lot => lot.expiry.level === key).length}</p>
++      </section>)}
++    </div>
++    <div className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:flex sm:flex-wrap">
++      <SearchInput aria-label="Search expiry lots" className="sm:flex-1 sm:basis-56" placeholder="Search by medicine, SKU, or lot" value={q} maxLength={160}
++        onChange={event => setFilter("q", event.target.value)} />
++      <div className="grid gap-2 min-[570px]:grid-cols-2 sm:flex sm:flex-wrap">
++        <div className="min-w-0 sm:w-44">
++          <CatalogSelect label="Filter by warehouse" value={warehouse} disabled={updatingWarehouse}
++            onChange={value => setFilter("warehouse", value)} items={[{ value: "all", label: "All warehouses" }, ...warehouses]} />
++        </div>
++        <div className="min-w-0 sm:w-48">
++          <CatalogSelect label="Filter by expiry status" value={status} onChange={value => setFilter("status", value)}
++            items={[{ value: "all", label: "All expiry statuses" }, ...Object.entries(expiryLevels).map(([value, item]) => ({ value, label: item.label }))]} />
++        </div>
++      </div>
++      <DropdownMenu>
++        <DropdownMenuTrigger asChild>
++          <Button variant="outline" className="border-border bg-background text-foreground hover:bg-muted"><Columns3 /> Columns</Button>
++        </DropdownMenuTrigger>
++        <DropdownMenuContent align="end" sideOffset={7} className={menuClass}>
++          <DropdownMenuLabel className="mb-1 border-b border-border px-2.5 pb-2 text-xs text-muted-foreground">Visible columns</DropdownMenuLabel>
++          {columns.map(([key, label]) => <DropdownMenuCheckboxItem key={key} className={popupItem} checked={!hidden.includes(key)}
++            onSelect={event => event.preventDefault()}
++            onCheckedChange={checked => setHidden(previous => checked ? previous.filter(column => column !== key) : [...previous, key])}>
++            {label}
++          </DropdownMenuCheckboxItem>)}
++        </DropdownMenuContent>
++      </DropdownMenu>
++    </div>
++    <section className={tableTheme.surface} aria-busy={updatingWarehouse}>
++      <div className={tableTheme.scroll} role="region" aria-label="Expiry results" tabIndex={0}>
++        <table className="w-full whitespace-nowrap text-sm">
++          <thead className={tableTheme.header}><tr>
++            <th scope="col" className="px-4 py-3">Medicine</th>
++            {visibleColumns.map(([key, label]) => <th key={key} scope="col" className="px-4 py-3">{label}</th>)}
++            <th scope="col" className="px-4 py-3 text-right">Actions</th>
++          </tr></thead>
++          <tbody className="divide-y divide-border">
++            {filtered.slice((current - 1) * pageSize, current * pageSize).map(lot => {
++              const href = `/inventory/expiry/${lot.id}`;
++              const cells = {
++                lot: lot.lot_number,
++                expiry: formatExpiryCutoff(lot.expiry_cutoff),
++                status: <span className={cn("rounded-full px-2 py-1 text-xs font-semibold", lot.expiry.tone)}>{lot.expiry.message}</span>,
++                physical: lot.physical,
++                saleable: lot.saleable,
++                inTransit: lot.in_transit,
++              };
++              return <tr key={lot.id} className={tableTheme.row}>
++                <td className="px-4 py-3">
++                  <Link href={href} className="inline-block rounded-lg font-medium transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary">
++                    <span className="block">{lot.medicine}</span>
++                    <span className="block text-xs font-normal text-muted-foreground">{lot.sku}</span>
++                  </Link>
++                </td>
++                {visibleColumns.map(([key]) => <td key={key} className="px-4 py-3">{cells[key]}</td>)}
++                <td className="px-4 py-3 text-right">
++                  <DropdownMenu>
++                    <DropdownMenuTrigger asChild>
++                      <Button size="icon" variant="ghost" aria-label={`Actions for ${lot.medicine}, lot ${lot.lot_number}`} className={tableTheme.trigger}>
++                        <MoreHorizontal />
++                      </Button>
++                    </DropdownMenuTrigger>
++                    <DropdownMenuContent align="end" sideOffset={6} className={menuClass}>
++                      <DropdownMenuLabel className="mb-1 border-b border-border px-2.5 pb-2 text-xs text-muted-foreground">Lot actions</DropdownMenuLabel>
++                      <DropdownMenuItem asChild className={rowAction}><Link href={href}><Eye className="text-primary" /> View lot</Link></DropdownMenuItem>
++                      {Number(lot.physical) > 0 && <DropdownMenuItem asChild className={rowAction}>
++                        <Link href={`/inventory/expiry/assign?lot=${lot.id}`}><CalendarPlus className="text-primary" /> Reassign units</Link>
++                      </DropdownMenuItem>}
++                    </DropdownMenuContent>
++                  </DropdownMenu>
++                </td>
++              </tr>;
++            })}
++            {!filtered.length && <tr><td colSpan={visibleColumns.length + 2} className="px-4 py-8 text-center text-muted-foreground">
++              {lots.length || warehouse !== "all" ? "No lots match your search or filters." : "No dated lots with stock on hand or in transit."}
++            </td></tr>}
++          </tbody>
++        </table>
++      </div>
++      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3">
++        <p className="text-sm text-muted-foreground">{filtered.length} {filtered.length === 1 ? "lot" : "lots"} · Page {current} of {lastPage}</p>
++        <div className="flex gap-1">
++          <Button size="icon" variant="ghost" aria-label="Previous page" disabled={current === 1} onClick={() => setPage(current - 1)}><ChevronLeft /></Button>
++          <Button size="icon" variant="ghost" aria-label="Next page" disabled={current === lastPage} onClick={() => setPage(current + 1)}><ChevronRight /></Button>
++        </div>
++      </div>
++    </section>
++  </>;
++}
+diff --git a/src/app/(dashboard)/inventory/expiry/expiry-filter.tsx b/src/app/(dashboard)/inventory/expiry/expiry-filter.tsx
+deleted file mode 100644
+index 44c5dd2..0000000
+--- a/src/app/(dashboard)/inventory/expiry/expiry-filter.tsx
++++ /dev/null
+@@ -1,11 +0,0 @@
+-"use client";
+-import { useRouter } from "next/navigation";
+-import { expiryLevels } from "@/lib/inventory/expiry";
+-import { CatalogSelect } from "../medicines/catalog-fields";
+-
+-export function ExpiryFilter({status}:{status:string}){
+-  const router=useRouter();
+-  return <div className="max-w-xs"><CatalogSelect label="Expiry status" value={status}
+-    onChange={value=>router.push(value==="all"?"/inventory/expiry":`/inventory/expiry?status=${value}`)}
+-    items={[{value:"all",label:"All expiry statuses"},...Object.entries(expiryLevels).map(([value,item])=>({value,label:item.label}))]}/></div>;
+-}
+diff --git a/src/app/(dashboard)/inventory/expiry/page.tsx b/src/app/(dashboard)/inventory/expiry/page.tsx
+index 81081c2..a56c4f4 100644
+--- a/src/app/(dashboard)/inventory/expiry/page.tsx
++++ b/src/app/(dashboard)/inventory/expiry/page.tsx
+@@ -1,38 +1,26 @@
+-import { readBatches,readWarehouses } from "@/lib/inventory/ledger";
+-import { readExpirySettings } from "@/lib/inventory/notifications";
+-import { formatExpiryCutoff,lotExpiryStatus,expiryLevels } from "@/lib/inventory/expiry";
+-import { requireInventoryProject } from "../_ledger/page-data";
+-import { ActionLink,Header,LedgerTable } from "../_ledger/ui";
+-import { CatalogSelect } from "../medicines/catalog-fields";
+-import { SearchInput } from "@/components/ui/search-input";
+-import { Button } from "@/components/ui/button";
+-import { z } from "zod";
+-
+-export default async function Page({searchParams}:{searchParams:Promise<{status?:string;q?:string;warehouse?:string}>}) {
+-  await requireInventoryProject();
+-  const search=await searchParams;
+-  const warehouse=z.uuid().safeParse(search.warehouse).data;
+-  const q=typeof search.q==="string"?search.q.slice(0,160):"";
+-  const [lots,settings,warehouses]=await Promise.all([readBatches(undefined,undefined,warehouse),readExpirySettings(),readWarehouses()]);
+-  const batches=lots.filter(lot=>(Number(lot.physical)>0||Number(lot.in_transit)>0)&&[lot.medicine,lot.sku,lot.lot_number].some(value=>value.toLowerCase().includes(q.trim().toLowerCase()))).map(lot=>({...lot,expiry:lotExpiryStatus(lot.expiry_cutoff,settings.lead_minutes)}));
+-  const status=typeof search.status==="string"&&Object.hasOwn(expiryLevels,search.status)?search.status:"all";
+-  return <main className="space-y-5">
+-    <Header title="Expiry Management" description="Track dated lots with stock on hand or in transit. Expired lots are excluded from POS." actions={<ActionLink primary href="/inventory/expiry/assign">Assign expiry</ActionLink>}/>
+-    <div className="grid gap-3 grid-cols-2 xl:grid-cols-4">{Object.entries(expiryLevels).map(([key,level])=><section key={key} className="rounded-xl border bg-card p-4">
+-      <p className={`inline-block rounded-full px-2 py-1 text-xs font-semibold ${level.tone}`}>{level.label}</p>
+-      <p className="mt-2 text-xl font-bold">{batches.filter(batch=>batch.expiry.level===key).length}</p>
+-    </section>)}</div>
+-    <form className="flex flex-wrap gap-3 rounded-xl border bg-card p-4">
+-      <SearchInput className="min-w-48 flex-1" name="q" placeholder="Search by medicine, SKU, or lot" defaultValue={q}/>
+-      <CatalogSelect label="Warehouse" name="warehouse" defaultValue={warehouse??"all"} items={[{value:"all",label:"All warehouses"},...warehouses.map(w=>({value:w.id,label:w.name}))]}/>
+-      <CatalogSelect label="Expiry status" name="status" defaultValue={status} items={[{value:"all",label:"All expiry statuses"},...Object.entries(expiryLevels).map(([value,item])=>({value,label:item.label}))]}/>
+-      <Button>Apply filters</Button>
+-    </form>
+-    <LedgerTable title="Batch expiry" columns={["Expiry","Status","Medicine","Lot","On hand","Saleable","In transit","Details"]}
+-      rows={batches.filter(batch=>status==="all"||batch.expiry.level===status).map(batch=>[formatExpiryCutoff(batch.expiry_cutoff),
+-        <span key="status" className={`rounded-full px-2 py-1 text-xs font-semibold ${batch.expiry.tone}`}>{batch.expiry.message}</span>,
+-        batch.medicine,batch.lot_number,batch.physical,batch.saleable,batch.in_transit,
+-        <div key={batch.id} className="flex gap-2"><ActionLink href={`/inventory/expiry/${batch.id}`}>View lot</ActionLink>
+-          {Number(batch.physical)>0&&<ActionLink href={`/inventory/expiry/assign?lot=${batch.id}`}>Reassign units</ActionLink>}</div>])}/>
+-  </main>;
+-}
++import { z } from "zod";
++import { readBatches, readWarehouses } from "@/lib/inventory/ledger";
++import { readExpirySettings } from "@/lib/inventory/notifications";
++import { lotExpiryStatus } from "@/lib/inventory/expiry";
++import { requireInventoryProject } from "../_ledger/page-data";
++import { ActionLink, Header } from "../_ledger/ui";
++import { ExpiryCatalog } from "./expiry-catalog";
++
++export default async function Page({ searchParams }: { searchParams: Promise<{ warehouse?: string }> }) {
++  await requireInventoryProject();
++  const warehouse = z.uuid().safeParse((await searchParams).warehouse).data;
++  const [lots, settings, warehouses] = await Promise.all([
++    readBatches(undefined, undefined, warehouse), readExpirySettings(), readWarehouses(),
++  ]);
++  const available = lots.filter(lot => Number(lot.physical) > 0 || Number(lot.in_transit) > 0)
++    .map(({ id, medicine, sku, lot_number, expiry_cutoff, physical, saleable, in_transit }) => ({
++      id, medicine, sku, lot_number, expiry_cutoff, physical, saleable, in_transit,
++      expiry: lotExpiryStatus(expiry_cutoff, settings.lead_minutes),
++    }));
++  return <main className="space-y-5">
++    <Header title="Expiry Management" description="Track dated lots with stock on hand or in transit. Expired lots are excluded from POS."
++      actions={<ActionLink primary href="/inventory/expiry/assign">Assign expiry</ActionLink>} />
++    <ExpiryCatalog lots={available} warehouse={warehouse ?? "all"}
++      warehouses={warehouses.map(({ id, name, code }) => ({ value: id, label: `${code} · ${name}` }))} />
++  </main>;
++}
+diff --git a/src/app/(dashboard)/layout.tsx b/src/app/(dashboard)/layout.tsx
+index 3327cbe..daa7057 100644
+--- a/src/app/(dashboard)/layout.tsx
++++ b/src/app/(dashboard)/layout.tsx
+@@ -1,5 +1,12 @@
++import ActiveAlertDigests from "@/components/layout/ActiveAlertDigests";
+ import AppLayout from "@/components/layout/AppLayout";
++import { alertMailSettings } from "@/lib/inventory/alert-mail";
+ 
+ export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+-  return <AppLayout>{children}</AppLayout>;
++  const emailConfigured = Boolean(process.env.DATABASE_URL && alertMailSettings()?.sender);
++
++  return <AppLayout>
++    {emailConfigured && <ActiveAlertDigests />}
++    {children}
++  </AppLayout>;
+ }
+diff --git a/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx b/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx
+index 683fb91..b5c60b8 100644
+--- a/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx
++++ b/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx
+@@ -46,12 +46,12 @@ export function ExpirySettingsForm({settings,allowed,stockAllowed,appAllowed,con
+           <label className="grid gap-1 text-xs">Hours<Input name="repeatHours" type="number" min={0} max={168} step={1} defaultValue={Math.floor(settings.repeat_minutes/60)||""}/></label>
+           <label className="grid gap-1 text-xs">Minutes<Input name="repeatMinutes" type="number" min={0} max={59} step={1} defaultValue={settings.repeat_minutes%60||""}/></label>
+         </div>
+-        <p className="text-xs text-muted-foreground">Enter at least 1 minute and up to 168 hours. The scheduled job checks when alerts are due.</p>
++        <p className="text-xs text-muted-foreground">Enter at least 1 minute and up to 168 hours. The dashboard checks for due alerts while it is visible.</p>
+       </fieldset>
+     </div>
+     <p className="text-sm text-muted-foreground">{configured
+-      ? <>Start <code>npm run alerts:watch</code> in a separate terminal for automatic local digests.</>
+-      : "Configure SMTP and the digest secret before starting the alert watcher."}</p>
++      ? "Automatic digest checks run while the dashboard is open and visible."
++      : "Configure SMTP on the server to enable automatic email delivery."}</p>
+     <Button type="submit" disabled={pending}>Save settings</Button>
+     {message&&<p role="status" className="text-sm">{message}</p>}
+   </form>;
+diff --git a/src/app/(dashboard)/settings/notifications/page.tsx b/src/app/(dashboard)/settings/notifications/page.tsx
+index 9bd6704..731ca4a 100644
+--- a/src/app/(dashboard)/settings/notifications/page.tsx
++++ b/src/app/(dashboard)/settings/notifications/page.tsx
+@@ -10,6 +10,6 @@ export default async function Page(){
+   return <main className="max-w-3xl space-y-5"><Header title="Notification Settings" description="Configure expiry and stock alerts."/>
+     <ExpirySettingsForm settings={settings} allowed={featureState("expiry_email_alerts",policies)==="available"}
+       appAllowed={featureState("stock_in_app_alerts",policies)==="available"} stockAllowed={featureState("stock_email_alerts",policies)==="available"}
+-      configured={Boolean(alertMailSettings()?.sender&&(process.env.EXPIRY_CRON_SECRET?.length??0)>=24)}/>
++      configured={Boolean(alertMailSettings()?.sender)}/>
+   </main>;
+ }
+diff --git a/src/app/api/expiry-email/active/route.ts b/src/app/api/expiry-email/active/route.ts
+new file mode 100644
+index 0000000..da0fa71
+--- /dev/null
++++ b/src/app/api/expiry-email/active/route.ts
+@@ -0,0 +1,18 @@
++import { deliverAlertDigest } from "@/lib/inventory/deliver-alert-digest";
++
++export const runtime = "nodejs";
++
++export async function POST(request: Request) {
++  const site = request.headers.get("sec-fetch-site");
++  if (site ? site !== "same-origin" : request.headers.get("origin") !== new URL(request.url).origin) {
++    return new Response(null, { status: 403 });
++  }
++
++  try {
++    const result = await deliverAlertDigest();
++    return new Response(null, { status: result.ok ? 204 : result.status });
++  } catch {
++    console.error("Inventory alert digest check failed.");
++    return new Response(null, { status: 500 });
++  }
++}
+diff --git a/src/app/api/expiry-email/route.ts b/src/app/api/expiry-email/route.ts
+index 357be31..26f07ee 100644
+--- a/src/app/api/expiry-email/route.ts
++++ b/src/app/api/expiry-email/route.ts
+@@ -1,66 +1,17 @@
+-import { randomUUID,timingSafeEqual } from "node:crypto";
+-import { neon } from "@neondatabase/serverless";
+-import nodemailer from "nodemailer";
+-import { featureState,routeFeatureState,type FeaturePolicies } from "@/lib/features/definitions";
+-import { localDay } from "@/lib/business-period";
+-import { readExpiryNotices,readExpirySettings,readStockNotices } from "@/lib/inventory/notifications";
+-import { renderAlertDigest } from "@/lib/inventory/alert-digest";
+-import { alertMailSettings } from "@/lib/inventory/alert-mail";
++import { timingSafeEqual } from "node:crypto";
++import { deliverAlertDigest } from "@/lib/inventory/deliver-alert-digest";
+ 
+-export const runtime="nodejs";
+-export async function POST(request:Request) {
+-  const secret=process.env.EXPIRY_CRON_SECRET;
+-  const supplied=Buffer.from(request.headers.get("authorization")??"");
+-  const expected=Buffer.from(`Bearer ${secret??""}`);
+-  if(!secret||secret.length<24||supplied.length!==expected.length||!timingSafeEqual(supplied,expected))
+-    return new Response(null,{status:401});
+-  const mail=alertMailSettings(),url=process.env.DATABASE_URL;
+-  if(!mail?.sender||!url)return Response.json({state:"missing-email-configuration"},{status:503});
+-  const sql=neon(url),distributor="primary-distributor",connection={sql,distributor};
+-  const [tenant]=await sql`SELECT id,name FROM distributors WHERE code=${distributor}`;
+-  if(!tenant)return Response.json({state:"disabled"});
+-  const flags=await sql`SELECT feature_key,hidden,enabled FROM distributor_feature_flags WHERE distributor_id=${tenant.id} AND (hidden OR NOT enabled)`;
+-  const policies:FeaturePolicies=Object.fromEntries(flags.map(row=>[row.feature_key,{hidden:row.hidden,enabled:row.enabled}]));
+-  const routeAvailable=(path:string)=>routeFeatureState(path,policies)==="available";
+-  const available=(key:string)=>featureState(key,policies)==="available";
+-  if(!routeAvailable("/notifications"))return Response.json({state:"disabled"});
+-  const settings=await readExpirySettings(connection);
+-  if(!settings.recipient)return Response.json({state:"disabled"});
+-  const expiryEnabled=settings.enabled&&available("expiry_email_alerts")&&routeAvailable("/inventory/expiry");
+-  const stockEnabled=settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock");
+-  if(!expiryEnabled&&!stockEnabled)return Response.json({state:"disabled"});
+-  const [expiry,stock]=await Promise.all([
+-    expiryEnabled?readExpiryNotices(settings.lead_minutes,connection):[],
+-    stockEnabled?readStockNotices(settings.repeat_minutes,connection):[],
+-  ]);
+-  const notices=[...expiry,...stock];
+-  const test=new URL(request.url).searchParams.get("test")==="1";
++export const runtime = "nodejs";
++export const dynamic = "force-dynamic";
+ 
+-  const {sender,options}=mail;
+-  async function sendDigest(){
+-    const transport=typeof options==="string"?nodemailer.createTransport(options):nodemailer.createTransport(options);
+-    const digest=renderAlertDigest({workspace:String(tenant.name),date:localDay(),notices,test});
+-    await transport.sendMail({from:sender,to:settings.recipient,...digest});
+-  }
++function authorized(request: Request, secret: string | undefined) {
++  if (!secret || secret.length < 24) return false;
++  const supplied = Buffer.from(request.headers.get("authorization") ?? "");
++  const expected = Buffer.from(`Bearer ${secret}`);
++  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
++}
+ 
+-  if(test){
+-    try{
+-      await sendDigest();
+-      return Response.json({state:"test-sent",notices:notices.length});
+-    }catch{return Response.json({state:"delivery-unconfirmed"},{status:502});}
+-  }
+-  if(!notices.length)return Response.json({state:"no-alerts"});
+-  const attempt=randomUUID();
+-  const [claimed]=await sql`INSERT INTO workspace_alert_email_attempts(distributor_id,attempt,attempted_at)
+-    VALUES(${tenant.id},${attempt},now()) ON CONFLICT(distributor_id) DO UPDATE
+-    SET attempt=excluded.attempt,attempted_at=excluded.attempted_at,delivered_at=NULL
+-    WHERE workspace_alert_email_attempts.attempted_at<=now()-make_interval(mins=>${settings.repeat_minutes}::int) RETURNING attempt`;
+-  if(!claimed)return Response.json({state:"already-attempted"});
+-  try{
+-    await sendDigest();
+-    await sql`UPDATE workspace_alert_email_attempts SET delivered_at=now() WHERE distributor_id=${tenant.id} AND attempt=${attempt}`;
+-    return Response.json({state:"sent",notices:notices.length});
+-  }catch{
+-    return Response.json({state:"delivery-unconfirmed"},{status:502});
+-  }
++export async function POST(request: Request) {
++  if (!authorized(request, process.env.EXPIRY_CRON_SECRET)) return new Response(null, { status: 401 });
++  return deliverAlertDigest(new URL(request.url).searchParams.get("test") === "1");
+ }
+diff --git a/src/components/layout/ActiveAlertDigests.tsx b/src/components/layout/ActiveAlertDigests.tsx
+new file mode 100644
+index 0000000..a3fadf9
+--- /dev/null
++++ b/src/components/layout/ActiveAlertDigests.tsx
+@@ -0,0 +1,36 @@
++"use client";
++
++import { useEffect, useRef } from "react";
++
++export default function ActiveAlertDigests() {
++  const pending = useRef(false);
++
++  useEffect(() => {
++
++    async function check() {
++      if (pending.current || document.visibilityState !== "visible" || !navigator.onLine) return;
++
++      pending.current = true;
++      try {
++        await fetch("/api/expiry-email/active", { method: "POST" });
++      } catch {
++        // Retry on the next visible check or when the browser reconnects.
++      } finally {
++        pending.current = false;
++      }
++    }
++
++    const interval = window.setInterval(check, 30_000);
++    document.addEventListener("visibilitychange", check);
++    window.addEventListener("online", check);
++    void check();
++
++    return () => {
++      window.clearInterval(interval);
++      document.removeEventListener("visibilitychange", check);
++      window.removeEventListener("online", check);
++    };
++  }, []);
++
++  return null;
++}
+diff --git a/src/lib/inventory/deliver-alert-digest.ts b/src/lib/inventory/deliver-alert-digest.ts
+new file mode 100644
+index 0000000..d8955e3
+--- /dev/null
++++ b/src/lib/inventory/deliver-alert-digest.ts
+@@ -0,0 +1,67 @@
++import "server-only";
++
++import { randomUUID } from "node:crypto";
++import { neon } from "@neondatabase/serverless";
++import nodemailer from "nodemailer";
++import { featureState,routeFeatureState,type FeaturePolicies } from "@/lib/features/definitions";
++import { localDay } from "@/lib/business-period";
++import { readExpiryNotices,readExpirySettings,readStockNotices } from "@/lib/inventory/notifications";
++import { renderAlertDigest } from "@/lib/inventory/alert-digest";
++import { alertMailSettings } from "@/lib/inventory/alert-mail";
++
++export async function deliverAlertDigest(test = false) {
++  const mail=alertMailSettings(),url=process.env.DATABASE_URL;
++  if(!mail?.sender||!url)return Response.json({state:"missing-email-configuration"},{status:503});
++  const sql=neon(url),distributor="primary-distributor",connection={sql,distributor};
++  const [tenant]=await sql`SELECT id,name FROM distributors WHERE code=${distributor}`;
++  if(!tenant)return Response.json({state:"disabled"});
++  const flags=await sql`SELECT feature_key,hidden,enabled FROM distributor_feature_flags WHERE distributor_id=${tenant.id} AND (hidden OR NOT enabled)`;
++  const policies:FeaturePolicies=Object.fromEntries(flags.map(row=>[row.feature_key,{hidden:row.hidden,enabled:row.enabled}]));
++  const routeAvailable=(path:string)=>routeFeatureState(path,policies)==="available";
++  const available=(key:string)=>featureState(key,policies)==="available";
++  if(!routeAvailable("/notifications"))return Response.json({state:"disabled"});
++  const settings=await readExpirySettings(connection);
++  if(!settings.recipient)return Response.json({state:"disabled"});
++  const expiryEnabled=settings.enabled&&available("expiry_email_alerts")&&routeAvailable("/inventory/expiry");
++  const stockEnabled=settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock");
++  if(!expiryEnabled&&!stockEnabled)return Response.json({state:"disabled"});
++  if (!test) {
++    const [recent] = await sql`SELECT 1 FROM workspace_alert_email_attempts
++      WHERE distributor_id=${tenant.id}
++      AND attempted_at>now()-make_interval(mins=>${settings.repeat_minutes}::int)`;
++    if (recent) return Response.json({state:"already-attempted"});
++  }
++  const [expiry,stock]=await Promise.all([
++    expiryEnabled?readExpiryNotices(settings.lead_minutes,connection):[],
++    stockEnabled?readStockNotices(settings.repeat_minutes,connection):[],
++  ]);
++  const notices=[...expiry,...stock];
++
++  const {sender,options}=mail;
++  async function sendDigest(){
++    const transport=typeof options==="string"?nodemailer.createTransport(options):nodemailer.createTransport(options);
++    const digest=renderAlertDigest({workspace:String(tenant.name),date:localDay(),notices,test});
++    await transport.sendMail({from:sender,to:settings.recipient,...digest});
++  }
++
++  if(test){
++    try{
++      await sendDigest();
++      return Response.json({state:"test-sent",notices:notices.length});
++    }catch{return Response.json({state:"delivery-unconfirmed"},{status:502});}
++  }
++  if(!notices.length)return Response.json({state:"no-alerts"});
++  const attempt=randomUUID();
++  const [claimed]=await sql`INSERT INTO workspace_alert_email_attempts(distributor_id,attempt,attempted_at)
++    VALUES(${tenant.id},${attempt},now()) ON CONFLICT(distributor_id) DO UPDATE
++    SET attempt=excluded.attempt,attempted_at=excluded.attempted_at,delivered_at=NULL
++    WHERE workspace_alert_email_attempts.attempted_at<=now()-make_interval(mins=>${settings.repeat_minutes}::int) RETURNING attempt`;
++  if(!claimed)return Response.json({state:"already-attempted"});
++  try{
++    await sendDigest();
++    await sql`UPDATE workspace_alert_email_attempts SET delivered_at=now() WHERE distributor_id=${tenant.id} AND attempt=${attempt}`;
++    return Response.json({state:"sent",notices:notices.length});
++  }catch{
++    return Response.json({state:"delivery-unconfirmed"},{status:502});
++  }
++}

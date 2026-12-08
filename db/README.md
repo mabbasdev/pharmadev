@@ -126,17 +126,17 @@ Sales, Purchase, Customer and Inventory reports export PDF and XLSX for the sele
 
 Expiry alerts use the dated-lot inventory, including quantities in transit. In **Settings → Notifications**, enter the recipient and lead days and enable the digest. Super Admin can turn off **Expiry alert emails** under Notifications. The workspace bell and notifications page use the same saved read status.
 
-Migration 014 expands the expiry email job to include stock alerts and configurable intervals. Keep mail credentials and the cron secret server-side.
+Migration 014 expands the expiry email job to include stock alerts and configurable intervals. Keep mail credentials and the optional manual test secret server-side.
 
 ### Migration 014 — Lot expiry, stock alerts, sales reports and customer audit
 
 Apply `db/migrations/014_expiry_stock_sales_profiles.sql` after migration 013, before starting the updated app. Date-only lots stay valid through the end of their existing expiry date in Pakistan time. Adding a time sets an exact cutoff. Unbatched inventory has no lot expiry.
 
-Set the recipient and alert intervals in **Settings → Notifications**. For local development, start the app with `npm run dev`, then run `npm run alerts:watch` in a second terminal from the same directory. The watcher reads `.env.local` and checks for a due digest every 30 seconds. Keep both terminals running. For a different dev port, pass the app origin with `npm run alerts:watch -- http://localhost:3001`.
+Set the recipient and repeat interval in **Settings → Notifications**. Configure the database and SMTP and start with `npm run dev`. The dashboard checks for due expiry and stock digests when a visible tab opens or returns to the foreground, then about every 30 seconds while it stays visible. When all dashboard tabs are hidden or closed, checks resume on the next dashboard visit. PostgreSQL enforces the saved repeat interval across tabs and browsers.
 
-For a hosted workspace, configure an external scheduler to send an HTTPS **POST** to `/api/expiry-email` with the header `Authorization: Bearer <EXPIRY_CRON_SECRET>` and no test query parameter. Set the scheduler cadence to the shortest alert interval you need. The job sends enabled alert types and uses the workspace interval to determine when another digest is due.
+On Vercel, set the database and SMTP variables for the deployment. The same dashboard requests run the digest check during use. The SMTP credentials stay server-side. Existing production access restrictions on the inventory and settings screens still apply.
 
-Both test and scheduled emails include HTML and plain text. Set optional `ALERT_EMAIL_BRAND_NAME`, `ALERT_EMAIL_SUBJECT`, and `ALERT_EMAIL_ACCENT` (six-digit hex, such as `#b6df48`) in the server environment to customize the template. Set `APP_PUBLIC_URL` to the HTTPS origin recipients can open and restart the app after changing environment variables.
+Both test and automatic emails include HTML and plain text. Set optional `ALERT_EMAIL_BRAND_NAME`, `ALERT_EMAIL_SUBJECT`, and `ALERT_EMAIL_ACCENT` (six-digit hex, such as `#b6df48`) in the server environment to customize the template. Set `APP_PUBLIC_URL` to the HTTPS origin recipients can open and restart the app after changing environment variables.
 
 Set `APP_PUBLIC_URL` to the app origin when using a reverse proxy so exported references point to the public deployment. New statement links can be copied again after a refresh. Use a stable, random, server-only `STATEMENT_LINK_SECRET` before generating them if you expect to rotate database credentials. Previously generated statement links remain valid until expiry or revocation and must be replaced once for the profile to recover the URL.
 
@@ -146,7 +146,7 @@ Apply `db/migrations/015_purchase_workflow_expiry_assignment.sql` after migratio
 
 Use **Expiry Management → Assign expiry** to move selected units into dated lots. Assignment preserves stock totals and unit costs, and it retains the original supplier receipt for later returns.
 
-To send a one-off test email, save an alert recipient and enable at least one email alert in Settings. Run `curl -sS -X POST "http://localhost:3000/api/expiry-email?test=1" -H "Authorization: Bearer YOUR_EXPIRY_CRON_SECRET"`. A successful response reports `test-sent`. This sends to the saved recipient and leaves the scheduled digest interval untouched.
+To send a one-off test email, save an alert recipient and enable at least one email alert in Settings. Run `curl -sS -X POST "http://localhost:3000/api/expiry-email?test=1" -H "Authorization: Bearer YOUR_EXPIRY_CRON_SECRET"`. A successful response reports `test-sent`. This sends to the saved recipient and leaves the automatic digest interval untouched.
 
 ### Migration 016 - Purchase documents and balances
 

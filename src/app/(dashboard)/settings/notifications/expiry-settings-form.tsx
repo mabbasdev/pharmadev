@@ -46,12 +46,12 @@ export function ExpirySettingsForm({settings,allowed,stockAllowed,appAllowed,con
           <label className="grid gap-1 text-xs">Hours<Input name="repeatHours" type="number" min={0} max={168} step={1} defaultValue={Math.floor(settings.repeat_minutes/60)||""}/></label>
           <label className="grid gap-1 text-xs">Minutes<Input name="repeatMinutes" type="number" min={0} max={59} step={1} defaultValue={settings.repeat_minutes%60||""}/></label>
         </div>
-        <p className="text-xs text-muted-foreground">Enter at least 1 minute and up to 168 hours. The scheduled job checks when alerts are due.</p>
+        <p className="text-xs text-muted-foreground">Enter at least 1 minute and up to 168 hours. The dashboard checks for due alerts while it is visible.</p>
       </fieldset>
     </div>
     <p className="text-sm text-muted-foreground">{configured
-      ? <>Start <code>npm run alerts:watch</code> in a separate terminal for automatic local digests.</>
-      : "Configure SMTP and the digest secret before starting the alert watcher."}</p>
+      ? "Automatic digest checks run while the dashboard is open and visible."
+      : "Configure SMTP on the server to enable automatic email delivery."}</p>
     <Button type="submit" disabled={pending}>Save settings</Button>
     {message&&<p role="status" className="text-sm">{message}</p>}
   </form>;

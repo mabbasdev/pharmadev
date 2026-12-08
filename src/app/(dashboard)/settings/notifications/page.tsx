@@ -10,6 +10,6 @@ export default async function Page(){
   return <main className="max-w-3xl space-y-5"><Header title="Notification Settings" description="Configure expiry and stock alerts."/>
     <ExpirySettingsForm settings={settings} allowed={featureState("expiry_email_alerts",policies)==="available"}
       appAllowed={featureState("stock_in_app_alerts",policies)==="available"} stockAllowed={featureState("stock_email_alerts",policies)==="available"}
-      configured={Boolean(alertMailSettings()?.sender&&(process.env.EXPIRY_CRON_SECRET?.length??0)>=24)}/>
+      configured={Boolean(alertMailSettings()?.sender)}/>
   </main>;
 }
