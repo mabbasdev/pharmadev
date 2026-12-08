@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import WorkspaceSync from "./WorkspaceSync";
 import AppSidebar from "./AppSidebar";
 import AppHeader from "./AppHeader";
 import MobileSidebar from "./MobileSidebar";
@@ -22,6 +23,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   },[]);
   return (
     <div className="min-h-screen bg-soft-bg">
+      <WorkspaceSync/>
       {/* Skip to content — accessibility & SEO */}
       <a href="#main-content" className="skip-link print:hidden">
         Skip to main content

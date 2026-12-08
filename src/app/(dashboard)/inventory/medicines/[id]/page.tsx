@@ -31,7 +31,7 @@ export default async function MedicineDetailPage({ params }: { params: Promise<{
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild><Link href={`${catalogPath}/${id}/edit`}><Pencil /> Edit Medicine</Link></Button>
-          <Button asChild variant="outline"><Link href={`/inventory/batches?medicine=${id}`}>View batches</Link></Button>
+          <Button asChild variant="outline"><Link href={`/inventory/batches?medicine=${id}`}>View lots</Link></Button>
           <Button asChild variant="outline"><a href="#supply">Supply and costs</a></Button>
           <DeleteMedicineButton medicine={{ id, name: medicine.name }} />
         </div>

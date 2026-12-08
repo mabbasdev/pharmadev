@@ -3,6 +3,7 @@ import { useRef,useState } from "react";
 import { toast } from "sonner";
 import { formatCurrency } from "@/lib/utils";
 import { Plus,Trash2 } from "lucide-react";
+import { localDay } from "@/lib/business-period";
 import { ReportDatePicker } from "@/components/ui/report-date-picker";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
@@ -55,7 +56,7 @@ export function AssignExpiryForm({warehouses,layers,initial,currency}:{currency:
           {layer&&<p className="text-sm text-muted-foreground">Original document {layer.origin_reference||layer.origin_id.slice(0,8)} · {layer.origin_supplier??"Stock source"} · {layer.unit_cost===null?"Unknown unit cost":`${formatCurrency(layer.unit_cost,currency)} per unit`}</p>}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Units"><input className={inputStyle} name={`quantity-${row.key}`} type="number" min={1} max={layer?.quantity} required/></Field>
-            <Field label="Expiry date"><ReportDatePicker name={`expiry-${row.key}`} label="Expiry date" initial=""/></Field>
+            <Field label="Expiry date"><ReportDatePicker name={`expiry-${row.key}`} label="Expiry date" initial="" minDate={localDay()}/></Field>
             <Field label="Expiry time (PKT)"><input className={inputStyle} name={`time-${row.key}`} type="time"/></Field>
             <Field label="New lot label (optional)"><input className={inputStyle} name={`lot-${row.key}`} maxLength={80}/></Field>
           </div>

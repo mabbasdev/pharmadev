@@ -14,7 +14,7 @@ export default async function Page({params}:{params:Promise<{id:string}>}){
   if(!group) notFound();
   const money=(n:string|null)=>n===null?"—":formatCurrency(n,project.currency);
   return <main className="space-y-5"><Header title={group.name} description={group.group_code??""} actions={<>
-    <ActionLink href="/inventory/batches">Back to batches</ActionLink><ActionLink href={`/inventory/batches/${id}/edit`}>Edit batch</ActionLink>
+    <ActionLink href="/inventory/batches?view=lists">Back to batches</ActionLink><ActionLink href={`/inventory/batches/${id}/edit`}>Edit batch</ActionLink>
     <ActionLink href={`/inventory/transfers/new?group=${id}`}>Ship batch</ActionLink>
     <ActionLink href={`/purchases/orders/new?group=${id}`} primary>Create order</ActionLink></>}/>
     <LedgerTable title="Batch medicines" columns={["Medicine","Quantity","Price per unit","Line total"]} rows={group.items.map(i=>{

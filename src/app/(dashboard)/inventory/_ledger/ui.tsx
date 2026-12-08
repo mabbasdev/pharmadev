@@ -39,7 +39,7 @@ export function LedgerTable({ title, columns, rows }: { title: string; columns: 
     </table>
   </div>;
 }
-export const movementLabels: Record<string, string> = { purchase_return:"Purchase return",expiry_assignment:"Expiry reassignment", receipt: "Receipt", adjustment: "Adjustment", dispatch: "Transfer dispatch", transfer_receipt: "Transfer received", transfer_return: "Transfer returned", sale: "Sale", stock_count: "Stock count", sale_reversal: "Sale reversal" };
+export const movementLabels: Record<string, string> = { purchase_return:"Purchase return",expiry_assignment:"Expiry reassignment",lot_movement:"Whole-lot movement", receipt: "Receipt", adjustment: "Adjustment", dispatch: "Transfer dispatch", transfer_receipt: "Transfer received", transfer_return: "Transfer returned", sale: "Sale", stock_count: "Stock count", sale_reversal: "Sale reversal" };
 export function MovementTable({ rows }: { rows: Movement[] }) {
   const hasLot=rows.some(r=>r.lot);
   const hasGroup=rows.some(r=>r.group_code);

@@ -37,7 +37,7 @@ const breadcrumbMap: Record<string, string> = {
   categories: "Categories",
   brands: "Brands",
   units: "Units",
-  batches: "Batches",
+  batches: "Lot Management",
   stock: "Stock Levels",
   expiry: "Expiry Management",
   adjustments: "Stock Adjustments",

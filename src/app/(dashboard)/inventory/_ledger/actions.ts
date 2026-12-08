@@ -22,7 +22,7 @@ const groupFields = z.object({ version:z.string().max(80).nullable(), name:z.str
   code:z.string().regex(/^[A-Za-z0-9-]{1,32}$/).nullable(), items:z.array(priced).min(1).max(100).refine(uniqueItems) });
 const archiveGroup = z.object({archive:z.literal(true),version:z.string().min(1).max(80)});
 const cart = z.object({
-  warehouseId: id, items: z.array(item.extend({ discount: percent })).min(1).max(100),
+  warehouseId: id, items: z.array(item.extend({ discount: percent, unitPrice: money.optional(), rememberPrice: z.literal(true).optional() }).refine(i=>!i.rememberPrice||i.unitPrice!==undefined)).min(1).max(100),
   discount: percent, taxRate: percent, customerId:id.nullable().optional(),
 });
 const documents = {
@@ -53,7 +53,7 @@ const entities = {
     sourceKind:z.enum(["group","template"]).nullable(), supplierId:id, reference, orderedOn:z.iso.date().optional(), items:z.array(priced).max(100).refine(uniqueItems) })
     .refine(d=>d.templateId ? !!d.sourceKind && !!d.sourceVersion : d.items.length>0) },
   group: {path:"/inventory/batches",schema:z.union([groupFields,archiveGroup])},
-  batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), expiresOn:z.iso.date().optional(), expiresTime:z.iso.time({precision:-1}).nullable().optional(), held: z.boolean(), notes: z.string().trim().max(1000), sellingPrice: money.nullable() }) },
+  batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), expiresOn:z.iso.date().optional(), expiresTime:z.iso.time({precision:-1}).nullable().optional(), held: z.boolean(), notes: z.string().trim().max(1000), lotNumber:z.string().trim().min(1).max(80).optional(), sellingPrice: money.nullable() }) },
   warehouse: { path: "/inventory/warehouses", schema: z.object({ version: z.string().max(80).nullable(), active: z.boolean(), name: z.string().trim().min(1).max(120), code: z.string().regex(/^[A-Za-z0-9-]{1,32}$/), location: z.string().trim().max(240) }) },
   template: { path: "/inventory/templates", schema:z.union([groupFields,archiveGroup]) },
 } as const;

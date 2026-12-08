@@ -9,7 +9,7 @@ import { localDay,shiftDay } from "@/lib/business-period";
 const dayFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"short",day:"numeric",timeZone:"UTC"});
 const monthFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"long",timeZone:"UTC"});
 
-export function ReportDatePicker({id,name,label,initial,optional=false}:{id?:string;name:string;label:string;initial:string;optional?:boolean}) {
+export function ReportDatePicker({id,name,label,initial,optional=false,minDate}:{id?:string;name:string;label:string;initial:string;optional?:boolean;minDate?:string}) {
   const [value,setValue]=useState(initial);
   const [month,setMonth]=useState((initial||localDay()).slice(0,7));
   const [open,setOpen]=useState(false);
@@ -33,8 +33,9 @@ export function ReportDatePicker({id,name,label,initial,optional=false}:{id?:str
           {["Mo","Tu","We","Th","Fr","Sa","Su"].map(day=><span key={day} className="py-1 text-xs text-muted-foreground">{day}</span>)}
           {Array.from({length:42},(_,index)=>{
             const day=shiftDay(start,index);
-            return <button type="button" key={day} disabled={!day.startsWith(month)} aria-label={dayFormat.format(new Date(day+"T00:00:00Z"))}
-              aria-pressed={value===day} className={cn("grid h-8 place-items-center rounded-md text-sm text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:invisible",value===day&&"bg-primary font-bold !text-primary-foreground hover:bg-primary")}
+            const outsideMonth=!day.startsWith(month);
+            return <button type="button" key={day} disabled={outsideMonth||!!minDate&&day<minDate} aria-label={dayFormat.format(new Date(day+"T00:00:00Z"))}
+              aria-pressed={value===day} className={cn("grid h-8 place-items-center rounded-md text-sm text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",outsideMonth&&"invisible",value===day&&"bg-primary font-bold !text-primary-foreground hover:bg-primary")}
               onClick={()=>{setValue(day);setOpen(false);}}>{Number(day.slice(-2))}</button>;
           })}
         </div>

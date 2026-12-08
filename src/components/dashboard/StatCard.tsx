@@ -1,11 +1,13 @@
 import { cn } from "@/lib/utils";
 import { TrendingUp, TrendingDown, Minus } from "lucide-react";
+import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 
 interface StatCardProps {
   title: string;
   value: string | number;
   detail?: string;
+  footer?: ReactNode;
   icon: LucideIcon;
   change?: number;
   changeLabel?: string;
@@ -17,6 +19,7 @@ export default function StatCard({
   title,
   value,
   detail,
+  footer,
   icon: Icon,
   change,
   changeLabel = "vs last month",
@@ -28,7 +31,7 @@ export default function StatCard({
   const isNeutral = !change || change === 0;
 
   return (
-    <div className="bg-card rounded-xl border border-border p-5 hover:shadow-sm transition-shadow">
+    <div className="flex h-full flex-col bg-card rounded-xl border border-border p-5">
       <div className="flex items-start justify-between">
         <div className="flex-1">
           <p className="text-sm font-medium text-muted-foreground">{title}</p>
@@ -44,6 +47,7 @@ export default function StatCard({
         </div>
       </div>
       {detail&&<p className="mt-2 text-xs text-muted-foreground">{detail}</p>}
+      {footer&&<div className="mt-auto pt-3">{footer}</div>}
       {change !== undefined && (
         <div className="flex items-center gap-1.5 mt-3">
           {isPositive && (

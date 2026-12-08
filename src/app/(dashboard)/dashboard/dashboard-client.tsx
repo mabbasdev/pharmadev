@@ -129,14 +129,16 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
       <QuickActions />
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 auto-rows-fr gap-4">
         {statCards.filter(({path})=>access(path)!=="hidden").map(card=>{
           if(access(card.path)==="disabled")return <RestrictedCard key={card.title} title={card.title}/>;
-          const summary=<StatCard title={card.title} detail={card.detail}
+          return <StatCard key={card.title} title={card.title} detail={card.detail}
+            footer={<Link className="text-sm font-medium text-primary hover:underline" href={card.href??card.path}>
+              <span className="sr-only">{card.title} · </span>{card.href?.includes("status=pending")?"View pending purchases":"View details"}
+            </Link>}
             value={financial[card.title]!==undefined?formatCurrency(Number(financial[card.title])):catalogCounts[card.title]?.toLocaleString("en")??"—"}
             icon={card.icon} iconBg={card.iconBg} iconColor={card.iconColor}/>;
-          return card.href?<Link key={card.title} href={card.href} className="rounded-xl focus-visible:outline focus-visible:outline-primary">{summary}</Link>:
-            <div key={card.title}>{summary}</div>;
+
         })}
       </div>
 

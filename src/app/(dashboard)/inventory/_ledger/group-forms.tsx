@@ -86,7 +86,7 @@ export function GroupEditor({kind,list,medicines}:{kind:"group"|"template";list?
       const result=await saveInventoryEntity(kind,list?.id??id,{
         name:values(form,"name"),code:kind==="group" ? values(form,"code") : null,version:list?.version??null,items:formItems(form),
       });
-      return {error:result.error,next:kind==="group"?"/inventory/batches":"/inventory/templates"};
+      return {error:result.error,next:kind==="group"?"/inventory/batches?view=lists":"/inventory/templates"};
     });
   }
   return <form className={panelStyle} onSubmit={save}>

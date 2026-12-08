@@ -1,5 +1,6 @@
 "use client";
 
+import { publishWorkspaceChange } from "@/lib/workspace-sync";
 import { ReportDatePicker } from "@/components/ui/report-date-picker";
 import { MedicinePicker } from "./medicine-picker";
 import { CatalogSelect } from "../medicines/catalog-fields";
@@ -35,6 +36,7 @@ export function usePosting() {
         const result = await run(id);
         if (result.error) { if (!result.uncertain) request.current=null; setError(result.error); return; }
         request.current=null;
+        publishWorkspaceChange();
         if(result.next===pathname)router.refresh();
         else router.push(result.next);
       } catch { setError("Could not confirm the save. Retry with the same form values."); }
@@ -231,7 +233,7 @@ export function EntityForm({ kind, batch, warehouse, template, medicines = [] }:
     submit(async id => {
       const key = old?.id ?? id;
       const payload = kind==="batch" ? {
-        sellingPrice:val(data,"sellingPrice") || null, held: data.has("held"), notes:val(data,"notes"), version:batch?.version, expiresOn:val(data,"expiresOn"),expiresTime:val(data,"expiresTime")||null,
+        sellingPrice:val(data,"sellingPrice") || null, held: data.has("held"), notes:val(data,"notes"), lotNumber:val(data,"lotNumber"), version:batch?.version, expiresOn:val(data,"expiresOn"),expiresTime:val(data,"expiresTime")||null,
       } : kind==="warehouse" ? {
         version:warehouse?.version ?? null, code:val(data,"code"), name:val(data,"name"), location:val(data,"location"), active:data.has("active"),
       } : {
@@ -243,9 +245,10 @@ export function EntityForm({ kind, batch, warehouse, template, medicines = [] }:
   }
   return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
     {kind==="batch" ? <>
-      <Field label="Expiry date (PKT)"><input name="expiresOn" className={inputStyle} type="date" defaultValue={batch?.expires_on} required/></Field>
+      <Field label="Lot number"><input name="lotNumber" className={inputStyle} defaultValue={batch?.lot_number} maxLength={80} required/></Field>
+      <Field label="Expiry date (PKT)"><ReportDatePicker name="expiresOn" label="Expiry date" initial={batch?.expires_on??localDay()} minDate={localDay()}/></Field>
       <Field label="Expiry time (PKT, optional)"><input name="expiresTime" className={inputStyle} type="time" defaultValue={batch?.expires_time?.slice(0,5)}/></Field>
-      <Field label="Batch selling price (leave blank for catalog price)"><input name="sellingPrice" className={inputStyle} defaultValue={batch?.selling_price ?? ""} type="number" min={0} step="0.0001"/></Field>
+      <Field label="Lot selling price (leave blank for catalog price)"><input name="sellingPrice" className={inputStyle} defaultValue={batch?.selling_price ?? ""} type="number" min={0} step="0.0001"/></Field>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="held" defaultChecked={batch?.held}/> Hold or recall this lot across all warehouses</label>
       <Field label="Notes"><textarea name="notes" className="min-h-24 rounded-lg border border-border bg-background p-3" maxLength={1000} defaultValue={batch?.notes}/></Field>
     </> : <>

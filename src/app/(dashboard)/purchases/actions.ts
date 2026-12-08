@@ -53,6 +53,14 @@ export async function savePurchaseReturn(request:string,raw:unknown){
       ${JSON.stringify(entry.lines)}::jsonb,${entry.disposition??null},${entry.orderVersion??null}::timestamptz)`;
   });
 }
+export async function restoreOrder(raw:unknown){
+  const data=z.object({id,version:z.string().min(1).max(80)}).safeParse(raw);
+  if(!data.success)return {error:"Select a valid closed order."};
+  return write("/purchases/orders",async({sql,distributor})=>{
+    await sql`SELECT restore_purchase_order(${distributor},${data.data.id},${data.data.version}::timestamptz)`;
+  });
+}
+
 export async function saveOrderChange(raw:unknown){
   const data=order.safeParse(raw);
   if(!data.success)return {error:"Check the required fields and use each medicine once."};

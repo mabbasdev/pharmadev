@@ -13,6 +13,8 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { publishWorkspaceChange } from "@/lib/workspace-sync";
 import { Label } from "@/components/ui/label";
 import {
   ShoppingCart, Plus, Minus, Trash2, X, CreditCard, Banknote,
@@ -30,6 +32,8 @@ interface CartItem {
   batch: string;
   image: string;
   discount: number;
+  unitPrice?: string;
+  rememberPrice?: boolean;
 }
 
 export interface PosMedicine {
@@ -260,7 +264,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const removeFromCart = (id: string) => setCart(cart.filter((c) => c.id !== id));
   const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setTaxRate(0); setPrevious({}); setCustomer(null); setReview(null); retry.current=null; };
 
-  const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
+  const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount,...(i.unitPrice?{unitPrice:i.unitPrice,...(i.rememberPrice?{rememberPrice:true as const}:{})}:{})})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
   const signature=JSON.stringify(draft);
   const quote=signature===review?.signature ? review.quote : null;
   const subtotal=quote?.lines.reduce((sum,line)=>sum+Number(line.unitPrice)*line.quantity,0)??0;
@@ -294,6 +298,10 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     inFlight.current=true;
     setBusy(true);
     try {
+      if(cart.some(item=>item.unitPrice&&!/^\d{1,10}(\.\d{1,4})?$/.test(item.unitPrice))){
+        toast.error("Enter a valid unit selling price, or clear the price override.");
+        return;
+      }
       const response=await quoteSale(draft);
       if (!response.quote) { toast.error(response.error); return; }
       setReview({quote:response.quote,signature});
@@ -321,6 +329,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
       if (!result.posted && result.uncertain) { toast.error(result.error); return; }
       if (!result.posted) { retry.current=null; setReview(null); setShowCheckout(false); setPrevious({}); toast.error(result.error); return; }
       clearCart();
+      publishWorkspaceChange();
       toast.success("Sale posted.");
       if (access("/sales/invoices")==="available") router.push(`/sales/invoices/${result.posted.id}/receipt`);
       else if (access("/sales/all")==="available") router.push(`/sales/all/${result.posted.id}/receipt`);
@@ -543,7 +552,22 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">{formatCurrency(item.price)} each &middot; {item.batch}</p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">{formatCurrency(item.price)} catalog price &middot; {item.batch}</p>
+
+                    <div className="mt-3 grid gap-2">
+                      <label className="grid gap-1 text-xs">Override unit selling price
+                        <Input type="text" inputMode="decimal" placeholder="Use allocated stock price"
+                          value={item.unitPrice??""} onChange={event=>{
+                            const value=event.target.value;
+                            if(/^\d{0,10}(\.\d{0,4})?$/.test(value))setCart(items=>items.map(i=>i.id===item.id?{...i,unitPrice:value,rememberPrice:!!value&&i.rememberPrice}:i));
+                          }}/>
+                      </label>
+                      <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                        <Checkbox checked={item.rememberPrice??false} disabled={!item.unitPrice}
+                          onCheckedChange={checked=>setCart(items=>items.map(i=>i.id===item.id?{...i,rememberPrice:checked===true}:i))}/>
+                        Save for allocated lots or the catalog if untracked stock is used
+                      </label>
+                    </div>
 
                     {/* Quantity & Price Row */}
                     <div className="flex items-center justify-between mt-2">
@@ -563,7 +587,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                         </button>
                       </div>
                       <p className="text-sm font-bold text-foreground">
-                        {formatCurrency(item.price * item.quantity * (1 - item.discount / 100))}
+                        {formatCurrency(Number(item.unitPrice || item.price) * item.quantity * (1 - item.discount / 100))}
                       </p>
                     </div>
                   </div>
@@ -597,6 +621,12 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 
         {paying && <section aria-label="Payment" className="space-y-4 p-4 sm:p-5">
           <div><h2 className="text-base font-bold">Payment</h2><p className="text-sm text-muted-foreground">{customer?.name || "Walk-in customer"} · {totalItems} units</p></div>
+          <details className="rounded-xl border bg-background p-3 text-sm">
+            <summary className="cursor-pointer font-medium">Allocated stock and unit prices</summary>
+            <ul className="mt-2 divide-y">{quote.lines.map(line=><li key={line.layerId} className="flex justify-between gap-2 py-2">
+              <span>{line.name} · {line.lot||"Untracked lot"}</span><span>{line.quantity} × {formatCurrency(Number(line.unitPrice))}</span>
+            </li>)}</ul>
+          </details>
           <dl className="space-y-2 rounded-xl border bg-background p-3 text-sm">
             <div className="flex justify-between"><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
             {discount>0&&<div className="flex justify-between text-success"><dt>Discount{Number(quote.customerDiscount)>0?` (includes ${Number(quote.customerDiscount)}% customer group discount)`:""}</dt><dd>−{formatCurrency(discount)}</dd></div>}

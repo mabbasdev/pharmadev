@@ -10,7 +10,9 @@ import { CatalogSelect,popupItem,popupSurface } from "../inventory/medicines/cat
 import motion from "../inventory/medicines/catalog-motion.module.css";
 import { Field,LedgerTable,inputStyle,tableTheme } from "../inventory/_ledger/ui";
 import { usePosting } from "../inventory/_ledger/forms";
-import { removePurchaseDrafts,saveOrderChange,savePurchaseReturn,savePurchaseSettlement } from "./actions";
+import { publishWorkspaceChange } from "@/lib/workspace-sync";
+import { toast } from "sonner";
+import { restoreOrder,removePurchaseDrafts,saveOrderChange,savePurchaseReturn,savePurchaseSettlement } from "./actions";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn,formatCurrency } from "@/lib/utils";
 import { returnDispositions,type ReturnDisposition } from "@/lib/inventory/purchase-deliveries";
@@ -34,7 +36,7 @@ function DraftDelete({targets,onClose}:{targets:Draft[];onClose:()=>void}){
         start(async()=>{
           const result=await removePurchaseDrafts({targets,reason});
           if(result.error){setError(result.error);return;}
-          onClose();router.refresh();
+          publishWorkspaceChange();onClose();router.refresh();
         });
       }}>
         <Field label="Reason"><input className={inputStyle} name="reason" minLength={3} maxLength={500} required/></Field>
@@ -46,13 +48,24 @@ function DraftDelete({targets,onClose}:{targets:Draft[];onClose:()=>void}){
   </Dialog>;
 }
 
-export function PurchaseActions({href,edit,returns,receive,revoke,draft}:{href:string;edit?:string;returns?:string;receive?:string;revoke?:string;draft?:Draft}){
+export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore}:{href:string;edit?:string;returns?:string;receive?:string;revoke?:string;draft?:Draft;restore?:Draft}){
   const [deleting,setDeleting]=useState(false);
+  const [restoring,startRestore]=useTransition();
+  const router=useRouter();
   return <><DropdownMenu>
     <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className={tableTheme.trigger} aria-label="Purchase actions"><Ellipsis/></Button></DropdownMenuTrigger>
     <DropdownMenuContent align="end" sideOffset={6} className={cn(popupSurface,motion.popup,"min-w-52")}>
       <DropdownMenuLabel className="mb-1 border-b border-border px-2.5 pb-2 text-xs font-semibold text-muted-foreground">Purchase actions</DropdownMenuLabel>
       <DropdownMenuItem asChild className={menuItem}><Link href={href}><Eye className="text-primary"/>View details</Link></DropdownMenuItem>
+      {restore&&<DropdownMenuItem disabled={restoring} className={menuItem} onSelect={()=>startRestore(async()=>{
+        try{
+          const result=await restoreOrder(restore);
+          if(result.error){toast.error(result.error);return;}
+          publishWorkspaceChange();
+          router.refresh();
+          toast.success("Order restored. Find it in Current orders.");
+        }catch{toast.error("Could not confirm restoration. Refresh the order list before retrying.");}
+      })}><RotateCcw className="text-primary"/>Restore order</DropdownMenuItem>}
       {edit&&<DropdownMenuItem asChild className={menuItem}><Link href={edit}><Pencil className="text-primary"/>Edit order</Link></DropdownMenuItem>}
       {receive&&<DropdownMenuItem asChild className={menuItem}><Link href={receive}><PackageCheck className="text-primary"/>Receive goods</Link></DropdownMenuItem>}
       {returns&&<DropdownMenuItem asChild className={menuItem}><Link href={returns}><RotateCcw className="text-primary"/>Return items</Link></DropdownMenuItem>}

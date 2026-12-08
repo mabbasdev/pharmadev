@@ -22,7 +22,7 @@ export function ExpirySettingsForm({settings,allowed,stockAllowed,appAllowed,con
     const data=new FormData(event.currentTarget);
     start(async()=>{
       try{const error=await saveExpiryPreferences({enabled:email,stockEmail,stockInApp,recipient:String(data.get("recipient")),
-        lead:Number(data.get("lead"))*Number(unit),repeat:Math.round(Number(data.get("repeat"))*60)});
+        lead:Number(data.get("lead"))*Number(unit),repeat:Number(data.get("repeatHours"))*60+Number(data.get("repeatMinutes"))});
         setMessage(error??"Alert settings saved.");}
       catch{setMessage("Could not save alert settings.");}
     });
@@ -40,7 +40,14 @@ export function ExpirySettingsForm({settings,allowed,stockAllowed,appAllowed,con
       <div className="space-y-2"><label className="text-sm" htmlFor="lead">Notify before expiry</label>
         <div className="grid grid-cols-2 gap-2"><Input id="lead" name="lead" type="number" defaultValue={settings.lead_minutes/initialUnit} min={1} max={Math.floor(259200/Number(unit))} required/>
           <CatalogSelect label="Expiry lead time unit" value={unit} onChange={setUnit} items={[{value:"1",label:"Minutes"},{value:"60",label:"Hours"},{value:"1440",label:"Days"}]}/></div></div>
-      <label className="grid gap-2 text-sm">Repeat alerts every (hours)<Input name="repeat" type="number" defaultValue={settings.repeat_minutes/60} min={1} max={168} step={0.5} required/></label>
+      <fieldset className="space-y-2">
+        <legend className="text-sm">Repeat alerts every</legend>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="grid gap-1 text-xs">Hours<Input name="repeatHours" type="number" min={0} max={168} step={1} defaultValue={Math.floor(settings.repeat_minutes/60)||""}/></label>
+          <label className="grid gap-1 text-xs">Minutes<Input name="repeatMinutes" type="number" min={0} max={59} step={1} defaultValue={settings.repeat_minutes%60||""}/></label>
+        </div>
+        <p className="text-xs text-muted-foreground">Enter at least 1 minute and up to 168 hours. The scheduled job checks when alerts are due.</p>
+      </fieldset>
     </div>
     {!configured&&<p className="text-sm text-muted-foreground">Email delivery requires SMTP and a scheduled inventory alert job.</p>}
     <Button type="submit" disabled={pending}>Save settings</Button>

@@ -48,7 +48,7 @@ export default function BatchList({ batches,currency, today }: { batches: Batch[
           <div><SheetTitle>Quick View</SheetTitle><SheetDescription>{preview.medicine} · {preview.lot_number}</SheetDescription></div>
         </SheetHeader>
         <div className="flex-1 overflow-y-auto p-5"><BatchFacts batch={preview} currency={currency}/></div>
-        <SheetFooter className="border-t border-border p-4"><ActionLink href={`/inventory/batches/${preview.id}`} primary>View batch details</ActionLink></SheetFooter>
+        <SheetFooter className="border-t border-border p-4"><ActionLink href={`/inventory/expiry/${preview.id}`} primary>View lot details</ActionLink></SheetFooter>
       </SheetContent>}
     </Sheet>
   </>;

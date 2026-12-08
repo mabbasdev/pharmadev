@@ -69,7 +69,7 @@ export const navigation: NavItem[] = [
       { title: "Categories", href: "/inventory/categories", icon: Tags },
       { title: "Brands", href: "/inventory/brands", icon: Building2 },
       { title: "Units", href: "/inventory/units", icon: Boxes },
-      { title: "Batches", href: "/inventory/batches", icon: PackageSearch },
+      { title: "Lot Management", href: "/inventory/batches", icon: PackageSearch },
       { title: "Warehouses", href: "/inventory/warehouses", icon: Building2 },
       { title: "Order Templates", href: "/inventory/templates", icon: ClipboardList },
       { title: "Stock Levels", href: "/inventory/stock", icon: Boxes },

@@ -251,3 +251,20 @@ export async function readReconciliation() {
     FROM balances ORDER BY medicine,lot_number,id
   ` as { medicine:string;lot_number:string;quantity_received:number;adjusted:string;sold:string;on_hand:string;in_transit:string;difference:string }[];
 }
+
+export async function readWholeLotRelocations() {
+  const {sql,distributor}=developmentConnection();
+  return await sql`
+    SELECT doc.id,doc.reference,doc.posted_at::text,source.name AS source,dest.name AS destination,
+      lot.lot_number,medicine.name AS medicine,units.quantity::text
+    FROM inventory_documents doc JOIN distributors d ON d.id=doc.distributor_id
+    JOIN warehouses source ON (source.distributor_id,source.id)=(doc.distributor_id,doc.warehouse_id)
+    JOIN warehouses dest ON (dest.distributor_id,dest.id)=(doc.distributor_id,doc.destination_id)
+    JOIN inventory_batches lot ON lot.distributor_id=doc.distributor_id AND lot.id=(doc.details->>'sourceLot')::uuid
+    JOIN medicines medicine ON (medicine.distributor_id,medicine.id)=(lot.distributor_id,lot.medicine_id)
+    CROSS JOIN LATERAL (SELECT sum(-g.quantity_delta) AS quantity FROM inventory_ledger g
+      WHERE (g.distributor_id,g.document_id)=(doc.distributor_id,doc.id) AND g.quantity_delta<0) units
+    WHERE d.code=${distributor} AND doc.kind='lot_movement' AND doc.details->>'operation'='warehouse'
+    ORDER BY doc.posted_at DESC,doc.id DESC LIMIT 20
+  ` as {id:string;reference:string;posted_at:string;source:string;destination:string;lot_number:string;medicine:string;quantity:string}[];
+}

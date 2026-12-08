@@ -28,3 +28,21 @@ export async function mutateCategory(raw:unknown) {
     return "Category could not be saved. If it is linked to medicines, reassign them first.";
   }
 }
+
+export async function moveCategoryMedicines(raw:unknown) {
+  const data=z.object({source:z.uuid(),destination:z.uuid(),medicineIds:z.array(z.uuid()).min(1)}).safeParse(raw);
+  if(!data.success)return {error:"Choose a destination category."};
+  if(!isDevelopment()||routeFeatureState("/inventory/categories",(await readFeatureSettings()).policies)!=="available")
+    return {error:"Categories are unavailable."};
+  const {sql,distributor}=developmentConnection();
+  const {source,destination,medicineIds}=data.data;
+  try{
+    const [row]=await sql`SELECT reassign_category_medicines(${distributor},${source},${destination},
+      ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(medicineIds)}::jsonb)::uuid)) AS moved`;
+    for(const path of ["/inventory","/sales","/purchases","/reports","/dashboard"])revalidatePath(path,"layout");
+    return {moved:Number(row.moved)};
+  }catch(error){
+    if(error&&typeof error==="object"&&"code" in error&&"message" in error&&error.code==="P0001")return {error:String(error.message)};
+    return {error:"Could not move the medicines. Reload the category before retrying."};
+  }
+}

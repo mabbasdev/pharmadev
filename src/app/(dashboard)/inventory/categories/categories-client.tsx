@@ -1,6 +1,8 @@
 "use client";
 
 import { SearchInput } from "@/components/ui/search-input";
+import Link from "@/components/ui/feature-link";
+import { publishWorkspaceChange } from "@/lib/workspace-sync";
 import { useRouter } from "next/navigation";
 import { mutateCategory } from "./actions";
 import { useState, useTransition } from "react";
@@ -83,7 +85,7 @@ export default function CategoriesClient({categories}:{categories:Category[]}) {
       try {
         const error=await mutateCategory(raw);
         if(error){toast.error(error);return;}
-        toast.success(success);close();router.refresh();
+        toast.success(success);publishWorkspaceChange();close();router.refresh();
       }catch{toast.error("Category could not be saved.");}
     });
   }
@@ -128,7 +130,7 @@ export default function CategoriesClient({categories}:{categories:Category[]}) {
                   <img src={cat.image} alt={cat.name} className="w-full h-full object-cover" />
                 </div>
                 <div>
-                  <h3 className="font-semibold text-foreground">{cat.name}</h3>
+                  <h3 className="font-semibold"><Link className="text-foreground hover:text-primary hover:underline" href={`/inventory/categories?category=${cat.id}`}>{cat.name}</Link></h3>
                   <p className="text-xs text-muted-foreground">{cat.medicineCount} medicines</p>
                 </div>
               </div>

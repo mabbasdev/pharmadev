@@ -5,7 +5,7 @@ import { developmentConnection,isDevelopment } from "@/lib/db/development";
 import { featureState,routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 
-const schema=z.object({enabled:z.boolean(),recipient:z.string().trim().max(240),lead:z.number().int().min(1).max(259200),repeat:z.number().int().min(60).max(10080),stockEmail:z.boolean(),stockInApp:z.boolean()})
+const schema=z.object({enabled:z.boolean(),recipient:z.string().trim().max(240),lead:z.number().int().min(1).max(259200),repeat:z.number().int().min(1).max(10080),stockEmail:z.boolean(),stockInApp:z.boolean()})
   .refine(value=>!value.enabled&&!value.stockEmail&&!value.recipient||z.email().safeParse(value.recipient).success);
 export async function saveExpiryPreferences(raw:unknown) {
   const data=schema.safeParse(raw);
