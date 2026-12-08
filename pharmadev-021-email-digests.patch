@@ -1,0 +1,251 @@
+diff --git a/db/README.md b/db/README.md
+index 39ce7ea..c2ebed6 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -132,7 +132,11 @@ Migration 014 expands the expiry email job to include stock alerts and configura
+ 
+ Apply `db/migrations/014_expiry_stock_sales_profiles.sql` after migration 013, before starting the updated app. Date-only lots stay valid through the end of their existing expiry date in Pakistan time. Adding a time sets an exact cutoff. Unbatched inventory has no lot expiry.
+ 
+-Set the recipient and alert intervals in **Settings → Notifications**. Schedule an HTTPS **POST** to `/api/expiry-email` every 15 minutes using the existing `Authorization: Bearer <EXPIRY_CRON_SECRET>` header. Each workspace interval allows one email attempt and the job sends only enabled alert types. Existing `SMTP_URL` and `EXPIRY_EMAIL_FROM` values remain supported. The optional split `SMTP_*` settings are shown in `.env.example`.
++Set the recipient and alert intervals in **Settings → Notifications**. For local development, start the app with `npm run dev`, then run `npm run alerts:watch` in a second terminal from the same directory. The watcher reads `.env.local` and checks for a due digest every 30 seconds. Keep both terminals running. For a different dev port, pass the app origin with `npm run alerts:watch -- http://localhost:3001`.
++
++For a hosted workspace, configure an external scheduler to send an HTTPS **POST** to `/api/expiry-email` with the header `Authorization: Bearer <EXPIRY_CRON_SECRET>` and no test query parameter. Set the scheduler cadence to the shortest alert interval you need. The job sends enabled alert types and uses the workspace interval to determine when another digest is due.
++
++Both test and scheduled emails include HTML and plain text. Set optional `ALERT_EMAIL_BRAND_NAME`, `ALERT_EMAIL_SUBJECT`, and `ALERT_EMAIL_ACCENT` (six-digit hex, such as `#b6df48`) in the server environment to customize the template. Set `APP_PUBLIC_URL` to the HTTPS origin recipients can open and restart the app after changing environment variables.
+ 
+ Set `APP_PUBLIC_URL` to the app origin when using a reverse proxy so exported references point to the public deployment. New statement links can be copied again after a refresh. Use a stable, random, server-only `STATEMENT_LINK_SECRET` before generating them if you expect to rotate database credentials. Previously generated statement links remain valid until expiry or revocation and must be replaced once for the profile to recover the URL.
+ 
+diff --git a/package.json b/package.json
+index e08ad02..1b40c9d 100644
+--- a/package.json
++++ b/package.json
+@@ -4,6 +4,7 @@
+   "private": true,
+   "scripts": {
+     "dev": "next dev",
++    "alerts:watch": "node scripts/watch-alert-digests.mjs",
+     "build": "next build",
+     "start": "next start",
+     "lint": "eslint"
+diff --git a/scripts/watch-alert-digests.mjs b/scripts/watch-alert-digests.mjs
+new file mode 100644
+index 0000000..f8e9545
+--- /dev/null
++++ b/scripts/watch-alert-digests.mjs
+@@ -0,0 +1,51 @@
++import { setTimeout as wait } from "node:timers/promises";
++import nextEnv from "@next/env";
++
++nextEnv.loadEnvConfig(process.cwd(), true);
++const secret = process.env.EXPIRY_CRON_SECRET;
++const checks = { seconds: 30, timeout: 75 };
++const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
++
++function endpoint() {
++  const url = new URL(process.argv[2] || "http://localhost:3000");
++  if (url.username || url.password ||
++      (url.protocol !== "https:" && !(url.protocol === "http:" && loopbackHosts.has(url.hostname)))) {
++    throw new Error("Use an HTTPS app origin or a local HTTP origin.");
++  }
++  return new URL("/api/expiry-email", url);
++}
++
++async function watch() {
++  if (!secret || secret.length < 24) throw new Error("Set EXPIRY_CRON_SECRET in .env.local (at least 24 characters).");
++  const url = endpoint();
++  console.log(`Checking ${url.origin} for scheduled alert digests every ${checks.seconds} seconds. Press Ctrl+C to stop.`);
++  while (true) {
++    try {
++      const response = await fetch(url, {
++        method: "POST",
++        headers: { Authorization: `Bearer ${secret}` },
++        redirect: "error",
++        signal: AbortSignal.timeout(checks.timeout * 1000),
++      });
++      if (response.status === 401) {
++        throw new Error("The app rejected EXPIRY_CRON_SECRET. Check that the worker and server use the same value.");
++      }
++      const { state, notices } = await response.json();
++      if (typeof state === "string") {
++        const count = Number.isInteger(notices) ? ` (${notices} alerts)` : "";
++        console.log(`[${new Date().toISOString()}] ${state}${count}`);
++      } else {
++        console.error(`[${new Date().toISOString()}] Unexpected response (HTTP ${response.status}).`);
++      }
++    } catch (error) {
++      if (error instanceof Error && error.message.includes("rejected EXPIRY_CRON_SECRET")) throw error;
++      console.error(`[${new Date().toISOString()}] Could not check the digest. Confirm the app is running. Retrying.`);
++    }
++    await wait(checks.seconds * 1000);
++  }
++}
++
++watch().catch(error => {
++  console.error(error instanceof Error ? error.message : "Could not start the digest watcher.");
++  process.exitCode = 1;
++});
+diff --git a/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx b/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx
+index 1856851..683fb91 100644
+--- a/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx
++++ b/src/app/(dashboard)/settings/notifications/expiry-settings-form.tsx
+@@ -49,7 +49,9 @@ export function ExpirySettingsForm({settings,allowed,stockAllowed,appAllowed,con
+         <p className="text-xs text-muted-foreground">Enter at least 1 minute and up to 168 hours. The scheduled job checks when alerts are due.</p>
+       </fieldset>
+     </div>
+-    {!configured&&<p className="text-sm text-muted-foreground">Email delivery requires SMTP and a scheduled inventory alert job.</p>}
++    <p className="text-sm text-muted-foreground">{configured
++      ? <>Start <code>npm run alerts:watch</code> in a separate terminal for automatic local digests.</>
++      : "Configure SMTP and the digest secret before starting the alert watcher."}</p>
+     <Button type="submit" disabled={pending}>Save settings</Button>
+     {message&&<p role="status" className="text-sm">{message}</p>}
+   </form>;
+diff --git a/src/app/api/expiry-email/route.ts b/src/app/api/expiry-email/route.ts
+index f7adc16..357be31 100644
+--- a/src/app/api/expiry-email/route.ts
++++ b/src/app/api/expiry-email/route.ts
+@@ -4,6 +4,7 @@ import nodemailer from "nodemailer";
+ import { featureState,routeFeatureState,type FeaturePolicies } from "@/lib/features/definitions";
+ import { localDay } from "@/lib/business-period";
+ import { readExpiryNotices,readExpirySettings,readStockNotices } from "@/lib/inventory/notifications";
++import { renderAlertDigest } from "@/lib/inventory/alert-digest";
+ import { alertMailSettings } from "@/lib/inventory/alert-mail";
+ 
+ export const runtime="nodejs";
+@@ -16,7 +17,7 @@ export async function POST(request:Request) {
+   const mail=alertMailSettings(),url=process.env.DATABASE_URL;
+   if(!mail?.sender||!url)return Response.json({state:"missing-email-configuration"},{status:503});
+   const sql=neon(url),distributor="primary-distributor",connection={sql,distributor};
+-  const [tenant]=await sql`SELECT id FROM distributors WHERE code=${distributor}`;
++  const [tenant]=await sql`SELECT id,name FROM distributors WHERE code=${distributor}`;
+   if(!tenant)return Response.json({state:"disabled"});
+   const flags=await sql`SELECT feature_key,hidden,enabled FROM distributor_feature_flags WHERE distributor_id=${tenant.id} AND (hidden OR NOT enabled)`;
+   const policies:FeaturePolicies=Object.fromEntries(flags.map(row=>[row.feature_key,{hidden:row.hidden,enabled:row.enabled}]));
+@@ -25,21 +26,26 @@ export async function POST(request:Request) {
+   if(!routeAvailable("/notifications"))return Response.json({state:"disabled"});
+   const settings=await readExpirySettings(connection);
+   if(!settings.recipient)return Response.json({state:"disabled"});
++  const expiryEnabled=settings.enabled&&available("expiry_email_alerts")&&routeAvailable("/inventory/expiry");
++  const stockEnabled=settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock");
++  if(!expiryEnabled&&!stockEnabled)return Response.json({state:"disabled"});
+   const [expiry,stock]=await Promise.all([
+-    settings.enabled&&available("expiry_email_alerts")&&routeAvailable("/inventory/expiry")?readExpiryNotices(settings.lead_minutes,connection):[],
+-    settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock")?readStockNotices(settings.repeat_minutes,connection):[],
++    expiryEnabled?readExpiryNotices(settings.lead_minutes,connection):[],
++    stockEnabled?readStockNotices(settings.repeat_minutes,connection):[],
+   ]);
+   const notices=[...expiry,...stock];
+   const test=new URL(request.url).searchParams.get("test")==="1";
++
++  const {sender,options}=mail;
++  async function sendDigest(){
++    const transport=typeof options==="string"?nodemailer.createTransport(options):nodemailer.createTransport(options);
++    const digest=renderAlertDigest({workspace:String(tenant.name),date:localDay(),notices,test});
++    await transport.sendMail({from:sender,to:settings.recipient,...digest});
++  }
++
+   if(test){
+-    if(!(settings.enabled&&available("expiry_email_alerts")&&routeAvailable("/inventory/expiry"))&&
+-       !(settings.stock_email&&available("stock_email_alerts")&&routeAvailable("/inventory/stock")))
+-      return Response.json({state:"disabled"});
+     try{
+-      const transport=typeof mail.options==="string"?nodemailer.createTransport(mail.options):nodemailer.createTransport(mail.options);
+-      await transport.sendMail({from:mail.sender,to:settings.recipient,subject:"PharmaDev test email",
+-        text:notices.length?notices.map(notice=>`${notice.title} — ${notice.message}`).join("\n"):
+-          "PharmaDev sent this test email successfully. There are no active inventory alerts right now."});
++      await sendDigest();
+       return Response.json({state:"test-sent",notices:notices.length});
+     }catch{return Response.json({state:"delivery-unconfirmed"},{status:502});}
+   }
+@@ -51,9 +57,7 @@ export async function POST(request:Request) {
+     WHERE workspace_alert_email_attempts.attempted_at<=now()-make_interval(mins=>${settings.repeat_minutes}::int) RETURNING attempt`;
+   if(!claimed)return Response.json({state:"already-attempted"});
+   try{
+-    const transport=typeof mail.options==="string"?nodemailer.createTransport(mail.options):nodemailer.createTransport(mail.options);
+-    await transport.sendMail({from:mail.sender,to:settings.recipient,subject:`PharmaDev inventory alerts · ${localDay()}`,
+-      text:notices.map(notice=>`${notice.title} — ${notice.message}`).join("\n")});
++    await sendDigest();
+     await sql`UPDATE workspace_alert_email_attempts SET delivered_at=now() WHERE distributor_id=${tenant.id} AND attempt=${attempt}`;
+     return Response.json({state:"sent",notices:notices.length});
+   }catch{
+diff --git a/src/lib/inventory/alert-digest.ts b/src/lib/inventory/alert-digest.ts
+new file mode 100644
+index 0000000..226adcd
+--- /dev/null
++++ b/src/lib/inventory/alert-digest.ts
+@@ -0,0 +1,76 @@
++import type { WorkspaceNotice } from "./notifications";
++
++const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
++
++function escapeHtml(value: string) {
++  return value.replace(/[&<>"']/g, character => entities[character]);
++}
++
++function publicOrigin(value?: string) {
++  if (!value) return null;
++  try {
++    const url = new URL(value);
++    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.origin : null;
++  } catch {
++    return null;
++  }
++}
++
++export function renderAlertDigest({
++  workspace, date, notices, test,
++}: { workspace: string; date: string; notices: WorkspaceNotice[]; test: boolean }) {
++  const brand = process.env.ALERT_EMAIL_BRAND_NAME?.trim() || workspace || "PharmaDev";
++  const configuredAccent = process.env.ALERT_EMAIL_ACCENT?.trim();
++  const accent = configuredAccent && /^#[\da-f]{6}$/i.test(configuredAccent) ? configuredAccent : "#b6df48";
++  const subjectPrefix = (process.env.ALERT_EMAIL_SUBJECT?.trim() || "PharmaDev inventory alerts").replace(/[\r\n]+/g, " ");
++  const origin = publicOrigin(process.env.APP_PUBLIC_URL);
++  const subject = test ? `[Test] ${subjectPrefix} · ${date}` : `${subjectPrefix} · ${date}`;
++  const groups = [
++    { title: "Expiry alerts", notices: notices.filter(notice => notice.kind === "expiry") },
++    { title: "Stock alerts", notices: notices.filter(notice => notice.kind === "stock") },
++  ].filter(group => group.notices.length > 0);
++  const note = test ? "This is a test of the scheduled email layout." : "Inventory items that need your attention.";
++  const empty = "There are no active inventory alerts right now.";
++
++  function link(path: string) {
++    if (!origin || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) return undefined;
++    return origin + path;
++  }
++
++  const text = [
++    brand, subject, note,
++    ...(groups.length ? groups.flatMap(group => [
++      "", group.title,
++      ...group.notices.map(notice => `- ${notice.title} — ${notice.message}${link(notice.href) ? ` ( Open: ${link(notice.href)} )` : ""}`),
++    ]) : [empty]),
++  ].join("\n");
++
++  const sections = groups.map(group => `<h2 style="font-size:17px;margin:24px 0 8px;">${group.title}</h2>
++    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e1e7df;border-radius:8px;">
++      ${group.notices.map(notice => {
++        const url = link(notice.href);
++        const title = escapeHtml(notice.title);
++        return `<tr><td style="padding:13px 16px;border-bottom:1px solid #e1e7df;">
++          <span style="font-size:11px;font-weight:bold;color:${notice.tone === "critical" ? "#a12324" : "#785400"};">${notice.tone === "critical" ? "URGENT" : "ATTENTION"}</span>
++          <div style="margin-top:4px;font-size:15px;font-weight:bold;">${url ? `<a style="color:#173d2b;" href="${escapeHtml(url)}">${title}</a>` : title}</div>
++          <div style="margin-top:3px;color:#44544a;font-size:14px;">${escapeHtml(notice.message)}</div>
++        </td></tr>`;
++      }).join("")}
++    </table>`).join("");
++
++  const html = `<!doctype html><html lang="en"><body style="margin:0;background:#edf1ec;font-family:Arial,sans-serif;color:#18251d;">
++    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:24px 12px;">
++    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #e1e7df;">
++      <tr><td style="padding:24px;background:#142820;color:white;border-top:6px solid ${accent};">
++        <div style="font-size:13px;font-weight:bold;">${escapeHtml(brand)}</div>
++        <h1 style="font-size:25px;margin:10px 0 0;">Inventory alert digest</h1>
++        <div style="margin-top:8px;font-size:13px;color:#d7e3d9;">${escapeHtml(date)} · Pakistan time${test ? " · Test email" : ""}</div>
++      </td></tr>
++      <tr><td style="padding:22px;"><p style="margin:0;">${note}</p>
++        ${sections || `<p style="margin:16px 0 0;">${empty}</p>`}
++      </td></tr>
++      <tr><td style="padding:16px 22px;background:#f5f7f4;color:#44544a;font-size:12px;">${notices.length} inventory alerts · Sent by PharmaDev Inventory Management</td></tr>
++    </table></td></tr></table>
++  </body></html>`;
++  return { subject, text, html };
++}

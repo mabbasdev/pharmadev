@@ -49,7 +49,9 @@ export function ExpirySettingsForm({settings,allowed,stockAllowed,appAllowed,con
         <p className="text-xs text-muted-foreground">Enter at least 1 minute and up to 168 hours. The scheduled job checks when alerts are due.</p>
       </fieldset>
     </div>
-    {!configured&&<p className="text-sm text-muted-foreground">Email delivery requires SMTP and a scheduled inventory alert job.</p>}
+    <p className="text-sm text-muted-foreground">{configured
+      ? <>Start <code>npm run alerts:watch</code> in a separate terminal for automatic local digests.</>
+      : "Configure SMTP and the digest secret before starting the alert watcher."}</p>
     <Button type="submit" disabled={pending}>Save settings</Button>
     {message&&<p role="status" className="text-sm">{message}</p>}
   </form>;

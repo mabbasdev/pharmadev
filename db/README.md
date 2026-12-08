@@ -132,7 +132,11 @@ Migration 014 expands the expiry email job to include stock alerts and configura
 
 Apply `db/migrations/014_expiry_stock_sales_profiles.sql` after migration 013, before starting the updated app. Date-only lots stay valid through the end of their existing expiry date in Pakistan time. Adding a time sets an exact cutoff. Unbatched inventory has no lot expiry.
 
-Set the recipient and alert intervals in **Settings → Notifications**. Schedule an HTTPS **POST** to `/api/expiry-email` every 15 minutes using the existing `Authorization: Bearer <EXPIRY_CRON_SECRET>` header. Each workspace interval allows one email attempt and the job sends only enabled alert types. Existing `SMTP_URL` and `EXPIRY_EMAIL_FROM` values remain supported. The optional split `SMTP_*` settings are shown in `.env.example`.
+Set the recipient and alert intervals in **Settings → Notifications**. For local development, start the app with `npm run dev`, then run `npm run alerts:watch` in a second terminal from the same directory. The watcher reads `.env.local` and checks for a due digest every 30 seconds. Keep both terminals running. For a different dev port, pass the app origin with `npm run alerts:watch -- http://localhost:3001`.
+
+For a hosted workspace, configure an external scheduler to send an HTTPS **POST** to `/api/expiry-email` with the header `Authorization: Bearer <EXPIRY_CRON_SECRET>` and no test query parameter. Set the scheduler cadence to the shortest alert interval you need. The job sends enabled alert types and uses the workspace interval to determine when another digest is due.
+
+Both test and scheduled emails include HTML and plain text. Set optional `ALERT_EMAIL_BRAND_NAME`, `ALERT_EMAIL_SUBJECT`, and `ALERT_EMAIL_ACCENT` (six-digit hex, such as `#b6df48`) in the server environment to customize the template. Set `APP_PUBLIC_URL` to the HTTPS origin recipients can open and restart the app after changing environment variables.
 
 Set `APP_PUBLIC_URL` to the app origin when using a reverse proxy so exported references point to the public deployment. New statement links can be copied again after a refresh. Use a stable, random, server-only `STATEMENT_LINK_SECRET` before generating them if you expect to rotate database credentials. Previously generated statement links remain valid until expiry or revocation and must be replaced once for the profile to recover the URL.
 
