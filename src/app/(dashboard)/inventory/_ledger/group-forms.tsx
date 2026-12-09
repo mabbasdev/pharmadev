@@ -16,13 +16,13 @@ import { usePosting } from "./forms";
 import { QuantityInput } from "./quantity-input";
 import { Field, inputStyle, LedgerTable, panelStyle } from "./ui";
 
-export type GroupMedicine = { id: string; name: string; unit: string; search?:string; price: string | null };
+export type GroupMedicine = { id: string; name: string; unit: string; search?:string; price: string | null; available?: number };
 type Supplier = { id: string; name: string };
 const values = (form:FormData,name:string) => String(form.get(name) ?? "");
 const blank = {medicineId:"",quantity:1,unitPrice:null};
 
-function MedicinesInput({medicines,initial,requirePrice=false,priced=true}:{
-  medicines:GroupMedicine[];initial?:TemplateItem[];requirePrice?:boolean;priced?:boolean;
+function MedicinesInput({medicines,initial,requirePrice=false,priced=true,limitToStock=false}:{
+  medicines:GroupMedicine[];initial?:TemplateItem[];requirePrice?:boolean;priced?:boolean;limitToStock?:boolean;
 }){
   const [rows,setRows]=useState(()=> (initial?.length ? initial : [blank]).map((i,key)=>({...i,key})));
   const [sequence,setSequence]=useState(rows.length);
@@ -32,6 +32,7 @@ function MedicinesInput({medicines,initial,requirePrice=false,priced=true}:{
   return <div className="space-y-3">
     {rows.map(row=>{
       const medicine=medicines.find(m=>m.id===row.medicineId);
+      const maximum = limitToStock && medicine ? Math.min(1000000, medicine.available ?? 0) : 1000000;
       return <div key={row.key} className="rounded-xl border border-border bg-background/50 p-3 transition-colors hover:border-primary/30 sm:p-4">
         <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1.4fr)_minmax(9rem,1fr)_minmax(8rem,1fr)_auto]">
           <div className="grid gap-2"><span className="text-sm font-medium">Medicine</span>
@@ -40,7 +41,11 @@ function MedicinesInput({medicines,initial,requirePrice=false,priced=true}:{
                 update(row.key,{medicineId,unitPrice:price});
               }}/>
           </div>
-          <QuantityInput name="quantity" initial={row.quantity} onCountChange={quantity=>update(row.key,{quantity})} label={`Quantity${medicine ? ` (${medicine.unit})` : " (individual units)"}`}/>
+          <div className="min-w-0 space-y-1">
+            <QuantityInput name="quantity" initial={row.quantity} max={maximum}
+              onCountChange={quantity=>update(row.key,{quantity})} label={`Quantity${medicine ? ` (${medicine.unit})` : " (individual units)"}`}/>
+            {limitToStock && medicine && <p className="text-xs text-muted-foreground">{maximum.toLocaleString()} units available to list</p>}
+          </div>
           {priced && <Field label="Purchase price per unit"><input key={row.medicineId} name="unitPrice" className={inputStyle} type="number" min={0} step="0.0001" max="9999999999.9999"
             required={requirePrice} value={row.unitPrice ?? ""} onChange={e=>update(row.key,{unitPrice:e.target.value||null})}/></Field>}
           {rows.length>1 && <Button size="sm" type="button" variant="ghost" className="justify-self-start text-destructive sm:mt-6"
@@ -77,8 +82,12 @@ function ListPreview({list,medicines,priced=true}:{list:OrderTemplate;medicines:
   </div>;
 }
 
-export function GroupEditor({kind,list,medicines}:{kind:"group"|"template";list?:OrderTemplate;medicines:GroupMedicine[]}){
+export function GroupEditor({kind,list,medicines,nextNumber}:{kind:"group"|"template";list?:OrderTemplate;medicines:GroupMedicine[];nextNumber?:string}){
   const {submit,error,pending}=usePosting();
+  const [month, setMonth] = useState("");
+  const [customCode, setCustomCode] = useState<string | null>(null);
+  const generatedCode = /^[0-9]{4}-(?:0[1-9]|1[0-2])$/.test(month) && nextNumber ? `LOT-${nextNumber}-${month.slice(5)}:${month.slice(0, 4)}` : "";
+  const batchCode = list?.group_code ?? customCode ?? generatedCode;
   function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     const form=new FormData(event.currentTarget);
@@ -93,9 +102,17 @@ export function GroupEditor({kind,list,medicines}:{kind:"group"|"template";list?
     <fieldset disabled={pending} className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={kind==="group"?"Batch name":"Template name"}><input className={inputStyle} name="name" required maxLength={120} defaultValue={list?.name}/></Field>
-        {kind==="group" && <Field label="Batch number"><input className={inputStyle} name="code" required maxLength={32} placeholder="WEEKLY-01" readOnly={!!list} defaultValue={list?.group_code??""}/></Field>}
+        {kind==="group" && !list && <Field label="Expiry month for batch number">
+          <input className={inputStyle} type="month" min="2000-01" max="2099-12" value={month}
+            onChange={event => setMonth(event.target.value)} />
+        </Field>}
+        {kind==="group" && <Field label="Batch number" hint={list ? undefined : "Choose an expiry month to generate the number, or enter your own."}>
+          <input className={inputStyle} name="code" required maxLength={32} placeholder="LOT-1-08:2027" readOnly={!!list}
+            value={batchCode} onChange={event => setCustomCode(event.target.value)} />
+        </Field>}
       </div>
-      <MedicinesInput medicines={medicines} initial={list?.items} requirePrice={kind==="group"}/>
+      {kind === "group" && <p className="text-sm text-muted-foreground">Quantities are limited to saleable stock across active warehouses. Saving a list leaves stock available for other transactions.</p>}
+      <MedicinesInput medicines={medicines} initial={list?.items} requirePrice={kind==="group"} limitToStock={kind==="group"}/>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <Button type="submit" disabled={pending}><Boxes /> {pending?"Saving…":kind==="group"?"Save batch":"Save template"}</Button>
     </fieldset>

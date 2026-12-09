@@ -18,16 +18,12 @@ import { CatalogSelect, popupItem, popupSurface } from "./catalog-fields";
 import { MedicinePhoto, MedicineDetails, StockBadge } from "./medicine-details";
 import { DeleteMedicineDialog } from "./delete-medicine";
 import { catalogPath } from "./routes";
-import { availability, medicineAvailability } from "@/lib/inventory/availability";
+import { availability } from "@/lib/inventory/availability";
 import StockEditor from "../stock/stock-editor";
 import motion from "./catalog-motion.module.css";
-
-const allOptions = "all";
+import { allCatalogOptions as allOptions, filterCatalog } from "@/lib/inventory/catalog-selection";
+import { CatalogTableActions } from "./catalog-table-actions";
 const pageSize = 10;
-
-function normalizeSearch(value: string) {
-  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
-}
 
 export default function MedicinesCatalog({ medicines, options, currency, imagesEnabled, savedHiddenColumns, stockEditor }: {
   medicines: CatalogMedicine[];
@@ -59,21 +55,12 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
   const view = stockEditor ? "stock" : "medicines";
   const columnChoices = catalogColumns(view).map((column) => column.key === "status" && stockEditor ? { ...column, label: "Stock status" } : column);
   const columns = columnChoices.filter((column) => !hiddenColumns.includes(column.key));
-  const needle = normalizeSearch(search);
-  const barcodeNeedle = /^[0-9\s-]+$/.test(needle) ? needle.replace(/[\s-]/g, "") : "";
+  const selection = { q: search, category, brand, stock };
   const warehouseQuantities=new Map(stockEditor?.saleable.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.quantity]));
   const warehouseExpiries=new Map(stockEditor?.expiries.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.nearest_expiry]));
   const scoped=warehouse===allOptions?medicines:medicines.map(medicine=>({...medicine,
     available_quantity:warehouseQuantities.get(medicine.id)??0,nearest_expiry:warehouseExpiries.get(medicine.id)??null}));
-  const filtered = scoped.filter((medicine) => {
-    const matchesSearch = !needle || [medicine.name, medicine.generic_name, medicine.formula, medicine.sku, medicine.barcode]
-      .some((value) => value !== null && normalizeSearch(value).includes(needle))
-      || (barcodeNeedle !== "" && medicine.barcode?.includes(barcodeNeedle));
-    return matchesSearch
-      && (category === allOptions || medicine.category_id === category)
-      && (brand === allOptions || medicine.brand_id === brand)
-      && (stock === allOptions || medicineAvailability(medicine) === stock);
-  });
+  const filtered = filterCatalog(scoped, selection);
   const lastPage = Math.max(1, Math.ceil(filtered.length / pageSize));
   const current = Math.min(page, lastPage);
   const visible = filtered.slice((current - 1) * pageSize, current * pageSize);
@@ -121,15 +108,18 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
       <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-2xl font-bold text-foreground">{stockEditor ? "Stock Levels" : "Medicines"}</h1>
-          <p className="mt-1 text-muted-foreground">{stockEditor ? "Enter and track warehouse quantities in individual medicine units." : "Manage your medicine catalog."}</p>
+          <p className="mt-1 text-muted-foreground">{stockEditor ? "Review warehouse stock and manage low-stock thresholds." : "Manage your medicine catalog."}</p>
         </div>
         {stockEditor
           ? <Button asChild variant="outline"><Link href={catalogPath}>Open Medicines</Link></Button>
-          : <Button asChild><Link href={`${catalogPath}/new`}><Plus /> Add Medicine</Link></Button>}
+          : <div className="flex flex-wrap items-center gap-2">
+            <CatalogTableActions selection={selection} columns={columns.map(({ key }) => key)} />
+            <Button asChild><Link href={`${catalogPath}/new`}><Plus /> Add Medicine</Link></Button>
+          </div>}
       </header>
 
       <div className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:flex sm:flex-wrap">
-        <SearchInput aria-label="Search medicines" className="sm:flex-1 sm:basis-56"
+        <SearchInput aria-label="Search medicines" maxLength={160} className="sm:flex-1 sm:basis-56"
           placeholder="Search name, formula, SKU, or barcode" value={search}
           onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
         <div className="grid gap-2 min-[570px]:grid-cols-3 sm:flex sm:flex-wrap">

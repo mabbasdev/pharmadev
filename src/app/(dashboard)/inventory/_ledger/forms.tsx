@@ -160,39 +160,57 @@ export function ReceiptForm({ medicines, suppliers, warehouses, templates, order
   </fieldset></form>;
 }
 
-export function MovementForm({ mode, warehouses, layers, initialBatch, initialMedicine }: {
-  mode: "adjustment" | "dispatch"; warehouses: Warehouse[]; layers: Layer[]; initialBatch?: string; initialMedicine?: string;
+export function StockAdjustmentForm({ warehouses, layers, initialBatch, initialMedicine }: {
+  warehouses: Warehouse[]; layers: Layer[]; initialBatch?: string; initialMedicine?: string;
 }) {
   const {submit,error,pending} = usePosting();
   const [warehouse,setWarehouse] = useState("");
   const [selection,setSelection] = useState("");
-  const lines = layers.filter(l => l.warehouse_id === warehouse && (!initialBatch || l.batch_id === initialBatch) && (!initialMedicine || l.medicine_id===initialMedicine) && (mode === "adjustment" || Number(l.quantity)>0));
-  const chosen = lines.find(l => l.id === selection);
+  const [counted,setCounted] = useState("");
+  const lines = layers.filter(layer => layer.warehouse_id === warehouse
+    && layer.unit_cost !== null && layer.origin_kind === "receipt"
+    && (!initialBatch || layer.batch_id === initialBatch) && (!initialMedicine || layer.medicine_id === initialMedicine));
+  const chosen = lines.find(layer => layer.id === selection);
+  const difference = chosen && /^\d{1,18}$/.test(counted) ? BigInt(counted) - BigInt(chosen.quantity) : null;
+  const valid = difference !== null && difference !== BigInt(0) && difference >= BigInt(-1000000) && difference <= BigInt(1000000);
+
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!chosen || !valid) return;
     const data = new FormData(event.currentTarget);
     submit(async id => {
       const result = await saveInventoryDocument("adjustment",id,{
-        warehouseId: warehouse, destinationId: val(data,"destinationId"), layerId: selection, expectedQuantity: chosen?.quantity,
-        quantity: Number(val(data,"quantity")), reference: val(data,"reference"), reason: val(data,"reason"),
+        warehouseId: warehouse, layerId: chosen.id, expectedQuantity: chosen.quantity, countedQuantity: counted,
+        reference: val(data,"reference"), reason: val(data,"reason"),
       });
-      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/inventory/${mode === "adjustment" ? "adjustments" : "transfers"}/${id}`};
+      return {error:result.error,uncertain:"uncertain" in result ? Boolean(result.uncertain) : false,next:`/inventory/adjustments/${id}`};
     });
   }
+
   return <form className={panelStyle} onSubmit={onSubmit}><fieldset disabled={pending} className="min-w-0 space-y-4">
+    <p className="text-sm text-muted-foreground">Use an adjustment to record a physical count against a receipt layer. Receive new stock through Goods Received.</p>
     <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="Warehouse"><select value={warehouse} className={inputStyle} onChange={e => {setWarehouse(e.target.value);setSelection("");}} required><Options options={activeWarehouses(warehouses)}/></select></Field>
-      {mode==="dispatch" && <Field label="Destination"><select name="destinationId" className={inputStyle} required><Options options={activeWarehouses(warehouses).filter(w => w.id!==warehouse)}/></select></Field>}
-      <Field label="Lot and receipt layer"><select value={selection} className={inputStyle} onChange={e => setSelection(e.target.value)} required>
-        <Options options={lines.map(l => ({id:l.id,name:`${l.medicine} · ${l.lot} · ${l.quantity} on hand · ${l.receipt_reference || l.receipt_id.slice(0,8)}`}))}/>
+      <Field label="Warehouse"><select value={warehouse} className={inputStyle} onChange={event => {
+        setWarehouse(event.target.value); setSelection(""); setCounted("");
+      }} required><Options options={activeWarehouses(warehouses)}/></select></Field>
+      <Field label="Lot and receipt layer"><select value={selection} className={inputStyle} onChange={event => {
+        setSelection(event.target.value); setCounted("");
+      }} required disabled={!lines.length}>
+        <Options options={lines.map(layer => ({id:layer.id,name:`${layer.medicine} · ${layer.sku} · ${layer.lot || "Unbatched"} · ${layer.quantity} on hand · ${layer.origin_reference || layer.origin_id.slice(0,8)}`}))}/>
       </select></Field>
-      <Field label={mode==="adjustment" ? "Quantity change (+ or −)" : "Quantity to dispatch"}><input name="quantity" className={inputStyle} type="number" required min={mode==="adjustment" ? -Math.min(1000000,Number(chosen?.quantity ?? 0)) : 1}
-        max={mode==="dispatch" ? Math.min(1000000,Number(chosen?.quantity ?? 0)) : 1000000}/></Field>
-      <Field label="Reference"><input name="reference" className={inputStyle} maxLength={100}/></Field>
-      {mode==="adjustment" && <Field label="Reason"><input name="reason" className={inputStyle} required minLength={3} maxLength={500}/></Field>}
+      <Field label="Recorded quantity"><input className={inputStyle} readOnly value={chosen?.quantity ?? ""} /></Field>
+      <Field label="Physically counted quantity"><input className={inputStyle} inputMode="numeric" pattern="[0-9]{1,18}"
+        maxLength={18} value={counted} onChange={event => setCounted(event.target.value)} disabled={!chosen} required /></Field>
+      <Field label="Reference"><input name="reference" className={inputStyle} maxLength={100} placeholder="Assigned when blank" /></Field>
+      <Field label="Reason for the discrepancy"><input name="reason" className={inputStyle} required minLength={3} maxLength={500}/></Field>
     </div>
-    {mode==="adjustment" && <p className="text-sm text-muted-foreground">Post a positive or negative difference against the selected cost layer. Correct a posted entry with a new adjustment.</p>}
-    {errorBox(error)}<Button disabled={!chosen} type="submit">{pending ? "Posting…" : mode==="dispatch" ? "Dispatch stock" : "Post adjustment"}</Button>
+    {warehouse && !lines.length && <p className="text-sm text-muted-foreground">No documented receipt layers are available for this selection.</p>}
+    {difference !== null && <p role="status" className="text-sm">{
+      difference === BigInt(0) ? "The count matches the recorded quantity." :
+        valid ? `Stock change: ${difference > BigInt(0) ? "+" : ""}${difference.toLocaleString()} units` :
+          "A correction can change at most 1,000,000 units."
+    }</p>}
+    {errorBox(error)}<Button disabled={!chosen || !valid} type="submit">{pending ? "Posting…" : "Post adjustment"}</Button>
   </fieldset></form>;
 }
 

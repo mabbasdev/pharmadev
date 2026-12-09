@@ -3,7 +3,7 @@ import { jsPDF } from "jspdf";
 import ExcelJS from "exceljs";
 import type { ReportTable } from "./format";
 
-export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:string,subtitle:string,table:ReportTable,summary:[string,number][]=[],footer=false){
+export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:string,subtitle:string,table:ReportTable,summary:[string,number][]=[],footer=false,pdfPaper:"a3"|"a4"="a4"){
   const extension=format==="pdf"?"pdf":"xlsx";
   let bytes:Uint8Array;
   if(format==="xlsx"){
@@ -24,15 +24,15 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
       const link=table.links?.[index];
       if(reference&&link){const cell=row.getCell(reference);cell.value={text:String(values[reference-1]),hyperlink:link};cell.font={underline:true,color:{argb:"FF0A6768"}};}
       row.eachCell((cell,column)=>{if(typeof cell.value==="number")
-        cell.numFmt=/^(Units sold|Units returned|Net units)$/.test(table.columns[column-1])?"#,##0":"#,##0.00##";});
+        cell.numFmt=/^(Units sold|Units returned|Net units|Available stock)$/.test(table.columns[column-1])?"#,##0":"#,##0.00##";});
     }
     if(footer&&summary.length){sheet.addRow([]);sheet.addRow(["Report totals"]).font={bold:true};for(const item of summary)sheet.addRow(item);}
     sheet.views=[{state:"frozen",ySplit:header.number}];
     sheet.autoFilter={from:{row:header.number,column:1},to:{row:header.number,column:table.columns.length}};
     bytes=new Uint8Array(await workbook.xlsx.writeBuffer());
   }else{
-    const doc=new jsPDF({orientation:"landscape",unit:"mm",format:"a4"});
-    const margin=12,width=297-2*margin,height=210;
+    const doc=new jsPDF({orientation:"landscape",unit:"mm",format:pdfPaper});
+    const margin=12,width=doc.internal.pageSize.getWidth()-2*margin,height=doc.internal.pageSize.getHeight();
     const colWidth=width/table.columns.length;
     let y=0;
     function heading(initial:boolean){
@@ -72,7 +72,7 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
       });
       y+=rowHeight;
     }
-    if(!table.rows.length){doc.text("No activity in this period.",margin+2,y+8);y+=12;}
+    if(!table.rows.length){doc.text(table.emptyMessage??"No activity in this period.",margin+2,y+8);y+=12;}
     if(footer&&summary.length){
       if(y+14>height-14){doc.addPage();y=14;}
       y+=8;

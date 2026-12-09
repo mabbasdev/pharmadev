@@ -50,7 +50,7 @@ In local development, a profile photo is associated with an HTTP-only browser co
 
 Apply `migrations/005_inventory_history.sql` once after migration 004. It adds a warehouse availability projection and records catalog and warehouse quantity changes prospectively. The migration preserves saved creation and archive timestamps and takes an initial snapshot of each existing catalog record. It cannot reconstruct changes made before this migration.
 
-The catalog, Stock Levels, Barcode Management, the dashboard inventory summary, and the POS medicine picker share medicine identities from the catalog. Stock is In stock above the medicine threshold, Low stock when positive and at or below the threshold, or Out of stock at zero. The default threshold is 10 base units. A medicine without a warehouse quantity shows Not recorded. The seed creates no stock. Warehouse quantities can be recorded with Stock Levels once migration 006 is applied.
+The catalog, Stock Levels, Barcode Management, the dashboard inventory summary, and the POS medicine picker share medicine identities from the catalog. Stock is In stock above the medicine threshold, Low stock when positive and at or below the threshold, or Out of stock at zero. The default threshold is 10 base units. A medicine without a warehouse quantity shows Not recorded. The seed creates no stock. Use Goods Received to post warehouse receipts and Stock Adjustments to record physical count differences.
 
 Open `/superAdmin` and turn off **Hide** and **Disable** for **Medicine History** to show its Inventory link and routes. Catalog deletion archives the entry with its references and history intact.
 
@@ -60,7 +60,7 @@ Open `/superAdmin` and turn off **Hide** and **Disable** for **Medicine History*
 
 Apply `migrations/006_medicine_types_and_stock_management.sql` after migration 005. It adds a dedicated Type field and leaves the existing base unit intact. Existing records with exact matching base-unit names receive the matching Type. Choose a Type when adding a medicine or editing an unclassified record.
 
-Open **Inventory > Stock Levels > Manage stock** and select a warehouse. The quantity is the new available balance at that warehouse. Set it to 0 to record no available stock. The low-stock threshold and Active/Inactive status apply to the medicine across all warehouses. Stock totals are calculated from the recorded warehouse balances. Changes appear in Medicine History when its feature is on. Stock Levels starts available. Its **Hide** and **Disable** controls in `/superAdmin` govern access and updates.
+Open **Inventory > Stock Levels > Manage stock** and select a warehouse. The quantity shows the recorded countable balance. Use this screen to edit the low-stock threshold and Active/Inactive status, which apply to the medicine across warehouses. Stock Levels starts available. Its **Hide** and **Disable** controls in `/superAdmin` govern access and updates.
 
 ## Feature access and Stock Levels columns
 
@@ -80,7 +80,7 @@ Stock adjustments require a reason and post a signed movement on a receipt layer
 
 Apply `migrations/009_reusable_batches_and_editable_stock.sql` after 008. The migration carries forward previously unassigned warehouse balances as ordinary stock without inventing manufacturer lots or costs. Known manufacturer lots remain available under **Expiry Management**. The Inventory Ledger screen was removed.
 
-Use **Stock Levels > Manage stock** to enter the warehouse total in the medicine's configured unit. Use **Convert boxes** to calculate boxes multiplied by units per box, plus any loose units. For example, one box of 20 leaves plus three loose leaves is 23 leaves. Existing recorded quantities keep their unit. The Leaf unit is available for medicines whose stock is counted by leaf.
+Use **Convert boxes** on supported quantity inputs to calculate boxes multiplied by units per box, plus any loose units. For example, one box of 20 leaves plus three loose leaves is 23 leaves. Existing recorded quantities keep their unit. The Leaf unit is available for medicines whose stock is counted by leaf.
 
 A **Medicine Batch** is a reusable list with a number, fixed medicine quantities and purchase prices. Purchase Orders can use a batch, an order template or individual medicines. Batch prices are per individual unit and are copied to the order. Shipments can copy a complete batch or use individual lines. A shipment remains in transit until received, then its medicines appear in the destination warehouse. Orders and shipment records retain the batch number and original lines even if the batch is changed or deleted.
 
@@ -176,3 +176,11 @@ Use the direct, non-pooler connection string from the dedicated QA branch. The a
 1. Download a database backup. The custom archive can be inspected with `pg_restore --list` and restored with `pg_restore --no-owner --no-acl --exit-on-error` into a separate empty test database. The download is limited to 64 MiB and two minutes.
 2. On an existing workspace named **PharmaDev QA**, type `RESET PHARMADEV QA` and choose **Reset database data**. It clears the allowlisted application tables and preserves schema objects. Start with **Bootstrap workspace** if the QA database has an empty, migrated schema.
 3. Bootstrap the workspace and apply feature switches. Choose **Insert all medicine data**, then **Insert basic config data** for the original QA fixtures and the QA Restock template. For delivery or email tests, set the QA pharmacy address and recipient in the app after seeding.
+
+### Migration 022 — Medicines export, saved lists and stock corrections
+
+Apply `db/migrations/022_medicine_catalog_stock_controls.sql` after Migration 021.
+
+- **Medicines:** PDF and Excel downloads include all rows matching the current filters and the selected columns. For read-only sharing, configure `APP_PUBLIC_URL` and `DOCUMENT_SHARE_SECRET`. A link shows current matching rows for seven days and excludes purchase costs. Shared links follow the catalog's existing development-mode and feature access controls.
+- **Saved medicine lists:** Select an expiry month to suggest an editable number such as `LOT-1-08:2027`. This label does not change a lot's actual expiry. Saving checks saleable stock across active warehouses. Order templates can still plan purchases without stock on hand. Shipments recheck stock in the source warehouse.
+- **Stock corrections:** Receive supplier deliveries and documented opening stock in Goods Received. Use Stock Adjustments to count a specific receipt layer and record a reason. The adjustment stores the counted quantity and its difference, and keeps the original source and cost. Existing audit records remain available.

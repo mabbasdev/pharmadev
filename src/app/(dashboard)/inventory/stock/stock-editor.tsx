@@ -10,7 +10,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import type { CatalogMedicine } from "@/lib/inventory/catalog-types";
 import { CatalogSelect, Field, inputTheme } from "../medicines/catalog-fields";
-import { QuantityInput } from "../_ledger/quantity-input";
 import { saveStockLevels } from "./actions";
 
 export default function StockEditor({ medicine, warehouses, quantities, onClose }: {
@@ -34,7 +33,6 @@ export default function StockEditor({ medicine, warehouses, quantities, onClose 
         const failure = await saveStockLevels({
           medicineId: medicine.id,
           warehouseId: warehouse,
-          quantity: Number(form.get("quantity")),
           previous: { quantity: quantities[warehouse] ?? 0, threshold: original.threshold, status: original.status },
           threshold: Number(form.get("threshold")),
           status: form.get("status"),
@@ -44,10 +42,10 @@ export default function StockEditor({ medicine, warehouses, quantities, onClose 
           router.refresh();
           return;
         }
-        toast.success("Stock levels saved.");
+        toast.success("Stock settings saved.");
         onClose();
       } catch {
-        setError("Could not save stock levels. Try again.");
+        setError("Could not save the stock settings. Try again.");
       }
     });
   }
@@ -67,8 +65,9 @@ export default function StockEditor({ medicine, warehouses, quantities, onClose 
                 onChange={setWarehouse}
                 items={warehouses.map(({ id, name }) => ({ value: id, label: name }))} />
             </Field>
-            <QuantityInput key={warehouse} name="quantity" initial={quantities[warehouse] ?? 0} min={0}
-              max={2147483647} label={`Available quantity (${medicine.base_unit})`} />
+            <Field name="stock-quantity" label={`Recorded countable quantity (${medicine.base_unit})`}>
+              <Input id="stock-quantity" className={inputTheme} readOnly value={(quantities[warehouse] ?? 0).toLocaleString()} />
+            </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field name="stock-threshold" label="Low-stock threshold">
                 <Input id="stock-threshold" name="threshold" className={inputTheme} type="number" min={0} max={2147483647}
@@ -79,14 +78,14 @@ export default function StockEditor({ medicine, warehouses, quantities, onClose 
                   items={[{ value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }]} />
               </Field>
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">Enter the total for this warehouse. Count individual units, including loose units.</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">Use Goods Received to record incoming stock. Use Stock Adjustments to correct a physical count against a receipt.</p>
           </fieldset>
           {!warehouses.length && <p role="alert" className="text-sm text-destructive">Add a warehouse before managing stock.</p>}
           {error && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
           <DialogFooter className="gap-2 border-t border-border pt-4">
             <Button type="button" variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
             <Button asChild variant="outline"><Link href={`/inventory/adjustments/new?medicine=${medicine.id}`}>Stock adjustments</Link></Button>
-            <Button type="submit" disabled={pending || !warehouses.length}><Save />{pending ? "Saving…" : "Save stock levels"}</Button>
+            <Button type="submit" disabled={pending || !warehouses.length}><Save />{pending ? "Saving…" : "Save settings"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

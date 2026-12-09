@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { readInventoryDocuments, readMovements } from "@/lib/inventory/ledger";
+import { readAdjustmentCount, readInventoryDocuments, readMovements } from "@/lib/inventory/ledger";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
 import { requireInventoryProject, pageOffset } from "./page-data";
 import { ActionLink, Header, LedgerTable, MovementTable, movementLabels, panelStyle } from "./ui";
@@ -49,7 +49,7 @@ export async function DocumentDetail({ id, path, kinds }: { id:string; path:stri
   await requireInventoryProject(id);
   const [doc]=await readInventoryDocuments(undefined,id);
   if(!doc || !kinds.includes(doc.kind)) notFound();
-  const [movements,payments]=await Promise.all([allDocumentMovements(id),doc.kind==="sale"?readSalePayments(id):[]]);
+  const [movements,payments,count]=await Promise.all([allDocumentMovements(id),doc.kind==="sale"?readSalePayments(id):[],doc.kind==="adjustment"?readAdjustmentCount(id):undefined]);
   const hasLot=movements.some(r=>r.lot);
   const shipment=["dispatch","transfer_receipt","transfer_return"].includes(doc.kind);
   const shipmentMedicines=new Map<string,number>();
@@ -68,6 +68,12 @@ export async function DocumentDetail({ id, path, kinds }: { id:string; path:stri
         {doc.customer_group && <div><dt className="text-muted-foreground">Customer group</dt><dd>{doc.customer_group}</dd></div>}
         {doc.kind==="dispatch" && <div><dt className="text-muted-foreground">Shipment status</dt><dd>{doc.outstanding ? "In transit" : doc.completion==="transfer_return" ? "Returned" : "Received"}</dd></div>}
         {doc.supplier && <div><dt className="text-muted-foreground">Supplier</dt><dd>{doc.supplier}</dd></div>}
+        {count && <>
+          <div><dt className="text-muted-foreground">Recorded quantity</dt><dd>{count.recorded}</dd></div>
+          <div><dt className="text-muted-foreground">Physically counted quantity</dt><dd>{count.counted}</dd></div>
+          <div><dt className="mb-1 text-muted-foreground">Source receipt</dt>
+            <dd><ActionLink href={`/purchases/goods-received/${count.receipt_id}`}>{count.reference || count.receipt_id.slice(0,8)}</ActionLink></dd></div>
+        </>}
         {doc.reason && <div><dt className="text-muted-foreground">Reason</dt><dd>{doc.reason}</dd></div>}
         {doc.kind==="sale" && <>
           <div><dt className="text-muted-foreground">Net revenue</dt><dd>{money(doc.net)}</dd></div>

@@ -19,7 +19,7 @@ const item = z.object({ medicineId: id, quantity: count });
 const priced = item.extend({unitPrice:money.nullable()});
 const uniqueItems = <T extends {medicineId:string}>(items: T[]) => new Set(items.map(i=>i.medicineId)).size===items.length;
 const groupFields = z.object({ version:z.string().max(80).nullable(), name:z.string().trim().min(1).max(120),
-  code:z.string().regex(/^[A-Za-z0-9-]{1,32}$/).nullable(), items:z.array(priced).min(1).max(100).refine(uniqueItems) });
+  code:z.string().max(32).regex(/^(?:[A-Za-z0-9-]+|LOT-[0-9]+-(?:0[1-9]|1[0-2]):[0-9]{4})$/i).nullable(), items:z.array(priced).min(1).max(100).refine(uniqueItems) });
 const archiveGroup = z.object({archive:z.literal(true),version:z.string().min(1).max(80)});
 const cart = z.object({
   warehouseId: id, items: z.array(item.extend({ discount: percent, unitPrice: money.optional(), rememberPrice: z.literal(true).optional() }).refine(i=>!i.rememberPrice||i.unitPrice!==undefined)).min(1).max(100),
@@ -32,7 +32,7 @@ const documents = {
       unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn && (!i.expiresTime||!!i.expiresOn))).min(1).max(100),
   }) },
   adjustment: { path: "/inventory/adjustments", schema: storage.extend({
-    layerId: id, reason, expectedQuantity: expected, quantity: z.coerce.number().int().min(-1000000).max(1000000).refine((q) => q !== 0),
+    layerId: id, reason, expectedQuantity: expected, countedQuantity: expected,
   }) },
   dispatch: { path: "/inventory/transfers", schema: z.union([
     storage.extend({destinationId:id,groupId:id,groupVersion:z.string().min(1).max(80)}),
@@ -89,10 +89,19 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
     if (kind==="dispatch") return {error:"Submit shipment requests from Stock Transfers."};
     if (kind==="sale" && "customerId" in data.data && data.data.customerId && !await access("/customers/all")) return {error:"Customer access is unavailable."};
     const { sql, distributor } = developmentConnection();
+    let payload: typeof data.data | (typeof data.data & { quantity: number }) = data.data;
+    if (kind === "adjustment" && "countedQuantity" in data.data) {
+      const { countedQuantity, expectedQuantity, reference } = data.data;
+      const delta = BigInt(countedQuantity) - BigInt(expectedQuantity);
+      if (delta === BigInt(0) || delta < BigInt(-1000000) || delta > BigInt(1000000)) {
+        return { error: "The difference must be between 1 and 1,000,000 units in either direction." };
+      }
+      payload = { ...data.data, quantity: Number(delta), reference: reference || `ADJ-${request.slice(0, 12).toUpperCase()}` };
+    }
     const [row] = kind==="sale"
       ? await sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
       : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
-      : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(data.data)}::jsonb)::text AS result`;
+      : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(payload)}::jsonb)::text AS result`;
     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
     refresh();
     return { posted };

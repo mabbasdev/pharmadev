@@ -1,7 +1,7 @@
 import type { AccountRow,AccountTotals,OperationRow,ReportKind } from "./data";
 import { formatCurrency } from "@/lib/utils";
 
-export type ReportTable={columns:string[];rows:(string|number|null)[][];links?:string[]};
+export type ReportTable={columns:string[];rows:(string|number|null)[][];links?:string[];emptyMessage?:string};
 export function accountTable(rows:AccountRow[],formatted=false):ReportTable {
   const amount=(value:string,currency:string)=>formatted?formatCurrency(value,currency):Number(value);
   return {columns:["Date (PKT)","Reference","Customer","Type","Method","Currency","Debit","Credit","Balance"],

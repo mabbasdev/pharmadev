@@ -107,6 +107,22 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
   ` as InventoryDocument[];
 }
 
+export async function readAdjustmentCount(documentId: string) {
+  const { sql, distributor } = developmentConnection();
+  const [row] = await sql`
+    SELECT a.details->>'expectedQuantity' AS recorded, a.details->>'countedQuantity' AS counted,
+      receipt.id AS receipt_id, receipt.reference
+    FROM inventory_documents a JOIN distributors d ON d.id = a.distributor_id
+    JOIN inventory_cost_layers layer ON layer.distributor_id = d.id AND layer.id::text = a.details->>'layerId'
+    JOIN inventory_cost_layers origin
+      ON (origin.distributor_id, origin.id) = (layer.distributor_id, coalesce(layer.source_layer_id, layer.id))
+    JOIN inventory_documents receipt ON (receipt.distributor_id, receipt.id) = (origin.distributor_id, origin.receipt_id)
+    WHERE d.code = ${distributor} AND a.id = ${documentId} AND a.kind = 'adjustment'
+      AND a.details ? 'countedQuantity'
+  `;
+  return row as { recorded: string; counted: string; receipt_id: string; reference: string } | undefined;
+}
+
 export async function readMovements(target: { batch?: string; document?: string; warehouse?: string }, offset = 0) {
   const { sql, distributor } = developmentConnection();
   return await sql`
