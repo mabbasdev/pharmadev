@@ -1,11 +1,13 @@
 import type { InvoiceData } from "@/lib/inventory/invoices";
-import { pharmaDevUrl, salesInvoiceDisplay } from "@/lib/inventory/sales-invoice-display";
+import { pharmaDevUrl, salesInvoiceDisplay, salesInvoiceQrOptions } from "@/lib/inventory/sales-invoice-display";
 
 export async function downloadSalesInvoice(data:InvoiceData){
   const {jsPDF}=await import("jspdf");
+  const qr=data.shareUrl?await (await import("qrcode")).default.toDataURL(data.shareUrl,salesInvoiceQrOptions):null;
   const doc=new jsPDF({unit:"mm",format:"a4"});
   const view=salesInvoiceDisplay(data);
-  const ink="#164e3c", pale="#edf4ef", margin=12, right=198, usable=186, bottom=280;
+  const ink="#164e3c", pale="#edf4ef", margin=12, right=198, usable=186;
+  let bottom=qr?262:280;
   let y=15;
   const font=(size:number,bold=false,color="#182421")=>doc.setFont("helvetica",bold?"bold":"normal").setFontSize(size).setTextColor(color);
   function wrap(value:string,width:number):string[]{
@@ -97,10 +99,12 @@ export async function downloadSalesInvoice(data:InvoiceData){
   fit(footer.reduce((height,value)=>height+wrap(value,usable).length*4,0)+8);
   for(const value of footer){for(const line of wrap(value,usable)){doc.text(line,105,y,{align:"center"});y+=4;}}
   doc.textWithLink("Issued by PharmaDev",105,y+2,{url:pharmaDevUrl,align:"center"});
-  if(data.shareUrl){
-    fit(8);y+=7;
-    doc.textWithLink("Open read-only invoice",105,y+1,{url:data.shareUrl,align:"center"});
+  if(qr&&data.shareUrl){
+    const size=20, top=267;
+    doc.addImage(qr,"PNG",margin,top,size,size);
+    doc.link(margin,top,size,size,{url:data.shareUrl});
   }
+  bottom=280;
   if(view.terms.length){
     if(doc.getNumberOfPages()%2===0)doc.addPage();
     doc.addPage();

@@ -155,15 +155,15 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   if(data.documentNote)wrap(data.documentNote,usable,true);
   wrap(settings.footer,usable,true);
   if(qr&&data.shareUrl){
-    const qrSize=modern?33:29;
+    const qrSize=data.salesInvoice?20:modern?33:29;
     fit(qrSize+step+3);
-    const left=(width-qrSize)/2;
+    const left=data.salesInvoice?margin:(width-qrSize)/2;
     y+=2;
     doc.addImage(qr,"PNG",left,y,qrSize,qrSize);
     doc.link(left,y,qrSize,qrSize,{url:data.shareUrl});
     y+=qrSize+step;
     font(modern?9:8,true);
-    doc.textWithLink("Open read-only document",width/2,y,{url:data.shareUrl,align:"center"});
+    if(!data.salesInvoice)doc.textWithLink("Open read-only document",width/2,y,{url:data.shareUrl,align:"center"});
   }
   doc.save(`${data.reference}.pdf`);
 }

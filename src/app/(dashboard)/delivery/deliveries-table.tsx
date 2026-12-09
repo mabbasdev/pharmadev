@@ -8,7 +8,7 @@ import { SearchInput } from "@/components/ui/search-input";
 import Link from "@/components/ui/feature-link";
 import { DropdownMenu,DropdownMenuCheckboxItem,DropdownMenuContent,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CatalogSelect,popupSurface } from "../inventory/medicines/catalog-fields";
-import { tableTheme } from "../inventory/_ledger/ui";
+import { ActionLink, Header, tableTheme } from "../inventory/_ledger/ui";
 import { deliveryCell,deliveryColumns,deliveryStatuses,selectedDeliveryColumns,type DeliveryColumn } from "@/lib/inventory/delivery-table";
 import { shipmentLabel } from "@/lib/inventory/sales-invoice-display";
 import type { DeliveryRow,Rider } from "@/lib/inventory/delivery-directory";
@@ -67,7 +67,15 @@ export default function DeliveriesTable({rows,riders=[],riderId,status,query}:{
   const searchSoon=useDebouncedCallback(filter);
   const exportParams=new URLSearchParams({q:query,status,columns:columns.join(",")});
   if(riderId)exportParams.set("rider",riderId);
-  return <section className="space-y-3" aria-busy={pending}>
+  const exportActions=<>
+    <Button asChild variant="outline"><a href={`/delivery/orders/export?format=pdf&${exportParams}`}>Download PDF</a></Button>
+    <Button asChild variant="outline"><a href={`/delivery/orders/export?format=xlsx&${exportParams}`}>Download Excel</a></Button>
+  </>;
+  return <section className="space-y-4" aria-busy={pending}>
+    {!riderId&&<Header title="Deliveries" description="Assign riders and track customer shipments." actions={<>
+      {exportActions}
+      <ActionLink href="/delivery/riders">Delivery personnel</ActionLink>
+    </>}/>}
     <div className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:flex sm:flex-wrap">
       <SearchInput aria-label="Search deliveries" className="sm:flex-1 sm:basis-52" maxLength={160} placeholder="Search invoice, customer, address or rider"
         value={search} onChange={event=>{setSearch(event.target.value);searchSoon(event.target.value,status);}}/>
@@ -85,8 +93,7 @@ export default function DeliveriesTable({rows,riders=[],riderId,status,query}:{
             }}>{label}</DropdownMenuCheckboxItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Button asChild variant="outline"><a href={`/delivery/orders/export?format=pdf&${exportParams}`}>PDF</a></Button>
-      <Button asChild variant="outline"><a href={`/delivery/orders/export?format=xlsx&${exportParams}`}>Excel</a></Button>
+      {riderId&&exportActions}
     </div>
     <section className={tableTheme.surface}>
       <div className={tableTheme.scroll} role="region" tabIndex={0} aria-label="Delivery results">

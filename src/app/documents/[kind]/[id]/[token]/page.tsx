@@ -33,8 +33,9 @@ export default async function SharedDocument({params}:{params:Promise<{kind:stri
   }
   const data=await load(kind,id);
   if(!data)notFound();
-  return <main className="mx-auto max-w-4xl px-3 py-6 sm:p-8">
-    <p className="mb-3 text-sm text-muted-foreground">Read-only document</p>
+  return <main className="mx-auto max-w-4xl px-3 py-6 sm:p-8 print:max-w-none print:p-0">
+    <p className="mb-3 text-sm text-muted-foreground print:hidden">Read-only document</p>
+    {data.salesInvoice&&<style media="print">{"@page { size: A4; margin: 10mm; }"}</style>}
     <article data-paper className={styles.modern}><InvoiceContent data={data} showShare={false}/></article>
   </main>;
 }

@@ -8,7 +8,7 @@ function Facts({rows}:{rows:string[][]}){
   return <dl className={styles.values}>{rows.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
-export function SalesInvoice({data,showShare}:{data:InvoiceData;showShare:boolean}){
+export function SalesInvoice({data}:{data:InvoiceData}){
   const view=salesInvoiceDisplay(data);
   return <div className={styles.invoice}>
     <section className={styles.front}>
@@ -36,11 +36,13 @@ export function SalesInvoice({data,showShare}:{data:InvoiceData;showShare:boolea
         <div><strong className={styles.status}>{data.status}</strong>{view.statusDetail&&<p>{view.statusDetail}</p>}{data.documentNote&&<p>{data.documentNote}</p>}</div>
         <Facts rows={view.moneyRows}/>
       </div>
-      {showShare&&data.shareUrl&&<div className={styles.digitalOnly}><DocumentQr url={data.shareUrl}/></div>}
       <footer className={styles.footer}>
-        {view.terms.length>0&&<p>{data.settings.reverseNote||"Please see the reverse side for payment terms and warranty information."}</p>}
-        {data.settings.footer&&<p>{data.settings.footer}</p>}
-        <a href={pharmaDevUrl}>Issued by PharmaDev</a>
+        {data.shareUrl&&<div className={styles.footerQr}><DocumentQr url={data.shareUrl} invoice/></div>}
+        <div className={styles.footerText}>
+          {view.terms.length>0&&<p>{data.settings.reverseNote||"Please see the reverse side for payment terms and warranty information."}</p>}
+          {data.settings.footer&&<p>{data.settings.footer}</p>}
+          <a href={pharmaDevUrl}>Issued by PharmaDev</a>
+        </div>
       </footer>
     </section>
     {view.terms.length>0&&<section className={styles.back} aria-label="Reverse side">

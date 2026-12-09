@@ -6,7 +6,7 @@ import { SalesInvoice } from "./sales-invoice";
 import styles from "./receipt.module.css";
 
 export function InvoiceContent({data,showShare=true,legacy=false}: {data:InvoiceData;showShare?:boolean;legacy?:boolean}) {
-  if(data.salesInvoice&&!legacy)return <SalesInvoice data={data} showShare={showShare}/>;
+  if(data.salesInvoice&&!legacy)return <SalesInvoice data={data}/>;
   const {settings}=data;
   const money=(amount:string)=>formatCurrency(amount,data.currency);
   const contacts=[settings.phone,settings.email,settings.website].filter(Boolean);
@@ -44,8 +44,9 @@ export function InvoiceContent({data,showShare=true,legacy=false}: {data:Invoice
       {!data.purchaseOrder&&!data.originalReference&&<div><dt>Balance due</dt><dd>{money(data.balance)}</dd></div>}
     </dl>
     {!data.purchaseOrder&&<div className={styles.confirmation}><FileCheck2 size={17}/><div><strong>Payment status</strong><p>{data.status}</p></div></div>}
-    {showShare&&data.shareUrl&&<DocumentQr url={data.shareUrl}/>}
+    {showShare&&data.shareUrl&&!data.salesInvoice&&<DocumentQr url={data.shareUrl}/>}
     {data.documentNote&&<p className={styles.footer}>{data.documentNote}</p>}
     {settings.footer&&<footer className={styles.footer}>{settings.footer}</footer>}
+    {data.salesInvoice&&data.shareUrl&&<div className="mt-2"><DocumentQr url={data.shareUrl} invoice/></div>}
   </>;
 }

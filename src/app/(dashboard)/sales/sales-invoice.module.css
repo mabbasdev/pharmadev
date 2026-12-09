@@ -1,4 +1,5 @@
 .invoice { --invoice-ink: #164e3c; color: #182421; line-height: 1.45; font-size: 10pt; }
+.front { display: flex; flex-direction: column; }
 .heading { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; border-bottom: 2px solid var(--invoice-ink); padding-bottom: 12px; }
 .heading > div { min-width: 0; }
 .heading > div + div { border-left: 1px solid #b5c5bc; padding-left: 12px; }
@@ -23,12 +24,15 @@
 .summary dd { text-align: right; }
 .summary .values > div:last-child { border-top: 1px solid #b5c5bc; font-weight: 800; margin-top: 5px; padding-top: 5px; }
 .status { display: inline-block; border: 1px solid var(--invoice-ink); color: var(--invoice-ink); padding: 5px 8px; }
-.footer { text-align: center; border-top: 1px solid #b5c5bc; margin-top: 14px; padding-top: 7px; }
-.footer a { text-decoration: underline; }
+.footer { display: grid; grid-template-columns: 21mm minmax(0,1fr) 21mm; gap: 8px; align-items: end; margin-top: auto; padding-top: 14px; }
+.footerQr { grid-column: 1; grid-row: 1; }
+.footerText { grid-column: 2; grid-row: 1; border-top: 1px solid #b5c5bc; padding-top: 7px; text-align: center; }
+.footerText a { text-decoration: underline; }
 .back { margin-top: 20px; border-top: 1px solid #b5c5bc; padding-top: 12px; }
 .back section { border: 1px solid #b5c5bc; margin-top: 12px; }
 .back section p { padding: 10px; white-space: pre-wrap; overflow-wrap:anywhere; }
-@media screen and (max-width: 520px) { .heading,.panels,.summary { grid-template-columns: 1fr; } .heading > div + div { border-left: 0; padding-left: 0; } }
+@media screen and (min-width: 800px) { .front { min-height: 245mm; } }
+@media screen and (max-width: 520px) { .heading,.panels,.summary { grid-template-columns: 1fr; } .heading > div + div { border-left: 0; padding-left: 0; } .footer { grid-template-columns: 1fr; } .footerText { grid-column: 1; } .footerQr { grid-row: 2; } }
 @media print {
   .invoice,.invoice * { color:#000!important; background:transparent!important; box-shadow:none!important; border-color:#333!important; }
   .invoice { font: 9pt/1.3 Arial,sans-serif; }
@@ -38,6 +42,6 @@
   .items th,.items td { border: 1px solid; }
   .items tr, .summary, .footer, .panels { break-inside: avoid; }
   .items thead { display: table-header-group; }
-  .digitalOnly { display:none; }
+  .front { min-height: 273mm; }
   .back { break-before:page; break-before:left; margin-top:0; border-top:0; }
 }

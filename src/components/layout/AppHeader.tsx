@@ -52,6 +52,8 @@ const breadcrumbMap: Record<string, string> = {
   returns: "Returns",
   invoices: "Invoices",
   quotations: "Quotations",
+  delivery: "Delivery",
+  riders: "Delivery Personnel",
   purchases: "Purchases",
   orders: "Purchase Orders",
   suppliers: "Suppliers",
@@ -102,7 +104,7 @@ export default function AppHeader({ operator, onMobileMenuToggle, collapsed, onP
 
   const segments = pathname.split("/").filter(Boolean);
   const breadcrumbs = segments.map((segment, index) => ({
-    label: breadcrumbMap[segment] || segment,
+    label: segment === "orders" && segments[0] === "delivery" ? "Deliveries" : breadcrumbMap[segment] || segment,
     href: "/" + segments.slice(0, index + 1).join("/"),
     isLast: index === segments.length - 1,
   }));

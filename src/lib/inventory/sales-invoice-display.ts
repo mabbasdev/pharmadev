@@ -1,6 +1,7 @@
 import { formatCurrency } from "@/lib/utils";
 import type { InvoiceData } from "./invoices";
 
+export const salesInvoiceQrOptions={margin:4,width:288,errorCorrectionLevel:"M"} as const;
 export const pharmaDevUrl="https://pharmadev.net";
 const pakistan="Asia/Karachi";
 const dateFormat=new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:pakistan});
@@ -39,8 +40,8 @@ export function salesInvoiceDisplay(data:InvoiceData){
       ["Payment status",data.status],...(data.saleState?[["Sale status",data.saleState]]:[]),
       ...(data.originalReference?[["Original invoice",data.originalReference]]:[])],
     customer:[["Customer",data.customer],["Customer ID",data.customerId||"—"],["Phone",data.customerPhone||"—"],
-      ["Address",data.customerAddress||"—"],["Customer license #",data.customerLicense||"—"]],
-    delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Delivery man phone #",data.riderPhone||"—"]],
+      ["Address",data.customerAddress||"—"],["License #",data.customerLicense||"—"]],
+    delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
     headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
     lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",
       line.expiry?expiryFormat.format(new Date(line.expiry+"T12:00:00Z")):"—",String(line.quantity),money(line.unitPrice),
