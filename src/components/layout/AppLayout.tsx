@@ -6,7 +6,9 @@ import AppSidebar from "./AppSidebar";
 import AppHeader from "./AppHeader";
 import MobileSidebar from "./MobileSidebar";
 
-export default function AppLayout({ children }: { children: React.ReactNode }) {
+export type HeaderOperator = { name:string; title:string; email:string; photo:string|null };
+
+export default function AppLayout({ children, operator }: { children: React.ReactNode; operator:HeaderOperator|null }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [collapsed,setCollapsed]=useState(false);
@@ -45,7 +47,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       {/* Main Content */}
       <div className={`${collapsed?"":"lg:ml-64"} print:ml-0 min-h-screen transition-[margin] duration-200 motion-reduce:transition-none`}>
         <div className="contents print:hidden">
-          <AppHeader onMobileMenuToggle={()=>setMobileMenuOpen(true)} collapsed={collapsed}
+          <AppHeader operator={operator} onMobileMenuToggle={()=>setMobileMenuOpen(true)} collapsed={collapsed}
             onPreview={open=>{if(open){cancelClose();setPreview(true);}else closeSoon();}} onExpand={()=>toggle(false)}/>
         </div>
         <main id="main-content" data-dashboard-content className="p-3 sm:p-4 lg:p-6 xl:p-8 print:p-0" role="main">

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { developmentConnection, isDevelopment } from "@/lib/db/development";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
+import { readOperator } from "@/lib/operator-profile";
 import type { SaleQuote } from "@/lib/inventory/ledger-types";
 
 const id = z.uuid();
@@ -98,8 +99,12 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
       }
       payload = { ...data.data, quantity: Number(delta), reference: reference || `ADJ-${request.slice(0, 12).toUpperCase()}` };
     }
+    const issuer = kind === "sale" ? (await readOperator())?.name ?? "" : "";
     const [row] = kind==="sale"
-      ? await sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
+      ? (await sql.transaction([
+        sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
+        sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`,
+      ]))[1]
       : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(payload)}::jsonb)::text AS result`;
     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;

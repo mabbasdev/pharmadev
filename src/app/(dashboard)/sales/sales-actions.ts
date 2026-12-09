@@ -6,6 +6,7 @@ import { developmentConnection, isDevelopment } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { featureState, routeFeatureState } from "@/lib/features/definitions";
 import { saleColumns, type SaleColumn } from "@/lib/inventory/invoices";
+import { readOperator } from "@/lib/operator-profile";
 import { writeSaleColumns } from "@/lib/inventory/sales";
 
 async function allowed(path: string) {
@@ -45,24 +46,22 @@ export async function changeSale(raw: unknown) {
   }
 }
 
-const branding = z.object({
-  merchant:z.string().trim().min(1).max(100),
-  address:z.string().trim().max(240),
-  phone:z.string().trim().max(60),
-  email:z.string().trim().max(100).refine(value=>!value||z.email().safeParse(value).success),
-  website:z.string().trim().max(140),
+const invoiceStyle = z.object({
   footer:z.string().trim().max(240),
+  reverseNote:z.string().trim().max(240),
+  paymentTerms:z.string().trim().max(2500),
+  warranty:z.string().trim().max(2500),
   thermalWidth:z.enum(["58","80"]),
 });
 export async function saveInvoiceSettings(raw: unknown) {
-  const parsed = branding.safeParse(raw);
-  if (!parsed.success) return "Check the business name, email and field lengths.";
+  const parsed = invoiceStyle.safeParse(raw);
+  if (!parsed.success) return "Check the invoice field lengths.";
   try {
     if (!await allowed("/settings/invoice")) return "Invoice settings are unavailable.";
     const { sql, distributor } = developmentConnection();
     await sql`INSERT INTO invoice_settings(distributor_id,appearance)
       SELECT id,${JSON.stringify(parsed.data)}::jsonb FROM distributors WHERE code=${distributor}
-      ON CONFLICT(distributor_id) DO UPDATE SET appearance=excluded.appearance`;
+      ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance`;
     revalidatePath("/settings/invoice");
     revalidatePath("/sales","layout");
     return null;
@@ -79,7 +78,11 @@ export async function refundSaleItems(raw:unknown) {
     if(!await allowed("/sales/returns"))return {error:"Sales returns are unavailable."};
     const {sql,distributor}=developmentConnection();
     const {saleId,requestId,reason,method,items}=request.data;
-    await sql`SELECT post_item_refund(${distributor},${requestId},${saleId},${reason},${method},${JSON.stringify(items)}::jsonb)`;
+    const issuer=(await readOperator())?.name??"";
+    await sql.transaction([
+      sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
+      sql`SELECT post_item_refund(${distributor},${requestId},${saleId},${reason},${method},${JSON.stringify(items)}::jsonb)`,
+    ]);
     for(const path of ["/sales","/inventory","/dashboard","/reports"])revalidatePath(path,"layout");
     return {id:requestId};
   }catch(error){

@@ -13,9 +13,9 @@ async function readProfile() {
 
 export async function readInvoiceSettings() {
   const { sql, distributor } = developmentConnection();
-  const [row] = await sql`SELECT s.appearance::text FROM invoice_settings s
-    JOIN distributors d ON d.id=s.distributor_id WHERE d.code=${distributor}`;
-  return { ...invoiceDefaults, ...(row ? JSON.parse(row.appearance) : {}) } as InvoiceSettings;
+  const [row] = await sql`SELECT d.name,s.appearance::text FROM distributors d
+    LEFT JOIN invoice_settings s ON d.id=s.distributor_id WHERE d.code=${distributor}`;
+  return { ...invoiceDefaults, merchant:row?.name??invoiceDefaults.merchant, ...(row?.appearance ? JSON.parse(row.appearance) : {}) } as InvoiceSettings;
 }
 
 export async function readSaleColumns() {
@@ -66,11 +66,11 @@ export async function readRefundableLines(saleId:string) {
     ORDER BY l.id` as RefundableLine[];
 }
 
-export type ItemRefund={id:string;sale_id:string;reference:string;reason:string;method:string|null;net:string;tax:string;payout:string;
+export type ItemRefund={id:string;sale_id:string;reference:string;reason:string;issuer:string|null;method:string|null;net:string;tax:string;payout:string;
   posted_at:string;currency:string;customer:string|null;units:number};
 export async function readItemRefunds({saleId,refundId,offset=0}:{saleId?:string;refundId?:string;offset?:number}={}) {
   const {sql,distributor}=developmentConnection();
-  return await sql`SELECT r.id,r.sale_id,r.reference,r.reason,r.method,r.net::text,r.tax::text,r.payout::text,g.posted_at::text,g.currency,
+  return await sql`SELECT r.id,r.sale_id,r.reference,r.reason,r.issued_by AS issuer,r.method,r.net::text,r.tax::text,r.payout::text,g.posted_at::text,g.currency,
     s.details->>'customer' AS customer,(SELECT sum(l.quantity)::int FROM pos_item_refund_lines l WHERE l.refund_id=r.id) AS units
     FROM pos_item_refunds r JOIN distributors d ON d.id=r.distributor_id
     JOIN inventory_documents g ON g.id=r.id JOIN inventory_documents s ON s.id=r.sale_id
@@ -82,11 +82,11 @@ export async function readItemRefunds({saleId,refundId,offset=0}:{saleId?:string
 export async function readRefundLines(id:string) {
   const {sql,distributor}=developmentConnection();
   return await sql`SELECT l.name,l.quantity,l.net::text,l.restocked,g.unit_selling_price::text AS unit_price,
-      CASE WHEN NOT b.unbatched THEN b.lot_number END AS lot
+      CASE WHEN NOT b.unbatched THEN b.lot_number END AS lot,g.layer_id AS layer_id
     FROM pos_item_refund_lines l JOIN pos_item_refunds r ON r.id=l.refund_id JOIN distributors d ON d.id=r.distributor_id
     JOIN inventory_ledger g ON g.id=l.original_line JOIN inventory_cost_layers c ON c.id=g.layer_id JOIN inventory_batches b ON b.id=c.batch_id
     WHERE d.code=${distributor} AND r.id=${id} ORDER BY l.original_line` as
-      {name:string;quantity:number;net:string;restocked:boolean;unit_price:string;lot:string|null}[];
+      {name:string;quantity:number;net:string;restocked:boolean;unit_price:string;lot:string|null;layer_id:string}[];
 }
 
 export async function readDelivery(id:string) {

@@ -1,23 +1,47 @@
 import "server-only";
+import { developmentConnection } from "@/lib/db/development";
 import { documentShareUrl } from "@/lib/inventory/document-share";
 import { invoiceDefaults, type InvoiceData } from "@/lib/inventory/invoices";
 import type { InventoryDocument, SaleQuote } from "@/lib/inventory/ledger-types";
+import { invoiceAmount,invoiceDiscount,lineGross } from "@/lib/inventory/invoice-arithmetic";
 import { readInvoiceSettings } from "@/lib/inventory/sales";
 
+type Snapshot={issuer?:string;customer?:{id?:string;phone?:string;address?:string;license?:string}|null;expiries?:Record<string,string|null>};
+
 export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
-  const settings=sale.invoice_appearance
-    ? {...invoiceDefaults,...JSON.parse(sale.invoice_appearance)}
-    : await readInvoiceSettings();
+  const {sql,distributor}=developmentConnection();
+  const [row]=await sql`
+    SELECT n.sales_snapshot::text AS snapshot,n.delivery_snapshot->>'address' AS original_address,
+      c.customer_code,a.paid::text AS recorded_payments,r.rider_name,r.rider_phone
+    FROM sale_invoice_numbers n JOIN distributors d ON d.id=n.distributor_id
+    JOIN inventory_documents i ON (i.distributor_id,i.id)=(n.distributor_id,n.sale_id)
+    LEFT JOIN pos_customers c ON c.distributor_id=n.distributor_id AND c.id::text=i.details->>'customerId'
+    LEFT JOIN pos_sale_accounts a ON (a.distributor_id,a.id)=(n.distributor_id,n.sale_id)
+    LEFT JOIN sale_rider_assignments r ON (r.distributor_id,r.sale_id)=(n.distributor_id,n.sale_id)
+    WHERE d.code=${distributor} AND n.sale_id=${sale.id}`;
+  const snapshot:Snapshot|null=row?.snapshot?JSON.parse(row.snapshot):null;
+  const settings=sale.invoice_appearance?{...invoiceDefaults,...JSON.parse(sale.invoice_appearance)}:await readInvoiceSettings();
   const lines=(JSON.parse(sale.sale_lines??"[]") as SaleQuote["lines"]).map(line=>({
     name:line.name,lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
+    layerId:line.layerId,expiry:snapshot?.expiries?.[line.layerId],
+    discount:invoiceDiscount(lineGross(line.unitPrice,line.quantity),line.revenue),
   }));
-  const subtotal=lines.reduce((total,line)=>total+Number(line.unitPrice)*line.quantity,0);
+  const subtotal=lines.reduce((total,line)=>total+lineGross(line.unitPrice,line.quantity),BigInt(0));
+  const reversed=Boolean(sale.reversal_reason);
+  const balance=reversed?"0":sale.balance??"0";
+  const paid=reversed?"0":sale.paid??"0";
+  const credited=sale.credited_total??"0";
+  const state=reversed?"Reversed":sale.payment_status==="Refunded"?"Returned in full":Number(credited)>0?"Partially returned":undefined;
   return {
-    settings,lines,shareUrl:documentShareUrl("invoice",sale.id),reference:sale.reference,date:sale.posted_at,warehouse:sale.warehouse,
+    salesInvoice:true,settings,lines,shareUrl:documentShareUrl("invoice",sale.id),reference:sale.reference,date:sale.posted_at,warehouse:sale.warehouse,
     customer:sale.customer||"Walk-in customer",customerGroup:sale.customer_group,payment:sale.payment,
-    currency:sale.currency,taxRate:sale.tax_rate??"0",status:sale.payment_status??"Unpaid",
-    subtotal:subtotal.toFixed(2),discount:Math.max(0,subtotal-Number(sale.net??0)).toFixed(2),
-    net:sale.net??"0",tax:sale.tax??"0",total:sale.total??"0",paid:sale.paid??"0",balance:sale.balance??"0",
-    credited:sale.credited_total??"0",refunded:sale.refunded_amount??"0",change:sale.change??"0",
+    customerId:snapshot?snapshot.customer?.id:row?.customer_code,customerPhone:snapshot?.customer?.phone,
+    customerAddress:snapshot?snapshot.customer?.address:row?.original_address,customerLicense:snapshot?.customer?.license,
+    issuer:snapshot?.issuer,shipmentStatus:sale.shipment_status??undefined,riderName:row?.rider_name,riderPhone:row?.rider_phone,
+    currency:sale.currency,taxRate:sale.tax_rate??"0",
+    status:Number(balance)>0?(Number(paid)>0?"Partially Paid":"Unpaid"):(state==="Returned in full"||reversed?"No Payment Due":"Paid"),
+    saleState:state,subtotal:invoiceAmount(subtotal),discount:invoiceDiscount(subtotal,sale.net??"0"),
+    net:sale.net??"0",tax:sale.tax??"0",total:sale.total??"0",paid,balance,
+    recordedPayments:row?.recorded_payments??paid,credited,refunded:sale.refunded_amount??"0",change:sale.change??"0",
   };
 }

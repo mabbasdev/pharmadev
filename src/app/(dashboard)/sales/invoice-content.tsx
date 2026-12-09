@@ -2,9 +2,11 @@ import { FileCheck2, Pill } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import type { InvoiceData } from "@/lib/inventory/invoices";
 import { DocumentQr } from "./document-qr";
+import { SalesInvoice } from "./sales-invoice";
 import styles from "./receipt.module.css";
 
-export function InvoiceContent({data,showShare=true}: {data:InvoiceData;showShare?:boolean}) {
+export function InvoiceContent({data,showShare=true,legacy=false}: {data:InvoiceData;showShare?:boolean;legacy?:boolean}) {
+  if(data.salesInvoice&&!legacy)return <SalesInvoice data={data} showShare={showShare}/>;
   const {settings}=data;
   const money=(amount:string)=>formatCurrency(amount,data.currency);
   const contacts=[settings.phone,settings.email,settings.website].filter(Boolean);

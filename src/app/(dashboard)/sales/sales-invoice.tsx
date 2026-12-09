@@ -1,0 +1,51 @@
+import Image from "next/image";
+import type { InvoiceData } from "@/lib/inventory/invoices";
+import { pharmaDevUrl,salesInvoiceDisplay } from "@/lib/inventory/sales-invoice-display";
+import { DocumentQr } from "./document-qr";
+import styles from "./sales-invoice.module.css";
+
+function Facts({rows}:{rows:string[][]}){
+  return <dl className={styles.values}>{rows.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+export function SalesInvoice({data,showShare}:{data:InvoiceData;showShare:boolean}){
+  const view=salesInvoiceDisplay(data);
+  return <div className={styles.invoice}>
+    <section className={styles.front}>
+      <header className={styles.heading}>
+        <div className={styles.business}>
+          {data.settings.logo&&<Image src={data.settings.logo} alt="" width={164} height={66} unoptimized className={styles.logo}/>}
+          <h1>{data.settings.merchant}</h1>
+          {data.settings.address&&<p>{data.settings.address}</p>}
+          {[data.settings.phone,data.settings.email,data.settings.website].filter(Boolean).length>0&&
+            <p>{[data.settings.phone,data.settings.email,data.settings.website].filter(Boolean).join(" · ")}</p>}
+        </div>
+        <div><h2>{view.title}</h2><Facts rows={view.invoice}/></div>
+      </header>
+      <div className={styles.panels}>
+        <section><h3>Customer</h3><Facts rows={view.customer}/></section>
+        <section><h3>Delivery</h3><Facts rows={view.delivery}/></section>
+      </div>
+      <div className={styles.tableScroll}>
+        <table className={styles.items}>
+          <thead><tr>{view.headlines.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{cell}</td>)}</tr>)}</tbody>
+        </table>
+      </div>
+      <div className={styles.summary}>
+        <div><strong className={styles.status}>{data.status}</strong>{view.statusDetail&&<p>{view.statusDetail}</p>}{data.documentNote&&<p>{data.documentNote}</p>}</div>
+        <Facts rows={view.moneyRows}/>
+      </div>
+      {showShare&&data.shareUrl&&<div className={styles.digitalOnly}><DocumentQr url={data.shareUrl}/></div>}
+      <footer className={styles.footer}>
+        {view.terms.length>0&&<p>{data.settings.reverseNote||"Please see the reverse side for payment terms and warranty information."}</p>}
+        {data.settings.footer&&<p>{data.settings.footer}</p>}
+        <a href={pharmaDevUrl}>Issued by PharmaDev</a>
+      </footer>
+    </section>
+    {view.terms.length>0&&<section className={styles.back} aria-label="Reverse side">
+      <header><h2>{view.title} · Reverse side</h2><p>{data.reference}</p></header>
+      {view.terms.map(([title,text])=><section key={title}><h3>{title}</h3><p>{text}</p></section>)}
+    </section>}
+  </div>;
+}

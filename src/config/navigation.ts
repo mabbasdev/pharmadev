@@ -38,9 +38,6 @@ import {
   Settings,
   HelpCircle,
   Stethoscope,
-  LogIn,
-  UserPlus,
-  KeyRound,
   User,
   type LucideIcon,
 } from "lucide-react";
@@ -90,6 +87,15 @@ export const navigation: NavItem[] = [
       { title: "Sales Returns", href: "/sales/returns", icon: RotateCcw },
       { title: "Invoices", href: "/sales/invoices", icon: FileText },
       { title: "Quotations", href: "/sales/quotations", icon: FileOutput },
+    ],
+  },
+  {
+    title: "Delivery",
+    href: "/delivery",
+    icon: Truck,
+    children: [
+      { title: "Deliveries", href: "/delivery/orders", icon: Truck },
+      { title: "Delivery Personnel", href: "/delivery/riders", icon: UserCheck },
     ],
   },
   {
@@ -172,8 +178,7 @@ export const navigation: NavItem[] = [
     icon: Settings,
     children: [
       { title: "General", href: "/settings/general", icon: Settings },
-      { title: "Pharmacy Profile", href: "/settings/profile", icon: Building2 },
-      { title: "Business", href: "/settings/business", icon: Landmark },
+      { title: "My Profile", href: "/settings/profile", icon: User },
       { title: "Tax", href: "/settings/tax", icon: ReceiptText },
       { title: "Payment", href: "/settings/payment", icon: CreditCard },
       { title: "Invoice", href: "/settings/invoice", icon: FileText },
@@ -186,16 +191,5 @@ export const navigation: NavItem[] = [
     title: "Help & Support",
     href: "/help",
     icon: HelpCircle,
-  },
-  {
-    title: "Authentication",
-    href: "/auth",
-    icon: LogIn,
-    children: [
-      { title: "Profile", href: "/profile", icon: User },
-      { title: "Login", href: "/login", icon: LogIn },
-      { title: "Register", href: "/register", icon: UserPlus },
-      { title: "Forgot Password", href: "/forgot-password", icon: KeyRound },
-    ],
   },
 ];

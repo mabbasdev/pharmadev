@@ -40,6 +40,8 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
         <ActionLink href="/customers/all">All Customers</ActionLink>
       </div>
       <div className="grid gap-5 p-5 sm:grid-cols-2 sm:p-6 lg:grid-cols-3">
+        <div><p className="text-sm text-muted-foreground">Customer ID</p><p className="mt-1">{customer.customer_code||"—"}</p></div>
+        {customer.kind==="pharmacy"&&<div><p className="text-sm text-muted-foreground">Pharmacy license</p><p className="mt-1">{customer.license_number||"—"}</p></div>}
         <div><p className="flex items-center gap-2 text-sm text-muted-foreground"><Phone size={15}/>Phone</p><p className="mt-1">{customer.phone||"—"}</p></div>
         <div><p className="flex items-center gap-2 text-sm text-muted-foreground"><UserRound size={15}/>Group</p><p className="mt-1">{customer.group_name||"—"}</p></div>
         {delivery&&<div><p className="flex items-center gap-2 text-sm text-muted-foreground"><MapPin size={15}/>Delivery address</p>

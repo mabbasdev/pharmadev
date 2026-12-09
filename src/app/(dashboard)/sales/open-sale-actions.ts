@@ -3,6 +3,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { developmentConnection,isDevelopment } from "@/lib/db/development";
 import { routeFeatureState } from "@/lib/features/definitions";
+import { readOperator } from "@/lib/operator-profile";
 import { readFeatureSettings } from "@/lib/features/settings";
 
 const rate=z.coerce.number().min(0).max(100);
@@ -23,7 +24,11 @@ export async function reviseSale(raw:unknown) {
   const {id,replacement,credit,balance,reason,...quote}=parsed.data;
   const {sql,distributor}=developmentConnection();
   try{
-    await sql`SELECT revise_open_sale(${distributor},${id},${replacement},${credit},${reason},${balance}::numeric,${JSON.stringify(quote)}::jsonb)`;
+    const issuer=(await readOperator())?.name??"";
+    await sql.transaction([
+      sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
+      sql`SELECT revise_open_sale(${distributor},${id},${replacement},${credit},${reason},${balance}::numeric,${JSON.stringify(quote)}::jsonb)`,
+    ]);
     refreshSale();
     return {id:replacement};
   }catch(error){

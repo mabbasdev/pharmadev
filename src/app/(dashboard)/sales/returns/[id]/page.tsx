@@ -18,6 +18,6 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
         <ActionLink href="/sales/returns">Sales Returns</ActionLink><ActionLink href={`/sales/all/${refund.sale_id}`}>Original sale</ActionLink></>}/>
       <p className="text-sm text-muted-foreground">Payout {formatCurrency(refund.payout,refund.currency)} · Applied to outstanding balance {formatCurrency((total-Number(refund.payout)).toFixed(4),refund.currency)}</p>
     </div>
-    <ReceiptControls data={data} initialFormat="modern"><InvoiceContent data={data}/></ReceiptControls>
+    <ReceiptControls data={data} initialFormat="modern" thermalChildren={<InvoiceContent data={data} legacy/>}><InvoiceContent data={data}/></ReceiptControls>
   </main>;
 }

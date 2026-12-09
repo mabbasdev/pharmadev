@@ -23,7 +23,10 @@ import { cn } from "@/lib/utils";
 import { NotificationBell } from "./WorkspaceNotifications";
 import { useTheme } from "@/components/providers/ThemeProvider";
 
+import type { HeaderOperator } from "./AppLayout";
+
 interface AppHeaderProps {
+  operator: HeaderOperator|null;
   onMobileMenuToggle: () => void;
   collapsed: boolean;
   onPreview: (open: boolean) => void;
@@ -78,7 +81,7 @@ const breadcrumbMap: Record<string, string> = {
   notifications: "Notifications",
   settings: "Settings",
   general: "General",
-  profile: "Pharmacy Profile",
+  profile: "My Profile",
   business: "Business",
   payment: "Payment",
   invoice: "Invoice",
@@ -87,15 +90,15 @@ const breadcrumbMap: Record<string, string> = {
   help: "Help & Support",
 };
 
-export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, onExpand }: AppHeaderProps) {
+export default function AppHeader({ operator, onMobileMenuToggle, collapsed, onPreview, onExpand }: AppHeaderProps) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   const access = useFeatureAccess();
   const notifications = access("/notifications");
-  const profile = access("/profile");
-  const userMenuVisible = ["/profile", "/settings/general", "/settings/payment", "/help", "/login"].some((path) => access(path) !== "hidden");
+  const profile = access("/settings/profile");
+  const userMenuVisible = ["/settings/profile", "/settings/general", "/settings/payment", "/help", "/login"].some((path) => access(path) !== "hidden");
 
   const segments = pathname.split("/").filter(Boolean);
   const breadcrumbs = segments.map((segment, index) => ({
@@ -172,13 +175,13 @@ export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, on
           className="hidden md:flex items-center gap-2 pl-3 border-l border-border hover:bg-muted/50 rounded-lg py-1.5 pr-2 transition-colors"
         >
           {profile !== "hidden" ? <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
-            <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={32} height={32} className="w-full h-full object-cover" />
+            <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={32} height={32} className="w-full h-full object-cover" />
           </div> : <Settings aria-hidden className="size-5 text-muted-foreground" />}
           {profile !== "hidden" && <div className="hidden lg:block text-left">
             <p className="text-sm font-medium text-foreground leading-tight">
-              Sarah Mitchell
+              {operator?.name??"My Profile"}
             </p>
-            <p className="text-xs text-muted-foreground">Owner</p>
+            {operator?.title&&<p className="text-xs text-muted-foreground">{operator.title}</p>}
           </div>}
           <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform duration-200", userMenuOpen && "rotate-180")} />
         </button>
@@ -191,7 +194,7 @@ export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, on
           type="button"
         >
           {profile !== "hidden" ? <div className="w-8 h-8 rounded-full overflow-hidden bg-primary flex items-center justify-center">
-            <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={32} height={32} className="w-full h-full object-cover" />
+            <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={32} height={32} className="w-full h-full object-cover" />
           </div> : <Settings aria-hidden className="size-5 text-muted-foreground" />}
         </button>
 
@@ -203,12 +206,12 @@ export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, on
               {profile !== "hidden" && <div className="p-4 border-b border-border bg-muted/30">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-full overflow-hidden bg-primary flex items-center justify-center shrink-0">
-                    <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={40} height={40} className="w-full h-full object-cover" />
+                    <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={40} height={40} className="w-full h-full object-cover" />
                   </div>
                   <div>
-                    <p className="text-sm font-semibold text-foreground">Sarah Mitchell</p>
-                    <p className="text-xs text-muted-foreground">sarah@pharmadev.net</p>
-                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-accent/15 text-accent-foreground mt-1">Owner</span>
+                    <p className="text-sm font-semibold text-foreground">{operator?.name??"My Profile"}</p>
+                    <p className="text-xs text-muted-foreground">{operator?.email}</p>
+                    {operator?.title&&<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-accent/15 text-accent-foreground mt-1">{operator.title}</span>}
                   </div>
                 </div>
               </div>}
@@ -216,7 +219,7 @@ export default function AppHeader({ onMobileMenuToggle, collapsed, onPreview, on
               {/* Menu items */}
               <div className="py-2">
                 <Link
-                  href="/profile"
+                  href="/settings/profile"
                   onClick={() => setUserMenuOpen(false)}
                   className="flex items-center gap-3 px-4 py-2.5 text-sm text-foreground hover:bg-muted transition-colors"
                 >

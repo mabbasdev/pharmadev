@@ -27,7 +27,6 @@ function routeFeature({ href, title }: Pick<NavItem, "href" | "title">, parent?:
 export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard").map((item) => {
   const feature = routeFeature(item);
   const children = item.children?.map((child) => routeFeature(child, feature.key)) ?? [];
-  if (item.href === "/auth") children.push(routeFeature({ href: "/reset-password", title: "Reset Password" }, feature.key));
   if (item.href === "/notifications") children.push({key:"expiry_email_alerts",label:"Expiry alert emails",parent:feature.key,
     description:"Allow the workspace to send expiry reminder digests.",initial:{enabled:true,hidden:false}});
   if (item.href === "/notifications") children.push({key:"stock_email_alerts",label:"Low and out-of-stock emails",parent:feature.key,

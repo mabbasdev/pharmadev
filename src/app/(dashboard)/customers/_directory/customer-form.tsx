@@ -26,9 +26,9 @@ export function CustomerForm({groups,customer,onSaved}:{groups:CustomerGroup[];c
     const selected=groups.find(g=>g.id===group),groupId=selected?.id??null;
     start(async()=>{
       try{
-        const result=await savePOSCustomer({id:key.current,label:name,kind,phone,groupId,create:!customer,...(locationEnabled?{location:{address:location.address,lat:location.lat===""?null:Number(location.lat),lng:location.lng===""?null:Number(location.lng)}}:{})});
+        const result=await savePOSCustomer({id:key.current,label:name,kind,phone,groupId,create:!customer,license:String(data.get("license")??""),...(locationEnabled?{location:{address:location.address,lat:location.lat===""?null:Number(location.lat),lng:location.lng===""?null:Number(location.lng)}}:{})});
         if(result.error){setError(result.error);return;}
-        onSaved({id:result.id!,name,phone,kind,group_id:groupId,group_name:selected?.name??null,discount:selected?.discount??"0"});
+        onSaved({id:result.id!,customer_code:result.customerCode,license_number:kind==="pharmacy"?String(data.get("license")??""):"",name,phone,kind,group_id:groupId,group_name:selected?.name??null,discount:selected?.discount??"0"});
       }catch{setError("Could not confirm the customer save.");}
     });
   }
@@ -39,6 +39,8 @@ export function CustomerForm({groups,customer,onSaved}:{groups:CustomerGroup[];c
       <div className="grid gap-2"><span className="text-sm font-medium">Customer type</span><CatalogSelect label="Customer type" value={kind} onChange={v=>setKind(v as POSCustomer["kind"])} items={[{value:"individual",label:"Individual"},{value:"pharmacy",label:"Pharmacy"}]}/></div>
       <div className="grid gap-2"><span className="text-sm font-medium">Customer group</span><CatalogSelect label="Customer group" value={group} onChange={setGroup} items={[{value:"none",label:"No group"},...groups.map(g=>({value:g.id,label:`${g.name} · ${Number(g.discount)}%`}))]}/></div>
     </div>
+    {customer?.customer_code&&<p className="text-sm text-muted-foreground">Customer ID {customer.customer_code}</p>}
+    {kind==="pharmacy"&&<Field label="Pharmacy license number"><input name="license" className={inputStyle} defaultValue={customer?.license_number} maxLength={100}/></Field>}
     {locationEnabled&&<div className="space-y-3 rounded-xl border p-3">
       <div className="flex flex-wrap justify-between gap-2"><p className="text-sm font-semibold">Google Maps delivery location</p>
         {previewMap&&<a href={previewMap} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary underline">Preview in Maps</a>}</div>

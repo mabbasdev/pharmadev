@@ -184,3 +184,14 @@ Apply `db/migrations/022_medicine_catalog_stock_controls.sql` after Migration 02
 - **Medicines:** PDF and Excel downloads include all rows matching the current filters and the selected columns. For read-only sharing, configure `APP_PUBLIC_URL` and `DOCUMENT_SHARE_SECRET`. A link shows current matching rows for seven days and excludes purchase costs. Shared links follow the catalog's existing development-mode and feature access controls.
 - **Saved medicine lists:** Select an expiry month to suggest an editable number such as `LOT-1-08:2027`. This label does not change a lot's actual expiry. Saving checks saleable stock across active warehouses. Order templates can still plan purchases without stock on hand. Shipments recheck stock in the source warehouse.
 - **Stock corrections:** Receive supplier deliveries and documented opening stock in Goods Received. Use Stock Adjustments to count a specific receipt layer and record a reason. The adjustment stores the counted quantity and its difference, and keeps the original source and cost. Existing audit records remain available.
+
+### Migration 023 — Sales invoices, settings and deliveries
+
+Apply `db/migrations/023_invoices_settings_delivery.sql` after 022 on your existing workspace. Keep the current data. The 022 QA reset has a schema allowlist and will reject the additional 023 tables.
+
+1. Enter the organization name, contact details and logo in **Settings → General**. Logo uploads use ImageKit and accept PNG or JPEG up to 512 KB. For Medica, enter **MEDICA HEALTHCARE DISTRIBUTION (PVT) LTD** in Organization name.
+2. Enter the approved payment terms and warranty in **Settings → Invoice**. Use A4 and two-sided printing with long-edge binding for a monochrome printout. The A4 download uses color and includes the terms on the reverse page if they are configured.
+3. Save the issuer name in **Settings → My Profile** before posting a new invoice. This checkout issuer reflects the development browser profile. Customer codes use the earliest recorded customer entry for legacy accounts, and the joining timestamp in Pakistan time for new accounts. New invoices record the available checkout details as a snapshot. Historical fields without a snapshot can be blank.
+4. In **Delivery**, create a rider, assign a pending delivery, then dispatch, mark picked up, and mark delivered. Delivery personnel PDFs and delivery exports use the workspace controls. Public rider links only show name, vehicle and verification and can be revoked or replaced. CNIC and license images are kept in the local-development workspace and excluded from shared pages and PDFs.
+
+Set `APP_PUBLIC_URL` to the working workspace origin for share links. Existing signed sales invoice links include the customer and delivery details printed on the invoice when available. Share them with the intended recipient.

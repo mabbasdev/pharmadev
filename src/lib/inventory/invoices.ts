@@ -4,8 +4,19 @@ export const invoiceDefaults = {
   phone: "",
   email: "",
   website: "",
-  footer: "Thank you for your purchase. Please keep this receipt for your records.",
+  footer: "Thank you for choosing us. We appreciate your business.",
   thermalWidth: "80",
+  logo: "",
+  owner: "",
+  businessLicense: "",
+  licenseExpiry: "",
+  registration: "",
+  taxNumber: "",
+  businessDescription: "",
+  paymentTerms: "",
+  warranty: "",
+  reverseNote: "Please see the reverse side for payment terms and warranty information.",
+
 };
 
 export type InvoiceSettings = typeof invoiceDefaults;
@@ -36,9 +47,23 @@ export type InvoiceLine = {
   quantity: number;
   unitPrice: string;
   amount: string;
+  expiry?: string | null;
+  layerId?: string;
+  discount?: string;
 };
 
 export type InvoiceData = {
+  salesInvoice?: boolean;
+  issuer?: string | null;
+  customerId?: string | null;
+  customerPhone?: string | null;
+  customerAddress?: string | null;
+  customerLicense?: string | null;
+  shipmentStatus?: string;
+  riderName?: string | null;
+  riderPhone?: string | null;
+  recordedPayments?: string;
+  saleState?: string;
   goodsReceipt?:boolean;
   documentLabel?: string;
   shareUrl?:string;

@@ -8,7 +8,7 @@ import type { InvoiceData } from "@/lib/inventory/invoices";
 import { CatalogSelect } from "../inventory/medicines/catalog-fields";
 import styles from "./receipt.module.css";
 
-export function ReceiptControls({ children, data, initialFormat }: { children: ReactNode; data:InvoiceData; initialFormat:"modern"|"thermal" }) {
+export function ReceiptControls({ children, thermalChildren, data, initialFormat }: { children: ReactNode; thermalChildren?:ReactNode; data:InvoiceData; initialFormat:"modern"|"thermal" }) {
   const [format,setFormat]=useState(initialFormat);
   const [width,setWidth]=useState(data.settings.thermalWidth);
   const [saving,setSaving]=useState(false);
@@ -24,7 +24,7 @@ export function ReceiptControls({ children, data, initialFormat }: { children: R
   }
   return <>
     <div className="flex flex-wrap items-center gap-2 print:hidden">
-      <Button variant={format==="modern"?"secondary":"outline"} aria-pressed={format==="modern"} onClick={()=>setFormat("modern")}>Modern invoice</Button>
+      <Button variant={format==="modern"?"secondary":"outline"} aria-pressed={format==="modern"} onClick={()=>setFormat("modern")}>A4 invoice</Button>
       <Button variant={format==="thermal"?"secondary":"outline"} aria-pressed={format==="thermal"} onClick={()=>setFormat("thermal")}>Thermal receipt</Button>
       {format==="thermal"&&<div className="w-24">
         <CatalogSelect label="Paper width" value={width} onChange={setWidth} items={[{value:"58",label:"58 mm"},{value:"80",label:"80 mm"}]}/>
@@ -32,7 +32,8 @@ export function ReceiptControls({ children, data, initialFormat }: { children: R
       <Button onClick={()=>window.print()}><Printer/>{format==="modern"?"Print invoice":"Print receipt"}</Button>
       <Button variant="outline" disabled={saving} onClick={download}><Download/>{saving?"Preparing…":"Download PDF"}</Button>
     </div>
+    {format==="modern"&&data.salesInvoice&&(data.settings.paymentTerms||data.settings.warranty)&&<p className="text-sm text-muted-foreground print:hidden">Print on A4 with two-sided printing and long-edge binding to place the terms on the reverse.</p>}
     <style media="print">{format==="modern"?"@page { size: A4; margin: 10mm; }":"@page { margin: 0; }"}</style>
-    <article className={format==="modern"?styles.modern:`${styles.paper} ${width==="58"?styles.narrow:""}`}>{children}</article>
+    <article className={format==="modern"?styles.modern:`${styles.paper} ${width==="58"?styles.narrow:""}`}>{format==="thermal"?(thermalChildren??children):children}</article>
   </>;
 }

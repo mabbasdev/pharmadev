@@ -4,11 +4,11 @@ import { cookies } from "next/headers";
 import { z } from "zod";
 import { developmentConnection, isDevelopment } from "@/lib/db/development";
 
-export const profileImageCookie = "pharmadev-profile-image";
+export const profileImageCookie = "pharmadev-operator";
 
 export async function currentImageProfile() {
   const store = await cookies();
-  const parsed = z.uuid().safeParse(store.get(profileImageCookie)?.value);
+  const parsed = z.uuid().safeParse(store.get(profileImageCookie)?.value ?? store.get("pharmadev-profile-image")?.value);
   return { store, profileId: parsed.success ? parsed.data : null };
 }
 
