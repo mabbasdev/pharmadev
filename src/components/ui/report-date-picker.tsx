@@ -9,7 +9,7 @@ import { localDay,shiftDay } from "@/lib/business-period";
 const dayFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"short",day:"numeric",timeZone:"UTC"});
 const monthFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"long",timeZone:"UTC"});
 
-export function ReportDatePicker({id,name,label,initial,optional=false,minDate}:{id?:string;name:string;label:string;initial:string;optional?:boolean;minDate?:string}) {
+export function ReportDatePicker({id,name,label,initial,optional=false,minDate,className}:{id?:string;name:string;label:string;initial:string;optional?:boolean;minDate?:string;className?:string}) {
   const [value,setValue]=useState(initial);
   const [month,setMonth]=useState((initial||localDay()).slice(0,7));
   const [open,setOpen]=useState(false);
@@ -22,7 +22,7 @@ export function ReportDatePicker({id,name,label,initial,optional=false,minDate}:
   return <>
     <input type="hidden" name={name} value={value}/>
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><Button id={id} aria-label={label} type="button" variant="outline" className="justify-start border-border bg-background text-foreground hover:bg-muted dark:text-foreground"><CalendarDays size={15}/>{value?dayFormat.format(new Date(value+"T00:00:00Z")):"Choose date"}</Button></PopoverTrigger>
+      <PopoverTrigger asChild><Button id={id} aria-label={label} type="button" variant="outline" className={cn("justify-start border-border bg-background text-foreground hover:bg-muted dark:text-foreground",className)}><CalendarDays size={15}/>{value?dayFormat.format(new Date(value+"T00:00:00Z")):"Choose date"}</Button></PopoverTrigger>
       <PopoverContent align="start" className="w-72 max-w-[calc(100vw-2rem)] rounded-xl border-border bg-card p-3 text-card-foreground" aria-label={label}>
         <div className="mb-2 flex items-center justify-between">
           <Button type="button" size="icon" variant="ghost" aria-label="Previous month" disabled={month<="2000-01"} onClick={()=>go(-1)}><ChevronLeft/></Button>

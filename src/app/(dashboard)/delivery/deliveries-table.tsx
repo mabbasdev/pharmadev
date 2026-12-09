@@ -13,6 +13,7 @@ import { deliveryCell,deliveryColumns,deliveryStatuses,selectedDeliveryColumns,t
 import { shipmentLabel } from "@/lib/inventory/sales-invoice-display";
 import type { DeliveryRow,Rider } from "@/lib/inventory/delivery-directory";
 import { changeDelivery } from "./actions";
+import { RiderAssignment } from "./rider-assignment";
 
 const preferenceKey="pharmadev-delivery-columns";
 function subscribe(listener:()=>void){
@@ -26,20 +27,19 @@ function DeliveryActions({row,riders}:{row:DeliveryRow;riders:Pick<Rider,"id"|"n
   const [pending,start]=useTransition();
   const [error,setError]=useState("");
   const router=useRouter();
-  function update(change:{rider?:string;status?:string}){
+  function update(status:string){
     setError("");
     start(async()=>{
-      try{const result=await changeDelivery({sale:row.id,...change});if(result)setError(result);else router.refresh();}
+      try{const result=await changeDelivery({sale:row.id,status});if(result)setError(result);else router.refresh();}
       catch{setError("Could not update this delivery.");}
     });
   }
   const next=row.status==="pending"?"dispatch":row.status==="dispatched"?"picked_up":row.status==="picked_up"?"delivered":null;
   return <div className="grid min-w-44 gap-2">
     {(row.status==="pending"||row.status==="dispatched")&&riders.length>0&&
-      <CatalogSelect label={`Assign rider to ${row.reference}`} placeholder="Assign a rider" disabled={pending}
-        value={row.rider_id??""} onChange={rider=>update({rider})}
-        items={riders.map(rider=>({value:rider.id,label:`${rider.name}${rider.verified?"":" · Unverified"}`}))}/>}
-    {next&&row.rider_id&&<Button size="sm" variant="outline" disabled={pending} onClick={()=>update({status:next})}>
+      <RiderAssignment sale={row.id} reference={row.reference} riders={riders}
+        current={row.rider_id?{id:row.rider_id,name:row.rider??"Assigned rider"}:null}/>}
+    {next&&row.rider_id&&<Button size="sm" variant="outline" disabled={pending} onClick={()=>update(next)}>
       {next==="dispatch"?"Dispatch":next==="picked_up"?"Mark picked up":"Mark delivered"}
     </Button>}
     {error&&<p className="max-w-56 whitespace-normal text-xs text-destructive" role="alert">{error}</p>}

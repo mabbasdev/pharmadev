@@ -71,42 +71,6 @@ export default function SecuritySettingsPage() {
           </button>
         </div>
       </div>
-
-      <div className="bg-card rounded-xl border border-border p-6 space-y-6">
-        <div className="flex items-center gap-2">
-          <Key className="h-5 w-5 text-primary" />
-          <h2 className="font-semibold text-foreground text-lg">Password Policy</h2>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="text-sm font-medium text-foreground mb-1.5 block">Minimum Password Length</label>
-            <input type="number" value={passwordMinLength} onChange={(e) => setPasswordMinLength(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
-          </div>
-          <div>
-            <label className="text-sm font-medium text-foreground mb-1.5 block">Session Timeout (minutes)</label>
-            <input type="number" value={sessionTimeout} onChange={(e) => setSessionTimeout(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
-          </div>
-          <div>
-            <label className="text-sm font-medium text-foreground mb-1.5 block">Max Login Attempts</label>
-            <input type="number" value={maxLoginAttempts} onChange={(e) => setMaxLoginAttempts(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
-          </div>
-        </div>
-        <div className="space-y-3">
-          {[
-            { label: "Require uppercase letters", enabled: requireUppercase, setEnabled: setRequireUppercase },
-            { label: "Require numbers", enabled: requireNumbers, setEnabled: setRequireNumbers },
-            { label: "Require special characters", enabled: requireSpecial, setEnabled: setRequireSpecial },
-          ].map((opt) => (
-            <div key={opt.label} className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/30">
-              <span className="text-sm text-foreground">{opt.label}</span>
-              <button onClick={() => opt.setEnabled(!opt.enabled)} className="relative">
-                <div className={`w-11 h-6 rounded-full transition-colors ${opt.enabled ? "bg-primary" : "bg-border"}`} />
-                <div className={`absolute left-0.5 top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${opt.enabled ? "translate-x-5" : ""}`} />
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
     </div>
   );
 }

@@ -2,6 +2,7 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { validPhone } from "@/lib/phone";
 import { z } from "zod";
 import { developmentConnection } from "@/lib/db/development";
 import { deliveryAccess,riderImageSlots,riderTokenHash } from "@/lib/inventory/delivery-directory";
@@ -35,13 +36,13 @@ export async function changeDelivery(raw:unknown){
 }
 
 const short=(limit:number)=>z.string().trim().max(limit);
-const riderSchema=z.object({name:short(160).min(1),phone:short(80).min(1),email:short(160).refine(v=>!v||z.email().safeParse(v).success),
+const riderSchema=z.object({name:short(160).min(1),phone:short(30).refine(validPhone),email:short(160).refine(v=>!v||z.email().safeParse(v).success),
   address:short(350),cnic:short(20).refine(v=>!v||/^\d{5}-?\d{7}-?\d$/.test(v)),license_number:short(100),
-  license_expires_on:z.union([z.literal(""),z.iso.date()]),vehicle:short(120),emergency_contact:short(120),
+  license_expires_on:z.union([z.literal(""),z.iso.date()]),vehicle:short(120),emergency_contact:short(30).refine(value=>!value||validPhone(value)),
   verified:z.boolean(),active:z.boolean(),version:z.string().max(80)});
 export async function saveRider(id:string|null,form:FormData){
   const data=riderSchema.safeParse({...Object.fromEntries(form),verified:form.get("verified")==="on",active:form.get("active")==="on"});
-  if(!data.success||(id&&!z.uuid().safeParse(id).success))return {error:"Check the name, phone, CNIC and license fields."};
+  if(!data.success||(id&&!z.uuid().safeParse(id).success))return {error:"Check the name, CNIC, license, and contact fields. Phone numbers need 7 to 15 digits."};
   try{
     if(!await deliveryAccess("/delivery/riders"))return {error:"Delivery personnel access is unavailable."};
     const images=await Promise.all(riderImageSlots.flatMap(slot=>{

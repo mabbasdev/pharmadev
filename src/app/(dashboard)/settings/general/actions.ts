@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { validPhone } from "@/lib/phone";
 import { z } from "zod";
 import { developmentConnection,isDevelopment } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
@@ -9,7 +10,7 @@ import { currentDistributorId,uploadImage,validateImage,discardUploads,ImageUplo
 
 const field=(max:number)=>z.string().trim().max(max);
 const identity=z.object({
-  merchant:field(160).min(1), address:field(350), phone:field(80),
+  merchant:field(160).min(1), address:field(350), phone:field(30).refine(value=>!value||validPhone(value)),
   email:field(160).refine(value=>!value||z.email().safeParse(value).success),
   website:field(200).refine(value=>!value||/^https?:\/\/[^\s]+$/i.test(value)&&z.url().safeParse(value).success),
   businessLicense:field(100), registration:field(100), taxNumber:field(100), owner:field(160),

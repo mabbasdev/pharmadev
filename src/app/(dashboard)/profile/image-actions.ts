@@ -1,5 +1,6 @@
 "use server";
 
+import { validPhone } from "@/lib/phone";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { developmentConnection, isDevelopment } from "@/lib/db/development";
@@ -62,7 +63,7 @@ export async function saveOperator(form: FormData) {
   const values = ["name","email","phone","title"].map(key=>String(form.get(key)??"").trim());
   const [name,email,phone,title] = values;
   if (!name || name.length>160 || email.length>160 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-    || phone.length>80 || title.length>100) return "Check the name and contact details.";
+    || phone.length>30 || (phone&&!validPhone(phone)) || title.length>100) return "Check the name and contact details. Phone numbers need 7 to 15 digits.";
   try {
     if (routeFeatureState("/settings/profile",(await readFeatureSettings()).policies)!=="available") return "Profile settings are unavailable.";
     const {store,profileId}=await currentImageProfile();

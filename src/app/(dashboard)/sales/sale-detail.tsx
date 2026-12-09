@@ -1,8 +1,10 @@
 import { notFound } from "next/navigation";
-import { CalendarDays, CreditCard, FileText, Package, Store, UserRound } from "lucide-react";
+import { CalendarDays, CreditCard, FileText, Package, Store, Truck, UserRound } from "lucide-react";
 import { readInventoryDocuments } from "@/lib/inventory/ledger";
 import { readDelivery,readItemRefunds } from "@/lib/inventory/sales";
-import { featureState } from "@/lib/features/definitions";
+import { readDeliveryRoster, readSaleRiderAssignment } from "@/lib/inventory/delivery-directory";
+import { RiderAssignment } from "../delivery/rider-assignment";
+import { featureState,routeFeatureState } from "@/lib/features/definitions";
 import { ShipmentStatusForm } from "./shipment-status-form";
 import { DispatchCard } from "./dispatch-card";
 import { readSalePayments } from "@/lib/inventory/shop";
@@ -28,6 +30,11 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
   const data=await invoiceData(sale);
   const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
   const canEdit=!history&&!invoices&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded";
+  const canAssign=!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
+    &&(sale.shipment_status==="pending"||sale.shipment_status==="dispatched")
+    &&routeFeatureState("/delivery/orders",project.policies)==="available"
+    &&routeFeatureState("/delivery/riders",project.policies)==="available";
+  const [riders,assignment]=canAssign?await Promise.all([readDeliveryRoster(),readSaleRiderAssignment(id)]):[[],undefined];
   const open=canEdit&&Number(data.balance)>0;
   const canRevise=open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
   const money=(amount:string)=>formatCurrency(amount,sale.currency);
@@ -65,6 +72,14 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
       </dl>
     </section>}
     {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
+      {canAssign&&<div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
+        <div className="flex items-center gap-3">
+          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Truck className="size-[18px]" aria-hidden/></span>
+          <div><h2 className="text-sm font-semibold">Delivery assignment</h2>
+            <p className="text-sm text-muted-foreground">{assignment?assignment.name:"Awaiting rider assignment"}</p></div>
+        </div>
+        <RiderAssignment key={assignment?.id??"unassigned"} sale={id} reference={sale.reference} current={assignment??null} riders={riders}/>
+      </div>}
       {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} editable={canEdit}/>}
       <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
         {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}

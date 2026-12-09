@@ -1,4 +1,3 @@
-import Image from "next/image";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { deliveryAccess,readDeliveries,readRiders } from "@/lib/inventory/delivery-directory";
@@ -17,9 +16,7 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
     <Header title={rider.name} description={`${rider.verified?"Verified":"Unverified"} · ${rider.delivered} delivered orders`}
       actions={<><ActionLink href="/delivery/riders">Back to delivery personnel</ActionLink>
       <a className="inline-flex items-center rounded-lg border px-3 py-2 text-sm hover:bg-muted" href={`/delivery/riders/${id}/pdf`}>Download profile PDF</a></>}/>
-    {rider.images.includes("photo")&&<Image key={rider.version} src={`/delivery/riders/${id}/image/photo?v=${encodeURIComponent(rider.version)}`}
-      alt="" width={80} height={80} unoptimized className="size-20 rounded-xl object-cover"/>}
-    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+    <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_minmax(15rem,0.36fr)]">
       <RiderForm rider={rider}/>
       <RiderShare id={id} existing={!!rider.share_expires_at && new Date(rider.share_expires_at)>new Date()} active={rider.active}/>
     </div>

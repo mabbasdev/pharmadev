@@ -6,12 +6,14 @@ import { useProjectSettings } from "@/components/providers/ProjectSettings";
 import { useState, useEffect } from "react";
 import Link from "@/components/ui/feature-link";
 import Image from "next/image";
+import type { HeaderOperator } from "./AppLayout";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { navigation, type NavItem as NavItemType } from "@/config/navigation";
 import { ChevronDown, X, Pill } from "lucide-react";
 
 interface MobileSidebarProps {
+  operator: HeaderOperator|null;
   open: boolean;
   onClose: () => void;
 }
@@ -97,7 +99,7 @@ function MobileNavItem({
   );
 }
 
-export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
+export default function MobileSidebar({ open, onClose, operator }: MobileSidebarProps) {
   const { policies } = useProjectSettings();
   const pathname = usePathname();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -111,9 +113,9 @@ export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
             pathname === child.href || pathname.startsWith(child.href + "/")
         )
     );
-    if (parent) {
-      setOpenMenu(parent.href);
-    }
+    if (!parent) return;
+    const frame = requestAnimationFrame(() => setOpenMenu(parent.href));
+    return () => cancelAnimationFrame(frame);
   }, [pathname]);
 
   // Reset open menu when sidebar closes
@@ -180,14 +182,14 @@ export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
 
         {/* User — pinned at bottom */}
         <div className="shrink-0 border-t border-white/10 p-4">
-          <Link href="/profile" onClick={onClose} className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
+          <Link href="/settings/profile" onClick={onClose} className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
             <div className="w-9 h-9 rounded-full overflow-hidden bg-accent/20 flex items-center justify-center shrink-0">
-              <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={36} height={36} className="w-full h-full object-cover" />
+              <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={36} height={36} className="w-full h-full object-cover" />
             </div>
             <div>
-              <p className="text-white text-sm font-medium">Sarah Mitchell</p>
+              <p className="text-white text-sm font-medium">{operator?.name??"My Profile"}</p>
               <p className="text-sidebar-foreground/50 text-xs">
-                Pharmacy Owner
+                {operator?.title}
               </p>
             </div>
           </Link>

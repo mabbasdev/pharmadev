@@ -1,0 +1,1061 @@
+diff --git a/src/app/(dashboard)/delivery/actions.ts b/src/app/(dashboard)/delivery/actions.ts
+index 83ef6e8..26a556c 100644
+--- a/src/app/(dashboard)/delivery/actions.ts
++++ b/src/app/(dashboard)/delivery/actions.ts
+@@ -2,6 +2,7 @@
+ 
+ import { randomBytes, randomUUID } from "node:crypto";
+ import { revalidatePath } from "next/cache";
++import { validPhone } from "@/lib/phone";
+ import { z } from "zod";
+ import { developmentConnection } from "@/lib/db/development";
+ import { deliveryAccess,riderImageSlots,riderTokenHash } from "@/lib/inventory/delivery-directory";
+@@ -35,13 +36,13 @@ export async function changeDelivery(raw:unknown){
+ }
+ 
+ const short=(limit:number)=>z.string().trim().max(limit);
+-const riderSchema=z.object({name:short(160).min(1),phone:short(80).min(1),email:short(160).refine(v=>!v||z.email().safeParse(v).success),
++const riderSchema=z.object({name:short(160).min(1),phone:short(30).refine(validPhone),email:short(160).refine(v=>!v||z.email().safeParse(v).success),
+   address:short(350),cnic:short(20).refine(v=>!v||/^\d{5}-?\d{7}-?\d$/.test(v)),license_number:short(100),
+-  license_expires_on:z.union([z.literal(""),z.iso.date()]),vehicle:short(120),emergency_contact:short(120),
++  license_expires_on:z.union([z.literal(""),z.iso.date()]),vehicle:short(120),emergency_contact:short(30).refine(value=>!value||validPhone(value)),
+   verified:z.boolean(),active:z.boolean(),version:z.string().max(80)});
+ export async function saveRider(id:string|null,form:FormData){
+   const data=riderSchema.safeParse({...Object.fromEntries(form),verified:form.get("verified")==="on",active:form.get("active")==="on"});
+-  if(!data.success||(id&&!z.uuid().safeParse(id).success))return {error:"Check the name, phone, CNIC and license fields."};
++  if(!data.success||(id&&!z.uuid().safeParse(id).success))return {error:"Check the name, CNIC, license, and contact fields. Phone numbers need 7 to 15 digits."};
+   try{
+     if(!await deliveryAccess("/delivery/riders"))return {error:"Delivery personnel access is unavailable."};
+     const images=await Promise.all(riderImageSlots.flatMap(slot=>{
+diff --git a/src/app/(dashboard)/delivery/deliveries-table.tsx b/src/app/(dashboard)/delivery/deliveries-table.tsx
+index 6fc0a3b..b7dd6ca 100644
+--- a/src/app/(dashboard)/delivery/deliveries-table.tsx
++++ b/src/app/(dashboard)/delivery/deliveries-table.tsx
+@@ -13,6 +13,7 @@ import { deliveryCell,deliveryColumns,deliveryStatuses,selectedDeliveryColumns,t
+ import { shipmentLabel } from "@/lib/inventory/sales-invoice-display";
+ import type { DeliveryRow,Rider } from "@/lib/inventory/delivery-directory";
+ import { changeDelivery } from "./actions";
++import { RiderAssignment } from "./rider-assignment";
+ 
+ const preferenceKey="pharmadev-delivery-columns";
+ function subscribe(listener:()=>void){
+@@ -26,20 +27,19 @@ function DeliveryActions({row,riders}:{row:DeliveryRow;riders:Pick<Rider,"id"|"n
+   const [pending,start]=useTransition();
+   const [error,setError]=useState("");
+   const router=useRouter();
+-  function update(change:{rider?:string;status?:string}){
++  function update(status:string){
+     setError("");
+     start(async()=>{
+-      try{const result=await changeDelivery({sale:row.id,...change});if(result)setError(result);else router.refresh();}
++      try{const result=await changeDelivery({sale:row.id,status});if(result)setError(result);else router.refresh();}
+       catch{setError("Could not update this delivery.");}
+     });
+   }
+   const next=row.status==="pending"?"dispatch":row.status==="dispatched"?"picked_up":row.status==="picked_up"?"delivered":null;
+   return <div className="grid min-w-44 gap-2">
+     {(row.status==="pending"||row.status==="dispatched")&&riders.length>0&&
+-      <CatalogSelect label={`Assign rider to ${row.reference}`} placeholder="Assign a rider" disabled={pending}
+-        value={row.rider_id??""} onChange={rider=>update({rider})}
+-        items={riders.map(rider=>({value:rider.id,label:`${rider.name}${rider.verified?"":" · Unverified"}`}))}/>}
+-    {next&&row.rider_id&&<Button size="sm" variant="outline" disabled={pending} onClick={()=>update({status:next})}>
++      <RiderAssignment sale={row.id} reference={row.reference} riders={riders}
++        current={row.rider_id?{id:row.rider_id,name:row.rider??"Assigned rider"}:null}/>}
++    {next&&row.rider_id&&<Button size="sm" variant="outline" disabled={pending} onClick={()=>update(next)}>
+       {next==="dispatch"?"Dispatch":next==="picked_up"?"Mark picked up":"Mark delivered"}
+     </Button>}
+     {error&&<p className="max-w-56 whitespace-normal text-xs text-destructive" role="alert">{error}</p>}
+diff --git a/src/app/(dashboard)/delivery/rider-assignment.tsx b/src/app/(dashboard)/delivery/rider-assignment.tsx
+new file mode 100644
+index 0000000..dfa522e
+--- /dev/null
++++ b/src/app/(dashboard)/delivery/rider-assignment.tsx
+@@ -0,0 +1,47 @@
++"use client";
++
++import { useState,useTransition } from "react";
++import { useRouter } from "next/navigation";
++import { toast } from "sonner";
++import { Button } from "@/components/ui/button";
++import { CatalogSelect } from "../inventory/medicines/catalog-fields";
++import { changeDelivery } from "./actions";
++import type { Rider } from "@/lib/inventory/delivery-directory";
++
++export function RiderAssignment({sale,reference,current,riders}:{
++  sale:string;reference:string;current:{id:string;name:string}|null;
++  riders:Pick<Rider,"id"|"name"|"verified">[];
++}){
++  const [selected,setSelected]=useState(current?.id??"");
++  const [error,setError]=useState("");
++  const [pending,start]=useTransition();
++  const router=useRouter();
++  const options=riders.map(rider=>({value:rider.id,label:`${rider.name}${rider.verified?"":" · Unverified"}`}));
++  if(current&&!riders.some(rider=>rider.id===current.id))options.unshift({value:current.id,label:`${current.name} · Inactive`});
++  function assign(){
++    if(!selected||selected===current?.id||pending)return;
++    const rider=riders.find(rider=>rider.id===selected);
++    if(!rider)return;
++    setError("");
++    start(async()=>{
++      try{
++        const result=await changeDelivery({sale,rider:rider.id});
++        if(result){setError(result);return;}
++        toast.success(`${rider.name} assigned to ${reference}.`);
++        router.refresh();
++      }catch{setError("Could not assign the delivery rider.");}
++    });
++  }
++  if(!riders.length&&!current)return <p className="text-sm text-muted-foreground">No active riders are available.</p>;
++  return <div className="grid gap-2">
++    <div className="flex flex-wrap items-center gap-2">
++      <div className="min-w-40 flex-1">
++        <CatalogSelect label={`Delivery rider for ${reference}`} placeholder="Choose a rider" value={selected}
++          disabled={pending||!riders.length} onChange={value=>{setSelected(value);setError("");}} items={options}/>
++      </div>
++      <Button type="button" size="sm" disabled={pending||selected===current?.id||!riders.some(rider=>rider.id===selected)}
++        onClick={assign}>{pending?"Assigning…":current?"Reassign rider":"Assign rider"}</Button>
++    </div>
++    {error&&<p className="max-w-64 whitespace-normal text-sm text-destructive" role="alert">{error}</p>}
++  </div>;
++}
+diff --git a/src/app/(dashboard)/delivery/riders/[id]/page.tsx b/src/app/(dashboard)/delivery/riders/[id]/page.tsx
+index c33e850..c6d0cec 100644
+--- a/src/app/(dashboard)/delivery/riders/[id]/page.tsx
++++ b/src/app/(dashboard)/delivery/riders/[id]/page.tsx
+@@ -1,4 +1,3 @@
+-import Image from "next/image";
+ import { notFound } from "next/navigation";
+ import { z } from "zod";
+ import { deliveryAccess,readDeliveries,readRiders } from "@/lib/inventory/delivery-directory";
+@@ -17,9 +16,7 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
+     <Header title={rider.name} description={`${rider.verified?"Verified":"Unverified"} · ${rider.delivered} delivered orders`}
+       actions={<><ActionLink href="/delivery/riders">Back to delivery personnel</ActionLink>
+       <a className="inline-flex items-center rounded-lg border px-3 py-2 text-sm hover:bg-muted" href={`/delivery/riders/${id}/pdf`}>Download profile PDF</a></>}/>
+-    {rider.images.includes("photo")&&<Image key={rider.version} src={`/delivery/riders/${id}/image/photo?v=${encodeURIComponent(rider.version)}`}
+-      alt="" width={80} height={80} unoptimized className="size-20 rounded-xl object-cover"/>}
+-    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
++    <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_minmax(15rem,0.36fr)]">
+       <RiderForm rider={rider}/>
+       <RiderShare id={id} existing={!!rider.share_expires_at && new Date(rider.share_expires_at)>new Date()} active={rider.active}/>
+     </div>
+diff --git a/src/app/(dashboard)/delivery/riders/new/page.tsx b/src/app/(dashboard)/delivery/riders/new/page.tsx
+index 7f815ff..e3ab947 100644
+--- a/src/app/(dashboard)/delivery/riders/new/page.tsx
++++ b/src/app/(dashboard)/delivery/riders/new/page.tsx
+@@ -5,7 +5,7 @@ import { RiderForm } from "../rider-form";
+ 
+ export default async function Page(){
+   if(!await deliveryAccess("/delivery/riders"))notFound();
+-  return <main className="max-w-4xl space-y-5">
++  return <main className="max-w-6xl space-y-5">
+     <Header title="Add delivery rider" actions={<ActionLink href="/delivery/riders">Back to delivery personnel</ActionLink>}/>
+     <RiderForm/>
+   </main>;
+diff --git a/src/app/(dashboard)/delivery/riders/rider-form.tsx b/src/app/(dashboard)/delivery/riders/rider-form.tsx
+index 6b02e40..fdde0f6 100644
+--- a/src/app/(dashboard)/delivery/riders/rider-form.tsx
++++ b/src/app/(dashboard)/delivery/riders/rider-form.tsx
+@@ -1,30 +1,38 @@
+ "use client";
+ 
+ import { useRouter } from "next/navigation";
+-import { useRef,useState } from "react";
++import { useId,useState } from "react";
++import { ContactRound, FileCheck2, IdCard, UserRound } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
++import { Checkbox } from "@/components/ui/checkbox";
++import { FormSection } from "@/components/ui/form-section";
++import { ImageField } from "@/components/ui/image-field";
++import { PhoneInput } from "@/components/ui/phone-input";
++import { ReportDatePicker } from "@/components/ui/report-date-picker";
+ import { Field,panelStyle } from "../../inventory/_ledger/ui";
+ import { saveRider,setRiderShare } from "../actions";
+-import type { Rider } from "@/lib/inventory/delivery-directory";
++import type { Rider,RiderImageSlot } from "@/lib/inventory/delivery-directory";
+ 
+-const fields=[
+-  ["name","Full name","text",160],["phone","Phone","tel",80],["email","Email","email",160],
+-  ["address","Address","text",350],["cnic","CNIC number","text",20],["license_number","Driving license number","text",100],
+-  ["license_expires_on","License expiry","date",10],["vehicle","Vehicle and plate number","text",120],
+-  ["emergency_contact","Emergency contact","text",120],
+-] as const;
+ const imageFields=[
+-  ["photo","Profile image"],["cnic-front","CNIC front"],["cnic-back","CNIC back"],
++  ["cnic-front","CNIC front"],["cnic-back","CNIC back"],
+   ["license-front","License front"],["license-back","License back"],
+ ] as const;
++const accept="image/jpeg,image/png,image/webp";
++const imageLimit=4*1024*1024;
+ 
+ export function RiderForm({rider}:{rider?:Rider}){
+   const router=useRouter();
+   const [pending,setPending]=useState(false);
+   const [message,setMessage]=useState("");
+-  const input=useRef<HTMLFormElement>(null);
+-  return <form ref={input} className={panelStyle} onSubmit={async event=>{
++  const [name,setName]=useState(rider?.name??"");
++  const [active,setActive]=useState(rider?.active??true);
++  const [verified,setVerified]=useState(rider?.verified??false);
++  const dateId=useId(),activeId=useId(),verifiedId=useId();
++  function storedImage(slot:RiderImageSlot){
++    return rider?.images.includes(slot)?`/delivery/riders/${rider.id}/image/${slot}?v=${encodeURIComponent(rider.version)}`:null;
++  }
++  return <form className="min-w-0 space-y-5" onSubmit={async event=>{
+     event.preventDefault();
+     const form=new FormData(event.currentTarget);
+     setPending(true);setMessage("");
+@@ -32,38 +40,65 @@ export function RiderForm({rider}:{rider?:Rider}){
+       const result=await saveRider(rider?.id??null,form);
+       if(result.error)setMessage(result.error);
+       else if(result.id&&!rider)router.push(`/delivery/riders/${result.id}`);
+-      else{
+-        input.current?.querySelectorAll<HTMLInputElement>('input[type="file"],input[name^="remove-"]').forEach(field=>{
+-          if(field.type==="file")field.value="";else field.checked=false;
+-        });
+-        setMessage("Rider profile saved.");router.refresh();
+-      }
++      else{setMessage("Rider profile saved.");router.refresh();}
+     }catch{setMessage("Could not save the rider profile.");}
+     finally{setPending(false);}
+   }}>
+     <input type="hidden" name="version" value={rider?.version??""}/>
+-    <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
+-      {fields.map(([key,label,type,max])=><Field key={key} label={label}>
+-        <Input name={key} type={type} required={key==="name"||key==="phone"} maxLength={max} defaultValue={rider?.[key]??""}/>
+-      </Field>)}
+-      <div className="space-y-2 self-center text-sm">
+-        <label className="flex items-center gap-2"><input type="checkbox" name="active" defaultChecked={rider?.active??true}/> Available for assignments</label>
+-        <label className="flex items-center gap-2"><input type="checkbox" name="verified" defaultChecked={rider?.verified??false}/> Verified by the workspace</label>
++    <fieldset disabled={pending} className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(15rem,1fr)]">
++      <div className="grid gap-5">
++        <FormSection title="Contact details" icon={ContactRound}>
++          <div className="grid gap-4 sm:grid-cols-2">
++            <Field label="Full name"><Input name="name" required maxLength={160} placeholder="e.g. Ali Khan" value={name} onChange={event=>setName(event.target.value)}/></Field>
++            <Field label="Phone"><PhoneInput name="phone" required maxLength={30} placeholder="0300 1234567" defaultValue={rider?.phone}/></Field>
++            <Field label="Email"><Input name="email" type="email" maxLength={160} placeholder="rider@example.com" defaultValue={rider?.email}/></Field>
++            <Field label="Emergency phone"><PhoneInput name="emergency_contact" maxLength={30} placeholder="0312 3456789" defaultValue={rider?.emergency_contact}/></Field>
++            <div className="sm:col-span-2"><Field label="Address"><Input name="address" maxLength={350} placeholder="Street, area, and city" defaultValue={rider?.address}/></Field></div>
++          </div>
++        </FormSection>
++        <FormSection title="Identification and vehicle" icon={IdCard}>
++          <div className="grid gap-4 sm:grid-cols-2">
++            <Field label="CNIC number"><Input name="cnic" inputMode="numeric" maxLength={15} placeholder="12345-1234567-1" defaultValue={rider?.cnic}
++              pattern={String.raw`[0-9]{5}-?[0-9]{7}-?[0-9]`} onInput={event=>{
++                const field=event.currentTarget;field.value=field.value.replace(/[^0-9-]/g,"");
++              }}/></Field>
++            <Field label="Driving license number"><Input name="license_number" maxLength={100} placeholder="e.g. ICT-123456" defaultValue={rider?.license_number}/></Field>
++            <div className="grid gap-2"><label className="text-sm font-medium" htmlFor={dateId}>License expiry</label>
++              <ReportDatePicker id={dateId} name="license_expires_on" label="License expiry" initial={rider?.license_expires_on??""} optional/></div>
++            <Field label="Vehicle and plate number"><Input name="vehicle" maxLength={120} placeholder="e.g. Motorcycle · ABC-123" defaultValue={rider?.vehicle}/></Field>
++          </div>
++        </FormSection>
+       </div>
++      <FormSection title="Rider profile" icon={UserRound}>
++        <div className="rounded-xl border border-border bg-primary/5 px-3 py-4 text-center">
++          <p className="break-words text-lg font-semibold">{name.trim()||"New rider"}</p>
++          <div className="mt-2 flex flex-wrap justify-center gap-2 text-xs font-medium">
++            <span className={active?"rounded-full bg-primary/10 px-2.5 py-1 text-primary":"rounded-full bg-muted px-2.5 py-1 text-muted-foreground"}>{active?"Available":"Inactive"}</span>
++            <span className="rounded-full border border-border px-2.5 py-1">{verified?"Verified":"Unverified"}</span>
++          </div>
++        </div>
++        <ImageField key={rider?.version??"new"} name="photo" label="Profile image" variant="avatar" stored={storedImage("photo")}
++          accept={accept} maxBytes={imageLimit} disabled={pending} removeName="remove-photo" hint="JPEG, PNG or WebP up to 4 MB."/>
++        <div className="grid gap-2 border-t border-border pt-4 text-sm">
++          <div className="flex items-center gap-2"><Checkbox id={activeId} checked={active} name="active" disabled={pending} onCheckedChange={value=>setActive(value===true)}/>
++            <label htmlFor={activeId}>Available for assignments</label></div>
++          <div className="flex items-center gap-2"><Checkbox id={verifiedId} checked={verified} name="verified" disabled={pending} onCheckedChange={value=>setVerified(value===true)}/>
++            <label htmlFor={verifiedId}>Verified by the workspace</label></div>
++        </div>
++      </FormSection>
++      <FormSection title="Identity documents" icon={FileCheck2} className="lg:col-span-2" description="Visible in the workspace and excluded from shared profiles.">
++        <div className="grid gap-4 sm:grid-cols-2">
++          {imageFields.map(([slot,label])=><div key={`${slot}-${rider?.version??"new"}`} className="min-w-0 rounded-xl border border-border p-3">
++            <ImageField name={slot} label={label} stored={storedImage(slot)} accept={accept} maxBytes={imageLimit}
++              disabled={pending} removeName={`remove-${slot}`} hint="JPEG, PNG or WebP up to 4 MB."/>
++          </div>)}
++        </div>
++      </FormSection>
+     </fieldset>
+-    <fieldset disabled={pending} className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
+-      <legend className="text-sm font-semibold">Profile and identity images</legend>
+-      <p className="text-sm text-muted-foreground sm:col-span-2">JPEG, PNG or WebP up to 4 MB each. Identity images are available only from the workspace and excluded from shared profiles.</p>
+-      {imageFields.map(([slot,label])=><div key={slot} className="space-y-2">
+-        <Field label={label}><Input type="file" name={slot} accept="image/png,image/jpeg,image/webp"/></Field>
+-        {rider?.images.includes(slot)&&<div className="flex flex-wrap gap-3 text-sm">
+-          <a className="text-primary underline" href={`/delivery/riders/${rider.id}/image/${slot}`} target="_blank" rel="noreferrer">View {label.toLowerCase()}</a>
+-          <label className="flex items-center gap-1"><input type="checkbox" name={`remove-${slot}`}/> Remove</label>
+-        </div>}
+-      </div>)}
+-    </fieldset>
+-    <Button disabled={pending}>{pending?"Saving…":"Save rider"}</Button>
+-    {message&&<p role="status" className="text-sm">{message}</p>}
++    <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
++      <Button disabled={pending}>{pending?"Saving…":"Save rider"}</Button>
++      {message&&<p role="status" className="text-sm text-muted-foreground">{message}</p>}
++    </div>
+   </form>;
+ }
+ 
+diff --git a/src/app/(dashboard)/profile/image-actions.ts b/src/app/(dashboard)/profile/image-actions.ts
+index de4bf68..7999a36 100644
+--- a/src/app/(dashboard)/profile/image-actions.ts
++++ b/src/app/(dashboard)/profile/image-actions.ts
+@@ -1,5 +1,6 @@
+ "use server";
+ 
++import { validPhone } from "@/lib/phone";
+ import { randomUUID } from "node:crypto";
+ import { revalidatePath } from "next/cache";
+ import { developmentConnection, isDevelopment } from "@/lib/db/development";
+@@ -62,7 +63,7 @@ export async function saveOperator(form: FormData) {
+   const values = ["name","email","phone","title"].map(key=>String(form.get(key)??"").trim());
+   const [name,email,phone,title] = values;
+   if (!name || name.length>160 || email.length>160 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+-    || phone.length>80 || title.length>100) return "Check the name and contact details.";
++    || phone.length>30 || (phone&&!validPhone(phone)) || title.length>100) return "Check the name and contact details. Phone numbers need 7 to 15 digits.";
+   try {
+     if (routeFeatureState("/settings/profile",(await readFeatureSettings()).policies)!=="available") return "Profile settings are unavailable.";
+     const {store,profileId}=await currentImageProfile();
+diff --git a/src/app/(dashboard)/profile/profile-client.tsx b/src/app/(dashboard)/profile/profile-client.tsx
+index f872718..31468c8 100644
+--- a/src/app/(dashboard)/profile/profile-client.tsx
++++ b/src/app/(dashboard)/profile/profile-client.tsx
+@@ -1,50 +1,73 @@
+-"use client";
+-
+-import Image from "next/image";
+-import { useState } from "react";
+-import { useRouter } from "next/navigation";
+-import { Button } from "@/components/ui/button";
+-import { Input } from "@/components/ui/input";
+-import { Field, Header, panelStyle } from "../inventory/_ledger/ui";
+-import { removeProfileImage, saveOperator, saveProfileImage } from "./image-actions";
+-
+-export default function ProfileClient({profile,photo,uploadsEnabled}:{
+-  profile:{name:string;email:string;phone:string;title:string}|null; photo:string|null; uploadsEnabled:boolean;
+-}){
+-  const [pending,setPending]=useState(false);
+-  const [message,setMessage]=useState("");
+-  const router=useRouter();
+-  async function run(task:()=>Promise<string|null>,success:string){
+-    setPending(true);setMessage("");
+-    try{const error=await task();setMessage(error??success);if(!error)router.refresh();}
+-    catch{setMessage("Could not confirm the change.");}
+-    finally{setPending(false);}
+-  }
+-  return <main className="max-w-3xl space-y-5">
+-    <Header title="My Profile" description="Set your contact details and the name used on new sales invoices on this browser."/>
+-    <form className={panelStyle} onSubmit={event=>{
+-      event.preventDefault();const form=new FormData(event.currentTarget);void run(()=>saveOperator(form),"Profile saved.");
+-    }}>
+-      <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
+-        <Field label="Full name"><Input name="name" required maxLength={160} defaultValue={profile?.name}/></Field>
+-        <Field label="Position"><Input name="title" maxLength={100} defaultValue={profile?.title}/></Field>
+-        <Field label="Email"><Input name="email" type="email" maxLength={160} defaultValue={profile?.email}/></Field>
+-        <Field label="Phone"><Input name="phone" type="tel" maxLength={80} defaultValue={profile?.phone}/></Field>
+-      </fieldset>
+-      <Button disabled={pending}>Save profile</Button>
+-    </form>
+-    <form className={panelStyle} onSubmit={event=>{
+-      event.preventDefault();const form=new FormData(event.currentTarget);
+-      void run(async()=>("error" in (await saveProfileImage(form)) ? "Could not save the photo. Use a JPEG, PNG or WebP up to 4 MB." : null),"Photo updated.");
+-    }}>
+-      <Image src={photo??"/img/avatar/default.jpg"} alt="Profile photo" width={72} height={72} unoptimized className="size-[72px] rounded-full object-cover"/>
+-      <Field label="Profile photo" hint="JPEG, PNG or WebP, up to 4 MB."><Input type="file" name="image" accept="image/jpeg,image/png,image/webp" required disabled={pending||!uploadsEnabled}/></Field>
+-      {!uploadsEnabled&&<p className="text-sm text-muted-foreground">Configure ImageKit to upload a photo.</p>}
+-      <div className="flex flex-wrap gap-2">
+-        <Button disabled={pending||!uploadsEnabled}>Upload photo</Button>
+-        {photo&&<Button variant="outline" type="button" disabled={pending} onClick={()=>run(removeProfileImage,"Photo removed.")}>Remove photo</Button>}
+-      </div>
+-    </form>
+-    {message&&<p role="status" className="text-sm">{message}</p>}
+-  </main>;
+-}
++"use client";
++
++import { useState } from "react";
++import { useRouter } from "next/navigation";
++import { CircleUserRound, ContactRound } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { ImageField } from "@/components/ui/image-field";
++import { FormSection } from "@/components/ui/form-section";
++import { PhoneInput } from "@/components/ui/phone-input";
++import { Field,Header } from "../inventory/_ledger/ui";
++import { removeProfileImage, saveOperator, saveProfileImage } from "./image-actions";
++
++export default function ProfileClient({profile,photo,uploadsEnabled}:{
++  profile:{name:string;email:string;phone:string;title:string}|null;photo:string|null;uploadsEnabled:boolean;
++}){
++  const [pending,setPending]=useState(false);
++  const [message,setMessage]=useState("");
++  const [preview,setPreview]=useState<string|null>(null);
++  const [imageKey,setImageKey]=useState(0);
++  const router=useRouter();
++
++  async function run(task:()=>Promise<string|null>,success:string){
++    setPending(true);setMessage("");
++    try{const error=await task();setMessage(error??success);if(!error)router.refresh();}
++    catch{setMessage("Could not confirm the change.");}
++    finally{setPending(false);}
++  }
++  return <main className="max-w-6xl space-y-6">
++    <Header title="My Profile" description="Update your contact details and the name printed on new sales invoices."/>
++    <div className="grid min-w-0 items-start gap-5 md:grid-cols-[minmax(0,1fr)_minmax(17rem,0.65fr)]">
++      <FormSection title="Personal details" icon={ContactRound}>
++        <form className="space-y-4" onSubmit={event=>{
++          event.preventDefault();const form=new FormData(event.currentTarget);void run(()=>saveOperator(form),"Profile saved.");
++        }}>
++          <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
++            <Field label="Full name"><Input name="name" required maxLength={160} placeholder="Full name" defaultValue={profile?.name}/></Field>
++            <Field label="Position"><Input name="title" maxLength={100} placeholder="e.g. Sales officer" defaultValue={profile?.title}/></Field>
++            <Field label="Email"><Input name="email" type="email" maxLength={160} placeholder="name@example.com" defaultValue={profile?.email}/></Field>
++            <Field label="Phone"><PhoneInput name="phone" maxLength={30} placeholder="+92 300 1234567" defaultValue={profile?.phone}/></Field>
++          </fieldset>
++          <Button disabled={pending}>Save profile</Button>
++        </form>
++      </FormSection>
++      <FormSection title="Profile photo" icon={CircleUserRound}>
++        <form className="space-y-4" onSubmit={event=>{
++          event.preventDefault();const form=new FormData(event.currentTarget);
++          void run(async()=>{
++            const result=await saveProfileImage(form);
++            if("error" in result)return result.error??"Could not upload the photo.";
++            setImageKey(value=>value+1);setPreview(null);return null;
++          },"Photo updated.");
++        }}>
++          <div className="text-center"><p className="font-semibold">{profile?.name??"My Profile"}</p>
++            {profile?.title&&<p className="text-sm text-muted-foreground">{profile.title}</p>}</div>
++          <ImageField key={imageKey} name="image" label="Profile photo" variant="avatar" stored={photo} fallback="/img/avatar/default.jpg"
++            accept="image/jpeg,image/png,image/webp" maxBytes={4*1024*1024} disabled={pending||!uploadsEnabled} onPreviewChange={setPreview}
++            hint="JPEG, PNG or WebP up to 4 MB."/>
++          {!uploadsEnabled&&<p className="text-xs text-muted-foreground">Configure ImageKit to upload a photo.</p>}
++          <div className="flex flex-wrap gap-2">
++            <Button disabled={pending||!uploadsEnabled||!preview}>Upload photo</Button>
++            {photo&&<Button variant="ghost" type="button" disabled={pending} onClick={()=>run(async()=>{
++              const error=await removeProfileImage();
++              if(!error){setImageKey(value=>value+1);setPreview(null);}
++              return error;
++            },"Photo removed.")}>Remove photo</Button>}
++          </div>
++        </form>
++      </FormSection>
++    </div>
++    {message&&<p role="status" className="text-sm text-muted-foreground">{message}</p>}
++  </main>;
++}
+diff --git a/src/app/(dashboard)/sales/sale-detail.tsx b/src/app/(dashboard)/sales/sale-detail.tsx
+index 87935f0..82600dd 100644
+--- a/src/app/(dashboard)/sales/sale-detail.tsx
++++ b/src/app/(dashboard)/sales/sale-detail.tsx
+@@ -1,8 +1,10 @@
+ import { notFound } from "next/navigation";
+-import { CalendarDays, CreditCard, FileText, Package, Store, UserRound } from "lucide-react";
++import { CalendarDays, CreditCard, FileText, Package, Store, Truck, UserRound } from "lucide-react";
+ import { readInventoryDocuments } from "@/lib/inventory/ledger";
+ import { readDelivery,readItemRefunds } from "@/lib/inventory/sales";
+-import { featureState } from "@/lib/features/definitions";
++import { readDeliveryRoster, readSaleRiderAssignment } from "@/lib/inventory/delivery-directory";
++import { RiderAssignment } from "../delivery/rider-assignment";
++import { featureState,routeFeatureState } from "@/lib/features/definitions";
+ import { ShipmentStatusForm } from "./shipment-status-form";
+ import { DispatchCard } from "./dispatch-card";
+ import { readSalePayments } from "@/lib/inventory/shop";
+@@ -28,6 +30,11 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
+   const data=await invoiceData(sale);
+   const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
+   const canEdit=!history&&!invoices&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded";
++  const canAssign=!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
++    &&(sale.shipment_status==="pending"||sale.shipment_status==="dispatched")
++    &&routeFeatureState("/delivery/orders",project.policies)==="available"
++    &&routeFeatureState("/delivery/riders",project.policies)==="available";
++  const [riders,assignment]=canAssign?await Promise.all([readDeliveryRoster(),readSaleRiderAssignment(id)]):[[],undefined];
+   const open=canEdit&&Number(data.balance)>0;
+   const canRevise=open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
+   const money=(amount:string)=>formatCurrency(amount,sale.currency);
+@@ -65,6 +72,14 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
+       </dl>
+     </section>}
+     {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
++      {canAssign&&<div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
++        <div className="flex items-center gap-3">
++          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Truck className="size-[18px]" aria-hidden/></span>
++          <div><h2 className="text-sm font-semibold">Delivery assignment</h2>
++            <p className="text-sm text-muted-foreground">{assignment?assignment.name:"Awaiting rider assignment"}</p></div>
++        </div>
++        <RiderAssignment key={assignment?.id??"unassigned"} sale={id} reference={sale.reference} current={assignment??null} riders={riders}/>
++      </div>}
+       {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} editable={canEdit}/>}
+       <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
+         {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
+diff --git a/src/app/(dashboard)/settings/general/actions.ts b/src/app/(dashboard)/settings/general/actions.ts
+index 93e87fb..5314cea 100644
+--- a/src/app/(dashboard)/settings/general/actions.ts
++++ b/src/app/(dashboard)/settings/general/actions.ts
+@@ -1,6 +1,7 @@
+ "use server";
+ 
+ import { revalidatePath } from "next/cache";
++import { validPhone } from "@/lib/phone";
+ import { z } from "zod";
+ import { developmentConnection,isDevelopment } from "@/lib/db/development";
+ import { readFeatureSettings } from "@/lib/features/settings";
+@@ -9,7 +10,7 @@ import { currentDistributorId,uploadImage,validateImage,discardUploads,ImageUplo
+ 
+ const field=(max:number)=>z.string().trim().max(max);
+ const identity=z.object({
+-  merchant:field(160).min(1), address:field(350), phone:field(80),
++  merchant:field(160).min(1), address:field(350), phone:field(30).refine(value=>!value||validPhone(value)),
+   email:field(160).refine(value=>!value||z.email().safeParse(value).success),
+   website:field(200).refine(value=>!value||/^https?:\/\/[^\s]+$/i.test(value)&&z.url().safeParse(value).success),
+   businessLicense:field(100), registration:field(100), taxNumber:field(100), owner:field(160),
+diff --git a/src/app/(dashboard)/settings/general/general-form.tsx b/src/app/(dashboard)/settings/general/general-form.tsx
+index c47463f..37e306f 100644
+--- a/src/app/(dashboard)/settings/general/general-form.tsx
++++ b/src/app/(dashboard)/settings/general/general-form.tsx
+@@ -1,50 +1,83 @@
+ "use client";
+ 
+-import { useState } from "react";
+-import Image from "next/image";
++import { useId,useState } from "react";
++import { Building2, Image as ImageIcon, ScrollText } from "lucide-react";
++import { useRouter } from "next/navigation";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
++import { Textarea } from "@/components/ui/textarea";
++import { PhoneInput } from "@/components/ui/phone-input";
++import { ImageField } from "@/components/ui/image-field";
++import { FormSection } from "@/components/ui/form-section";
++import { ReportDatePicker } from "@/components/ui/report-date-picker";
+ import type { InvoiceSettings } from "@/lib/inventory/invoices";
+-import { Field,Header,panelStyle,inputStyle } from "../../inventory/_ledger/ui";
++import { Field,Header } from "../../inventory/_ledger/ui";
+ import { saveGeneral } from "./actions";
+ 
+-const identityFields=[
+-  ["merchant","Organization name","text",160],["email","Email","email",160],["phone","Phone","tel",80],
+-  ["address","Address","text",350],["website","Website","url",200],["owner","Owner or contact name","text",160],
+-  ["businessLicense","Business or pharmacy license","text",100],["licenseExpiry","License expiry","date",10],
+-  ["registration","Registration number","text",100],["taxNumber","Tax registration number","text",100],
++const identity=[
++  ["merchant","Organization name","Organization or pharmacy name","text",160],
++  ["owner","Owner or contact name","Full name","text",160],
++  ["email","Email","accounts@example.com","email",160],
++  ["website","Website","https://example.com","url",200],
++  ["address","Address","Street, area, and city","text",350],
++] as const;
++const registration=[
++  ["businessLicense","Business or pharmacy license","License number"],
++  ["registration","Registration number","Business registration number"],
++  ["taxNumber","Tax registration number","Tax registration or NTN"],
+ ] as const;
+ 
+ export default function GeneralForm({initial,currency,uploadsEnabled}:{initial:InvoiceSettings;currency:string;uploadsEnabled:boolean}){
+   const [pending,setPending]=useState(false);
+   const [message,setMessage]=useState("");
+-  return <main className="max-w-4xl space-y-5">
+-    <Header title="General" description="Manage organization, pharmacy profile, and invoice branding."/>
+-    <form className={panelStyle} onSubmit={async event=>{
++  const dateId=useId();
++  const router=useRouter();
++  return <main className="max-w-6xl space-y-6">
++    <Header title="General" description="Manage your organization details, registration, and invoice branding."/>
++    <form className="space-y-5" onSubmit={async event=>{
+       event.preventDefault();
+       const data=new FormData(event.currentTarget);
+       setPending(true);setMessage("");
+-      try{setMessage(await saveGeneral(data)??"General settings saved.");}
+-      catch{setMessage("Could not save general settings.");}
++      try{
++        const error=await saveGeneral(data);
++        setMessage(error??"General settings saved.");
++        if(!error)router.refresh();
++      }catch{setMessage("Could not save general settings.");}
+       finally{setPending(false);}
+     }}>
+-      <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
+-        {identityFields.map(([key,label,type,max])=><Field key={key} label={label}>
+-          <Input name={key} type={type} maxLength={max} defaultValue={initial[key]} required={key==="merchant"}/>
+-        </Field>)}
+-        <Field label="Organization description"><textarea name="businessDescription" className={inputStyle} rows={3} maxLength={700} defaultValue={initial.businessDescription}/></Field>
+-        <Field label="Currency" hint="Managed in Super Admin."><Input value={currency} disabled/></Field>
+-        <div className="space-y-2 sm:col-span-2">
+-          {initial.logo&&<Image src={initial.logo} width={200} height={80} unoptimized alt="Current organization logo" className="h-16 w-auto object-contain"/>}
+-          <Field label="Invoice logo" hint="PNG or JPEG, up to 512 KB. A wide, transparent PNG works well. Keep lettering legible in grayscale.">
+-            <Input name="logo" type="file" accept="image/png,image/jpeg" disabled={!uploadsEnabled}/>
+-          </Field>
+-          {!uploadsEnabled&&<p className="text-sm text-muted-foreground">Configure ImageKit to upload a logo.</p>}
+-          {initial.logo&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" name="removeLogo"/> Remove current logo</label>}
++      <fieldset disabled={pending} className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.58fr)]">
++        <div className="space-y-5">
++          <FormSection title="Organization" icon={Building2}>
++            <div className="grid gap-4 sm:grid-cols-2">
++              {identity.map(([key,label,placeholder,type,max])=><div key={key} className={key==="address"?"sm:col-span-2":""}><Field label={label}>
++                <Input name={key} type={type} maxLength={max} placeholder={placeholder} defaultValue={initial[key]} required={key==="merchant"}/>
++              </Field></div>)}
++              <Field label="Phone"><PhoneInput name="phone" maxLength={30} placeholder="+92 300 1234567" defaultValue={initial.phone}/></Field>
++              <Field label="Currency"><Input value={currency} disabled/></Field>
++              <div className="sm:col-span-2"><Field label="Organization description"><Textarea name="businessDescription" rows={3} maxLength={700} placeholder="Describe your organization" defaultValue={initial.businessDescription}/></Field></div>
++            </div>
++          </FormSection>
++          <FormSection title="Registration and licensing" icon={ScrollText}>
++            <div className="grid gap-4 sm:grid-cols-2">
++              {registration.map(([key,label,placeholder])=><Field key={key} label={label}>
++                <Input name={key} placeholder={placeholder} maxLength={100} defaultValue={initial[key]}/>
++              </Field>)}
++              <div className="grid gap-2"><label className="text-sm font-medium" htmlFor={dateId}>License expiry</label>
++                <ReportDatePicker id={dateId} name="licenseExpiry" label="License expiry" optional initial={initial.licenseExpiry}/></div>
++            </div>
++          </FormSection>
+         </div>
++        <FormSection title="Invoice branding" icon={ImageIcon}>
++          <ImageField key={initial.logo} name="logo" label="Organization logo" variant="logo" stored={initial.logo}
++            accept="image/png,image/jpeg" maxBytes={512*1024} disabled={pending||!uploadsEnabled} removeName="removeLogo" removeDisabled={pending}
++            hint="PNG or JPEG up to 512 KB. A wide logo works well on A4 invoices."/>
++          {!uploadsEnabled&&<p className="text-xs text-muted-foreground">Configure ImageKit to upload a logo.</p>}
++        </FormSection>
+       </fieldset>
+-      <Button type="submit" disabled={pending}>{pending?"Saving…":"Save settings"}</Button>
+-      {message&&<p role="status" className="text-sm">{message}</p>}
++      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
++        <Button type="submit" disabled={pending}>{pending?"Saving…":"Save settings"}</Button>
++        {message&&<p role="status" className="text-sm text-muted-foreground">{message}</p>}
++      </div>
+     </form>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx b/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx
+index c0ddb98..336a93e 100644
+--- a/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx
++++ b/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx
+@@ -1,44 +1,70 @@
+-"use client";
+-
+-import { useState, useTransition } from "react";
+-import { Button } from "@/components/ui/button";
+-import { Input } from "@/components/ui/input";
+-import Link from "@/components/ui/feature-link";
+-import type { InvoiceSettings } from "@/lib/inventory/invoices";
+-import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
+-import { Field, Header, panelStyle,inputStyle } from "../../inventory/_ledger/ui";
+-import { saveInvoiceSettings } from "../../sales/sales-actions";
+-
+-const identity=[["merchant","Organization name"],["address","Address"],["phone","Phone"],["email","Email"],["website","Website"],["logo","Invoice logo"]] as const;
+-const settings=[["footer","Thank-you message",240],["reverseNote","Reverse-side reminder",240],
+-  ["paymentTerms","Payment terms (reverse side)",2500],["warranty","Warranty (reverse side)",2500]] as const;
+-
+-export default function InvoiceSettingsForm({ initial }: { initial: InvoiceSettings }) {
+-  const [width,setWidth]=useState(initial.thermalWidth);
+-  const [pending,start]=useTransition();
+-  const [feedback,setFeedback]=useState("");
+-  return <main className="max-w-4xl space-y-5">
+-    <Header title="Invoice Settings" description="Set receipt dimensions and the messages printed on future invoices."/>
+-    <form className={panelStyle} onSubmit={event=>{
+-      event.preventDefault();
+-      const values=Object.fromEntries(new FormData(event.currentTarget));
+-      start(async()=>{try {setFeedback(await saveInvoiceSettings({...values,thermalWidth:width}) || "Invoice settings saved.");}
+-        catch {setFeedback("Could not save invoice settings.");}});
+-    }}>
+-      <p className="text-sm text-muted-foreground">Organization details are managed in <Link className="font-semibold text-primary underline" href="/settings/general">General Settings</Link>.</p>
+-      <div className="grid gap-4 sm:grid-cols-2">
+-        {identity.map(([key,label])=><Field key={key} label={label} hint="From General Settings"><Input disabled value={key==="logo"?(initial.logo?"Logo configured":"—"):initial[key]||"—"}/></Field>)}
+-      </div>
+-      <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
+-        {settings.map(([key,label,max])=><Field key={key} label={label}>
+-          <textarea className={inputStyle} name={key} maxLength={max} rows={max>240?6:3} defaultValue={initial[key]}/>
+-        </Field>)}
+-        <Field label="Thermal paper width"><CatalogSelect label="Thermal paper width" value={width} onChange={setWidth}
+-          items={[{value:"58",label:"58 mm"},{value:"80",label:"80 mm"}]}/></Field>
+-        <Field label="Standard invoice paper"><Input value="A4" disabled/></Field>
+-      </fieldset>
+-      <Button type="submit" disabled={pending}>{pending?"Saving…":"Save settings"}</Button>
+-      {feedback&&<p role="status" className="text-sm">{feedback}</p>}
+-    </form>
+-  </main>;
+-}
++"use client";
++
++import { useState,useTransition } from "react";
++import Image from "next/image";
++import { Building2, FileText, Printer, ScrollText } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { Textarea } from "@/components/ui/textarea";
++import { FormSection } from "@/components/ui/form-section";
++import Link from "@/components/ui/feature-link";
++import type { InvoiceSettings } from "@/lib/inventory/invoices";
++import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
++import { Field, Header } from "../../inventory/_ledger/ui";
++import { saveInvoiceSettings } from "../../sales/sales-actions";
++
++const identity=[["merchant","Organization name"],["address","Address"],["phone","Phone"],["email","Email"],["website","Website"]] as const;
++
++export default function InvoiceSettingsForm({initial}:{initial:InvoiceSettings}){
++  const [width,setWidth]=useState(initial.thermalWidth);
++  const [pending,start]=useTransition();
++  const [feedback,setFeedback]=useState("");
++  return <main className="max-w-6xl space-y-6">
++    <Header title="Invoice Settings" description="Set the printing options and messages used on new invoices."/>
++    <form className="space-y-5" onSubmit={event=>{
++      event.preventDefault();
++      const values=Object.fromEntries(new FormData(event.currentTarget));
++      setFeedback("");
++      start(async()=>{try{setFeedback(await saveInvoiceSettings({...values,thermalWidth:width})??"Invoice settings saved.");}
++        catch{setFeedback("Could not save invoice settings.");}});
++    }}>
++      <fieldset disabled={pending} className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.58fr)]">
++        <div className="grid gap-5">
++          <FormSection title="Invoice front" icon={FileText}>
++            <Field label="Thank-you message"><Textarea name="footer" maxLength={240} rows={2} defaultValue={initial.footer} placeholder="Thank you for your business."/></Field>
++            <Field label="Reverse-side reminder"><Textarea name="reverseNote" maxLength={240} rows={2} defaultValue={initial.reverseNote} placeholder="Please see the reverse side for payment terms."/></Field>
++          </FormSection>
++          <FormSection title="Invoice reverse" icon={ScrollText} description="Printed on the reverse when terms or warranty are provided.">
++            <div className="grid gap-4 sm:grid-cols-2">
++              <Field label="Payment terms"><Textarea name="paymentTerms" maxLength={2500} rows={5} defaultValue={initial.paymentTerms} placeholder="Enter your approved payment terms."/></Field>
++              <Field label="Warranty"><Textarea name="warranty" maxLength={2500} rows={5} defaultValue={initial.warranty} placeholder="Enter your approved warranty text."/></Field>
++            </div>
++          </FormSection>
++          <FormSection title="Paper sizes" icon={Printer}>
++            <div className="grid gap-4 sm:grid-cols-2">
++              <Field label="Standard invoice"><Input value="A4" disabled/></Field>
++              <Field label="Thermal receipt">
++                <CatalogSelect label="Thermal receipt width" value={width} onChange={setWidth} items={[{value:"58",label:"58 mm"},{value:"80",label:"80 mm"}]}/>
++              </Field>
++            </div>
++          </FormSection>
++        </div>
++        <FormSection title="Organization on invoice" icon={Building2}>
++          <Link className="inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline" href="/settings/general">Edit in General Settings</Link>
++          <div className="grid gap-2">
++            <p className="text-sm font-medium">Invoice logo</p>
++            <div className="flex min-h-20 items-center justify-center rounded-xl border border-border bg-background p-3">
++              {initial.logo?<Image src={initial.logo} width={220} height={68} unoptimized alt="Invoice logo" className="max-h-16 w-auto object-contain"/>:
++                <span className="text-sm text-muted-foreground">No logo added</span>}
++            </div>
++          </div>
++          {identity.map(([key,label])=><Field key={key} label={label}><Input disabled value={initial[key]||"—"}/></Field>)}
++        </FormSection>
++      </fieldset>
++      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
++        <Button type="submit" disabled={pending}>{pending?"Saving…":"Save invoice settings"}</Button>
++        {feedback&&<p role="status" className="text-sm text-muted-foreground">{feedback}</p>}
++      </div>
++    </form>
++  </main>;
++}
+diff --git a/src/components/layout/AppLayout.tsx b/src/components/layout/AppLayout.tsx
+index a387445..ad5aaab 100644
+--- a/src/components/layout/AppLayout.tsx
++++ b/src/components/layout/AppLayout.tsx
+@@ -35,11 +35,12 @@ export default function AppLayout({ children, operator }: { children: React.Reac
+       {(!collapsed||preview)&&<div className="hidden lg:block print:hidden"
+         onPointerEnter={cancelClose} onPointerLeave={collapsed?closeSoon:undefined}
+         onKeyDown={event=>{if(event.key==="Escape")setPreview(false);}}>
+-        <AppSidebar overlay={collapsed} onCollapse={()=>collapsed?setPreview(false):toggle(true)}/>
++        <AppSidebar operator={operator} overlay={collapsed} onCollapse={()=>collapsed?setPreview(false):toggle(true)}/>
+       </div>}
+ 
+       {/* Mobile Sidebar */}
+       <MobileSidebar
++        operator={operator}
+         open={mobileMenuOpen}
+         onClose={() => setMobileMenuOpen(false)}
+       />
+diff --git a/src/components/layout/AppSidebar.tsx b/src/components/layout/AppSidebar.tsx
+index 3c62ad7..cb0bc05 100644
+--- a/src/components/layout/AppSidebar.tsx
++++ b/src/components/layout/AppSidebar.tsx
+@@ -7,7 +7,8 @@ import { useProjectSettings } from "@/components/providers/ProjectSettings";
+ import { useState, useEffect } from "react";
+ import Link from "@/components/ui/feature-link";
+ import Image from "next/image";
+-import { usePathname } from "next/navigation";
++import type { HeaderOperator } from "./AppLayout";
++import { usePathname, useRouter } from "next/navigation";
+ import { cn } from "@/lib/utils";
+ import { navigation, type NavItem as NavItemType } from "@/config/navigation";
+ import { ChevronDown, LogOut, Pill } from "lucide-react";
+@@ -85,9 +86,10 @@ function SidebarNavItem({ item, openMenu, setOpenMenu }: SidebarNavItemProps) {
+   );
+ }
+ 
+-export default function AppSidebar({onCollapse,overlay}: {onCollapse:()=>void;overlay:boolean}) {
++export default function AppSidebar({onCollapse,overlay,operator}: {onCollapse:()=>void;overlay:boolean;operator:HeaderOperator|null}) {
+   const { policies } = useProjectSettings();
+   const pathname = usePathname();
++  const router = useRouter();
+   const [openMenu, setOpenMenu] = useState<string | null>(null);
+ 
+   // Auto-expand the parent menu of the current route
+@@ -99,9 +101,9 @@ export default function AppSidebar({onCollapse,overlay}: {onCollapse:()=>void;ov
+             pathname === child.href || pathname.startsWith(child.href + "/")
+         )
+     );
+-    if (parent) {
+-      setOpenMenu(parent.href);
+-    }
++    if (!parent) return;
++    const frame = requestAnimationFrame(() => setOpenMenu(parent.href));
++    return () => cancelAnimationFrame(frame);
+   }, [pathname]);
+ 
+   return (
+@@ -138,23 +140,23 @@ export default function AppSidebar({onCollapse,overlay}: {onCollapse:()=>void;ov
+ 
+       {/* User */}
+       <div className="shrink-0 border-t border-white/10 p-4">
+-        <Link href="/profile" className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
++        <Link href="/settings/profile" className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
+           <div className="w-9 h-9 rounded-full overflow-hidden bg-accent/20 flex items-center justify-center shrink-0">
+-            <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={36} height={36} className="w-full h-full object-cover" />
++            <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={36} height={36} className="w-full h-full object-cover" />
+           </div>
+           <div className="flex-1 min-w-0">
+             <p className="text-white text-sm font-medium truncate">
+-              Sarah Mitchell
++              {operator?.name??"My Profile"}
+             </p>
+             <p className="text-sidebar-foreground/50 text-xs truncate">
+-              Pharmacy Owner
++              {operator?.title}
+             </p>
+           </div>
+           {routeFeatureState("/login", policies) !== "hidden" && <button
+             onClick={(e) => {
+               e.preventDefault();
+               e.stopPropagation();
+-              window.location.href = "/login";
++              router.push("/login");
+             }}
+             className="text-sidebar-foreground/40 hover:text-red-400 transition-colors"
+             title="Sign Out"
+diff --git a/src/components/layout/MobileSidebar.tsx b/src/components/layout/MobileSidebar.tsx
+index a6daee3..404ef16 100644
+--- a/src/components/layout/MobileSidebar.tsx
++++ b/src/components/layout/MobileSidebar.tsx
+@@ -6,12 +6,14 @@ import { useProjectSettings } from "@/components/providers/ProjectSettings";
+ import { useState, useEffect } from "react";
+ import Link from "@/components/ui/feature-link";
+ import Image from "next/image";
++import type { HeaderOperator } from "./AppLayout";
+ import { usePathname } from "next/navigation";
+ import { cn } from "@/lib/utils";
+ import { navigation, type NavItem as NavItemType } from "@/config/navigation";
+ import { ChevronDown, X, Pill } from "lucide-react";
+ 
+ interface MobileSidebarProps {
++  operator: HeaderOperator|null;
+   open: boolean;
+   onClose: () => void;
+ }
+@@ -97,7 +99,7 @@ function MobileNavItem({
+   );
+ }
+ 
+-export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
++export default function MobileSidebar({ open, onClose, operator }: MobileSidebarProps) {
+   const { policies } = useProjectSettings();
+   const pathname = usePathname();
+   const [openMenu, setOpenMenu] = useState<string | null>(null);
+@@ -111,9 +113,9 @@ export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
+             pathname === child.href || pathname.startsWith(child.href + "/")
+         )
+     );
+-    if (parent) {
+-      setOpenMenu(parent.href);
+-    }
++    if (!parent) return;
++    const frame = requestAnimationFrame(() => setOpenMenu(parent.href));
++    return () => cancelAnimationFrame(frame);
+   }, [pathname]);
+ 
+   // Reset open menu when sidebar closes
+@@ -180,14 +182,14 @@ export default function MobileSidebar({ open, onClose }: MobileSidebarProps) {
+ 
+         {/* User — pinned at bottom */}
+         <div className="shrink-0 border-t border-white/10 p-4">
+-          <Link href="/profile" onClick={onClose} className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
++          <Link href="/settings/profile" onClick={onClose} className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
+             <div className="w-9 h-9 rounded-full overflow-hidden bg-accent/20 flex items-center justify-center shrink-0">
+-              <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={36} height={36} className="w-full h-full object-cover" />
++              <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={36} height={36} className="w-full h-full object-cover" />
+             </div>
+             <div>
+-              <p className="text-white text-sm font-medium">Sarah Mitchell</p>
++              <p className="text-white text-sm font-medium">{operator?.name??"My Profile"}</p>
+               <p className="text-sidebar-foreground/50 text-xs">
+-                Pharmacy Owner
++                {operator?.title}
+               </p>
+             </div>
+           </Link>
+diff --git a/src/components/ui/checkbox.tsx b/src/components/ui/checkbox.tsx
+index 9dcfe54..0bd0ee2 100644
+--- a/src/components/ui/checkbox.tsx
++++ b/src/components/ui/checkbox.tsx
+@@ -12,7 +12,7 @@ const Checkbox = React.forwardRef<
+   <CheckboxPrimitive.Root
+     ref={ref}
+     className={cn(
+-      "peer h-4 w-4 shrink-0 rounded-sm border border-[#E8ECEB] shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003032] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-[#2DBE68] data-[state=checked]:border-[#2DBE68] data-[state=checked]:text-white",
++      "peer h-4 w-4 shrink-0 rounded-sm border border-input bg-background shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=checked]:border-primary data-[state=checked]:text-primary-foreground",
+       className
+     )}
+     {...props}
+diff --git a/src/components/ui/form-section.tsx b/src/components/ui/form-section.tsx
+new file mode 100644
+index 0000000..ef78142
+--- /dev/null
++++ b/src/components/ui/form-section.tsx
+@@ -0,0 +1,15 @@
++import type { ReactNode } from "react";
++import type { LucideIcon } from "lucide-react";
++import { cn } from "@/lib/utils";
++
++export function FormSection({title, description, icon:Icon, className, children}:{
++  title:string; description?:string; icon:LucideIcon; className?:string; children:ReactNode;
++}){
++  return <section className={cn("min-w-0 overflow-hidden rounded-2xl border border-border bg-card",className)}>
++    <div className="flex items-start gap-3 border-b border-border bg-muted/20 px-4 py-4 sm:px-5">
++      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><Icon className="size-[18px]" aria-hidden/></span>
++      <div><h2 className="font-semibold leading-6">{title}</h2>{description&&<p className="text-sm text-muted-foreground">{description}</p>}</div>
++    </div>
++    <div className="space-y-4 p-4 sm:p-5">{children}</div>
++  </section>;
++}
+diff --git a/src/components/ui/image-field.tsx b/src/components/ui/image-field.tsx
+new file mode 100644
+index 0000000..6f765e8
+--- /dev/null
++++ b/src/components/ui/image-field.tsx
+@@ -0,0 +1,58 @@
++"use client";
++
++import { useEffect,useId,useRef,useState } from "react";
++import Image from "next/image";
++import { ImagePlus, Upload, X } from "lucide-react";
++import { Button } from "./button";
++import { Checkbox } from "./checkbox";
++import { cn } from "@/lib/utils";
++
++export function ImageField({name,label,hint,stored,fallback,accept,maxBytes,disabled,removeName,onPreviewChange,removeDisabled=disabled,variant="document"}:{
++  name:string;label:string;hint:string;stored?:string|null;fallback?:string;accept:string;maxBytes:number;disabled?:boolean;removeName?:string;removeDisabled?:boolean;
++  onPreviewChange?:(source:string|null)=>void;variant?:"logo"|"avatar"|"document";
++}){
++  const id=useId(),input=useRef<HTMLInputElement>(null);
++  const [draft,setDraft]=useState<{url:string;name:string}|null>(null);
++  const [remove,setRemove]=useState(false);
++  const [error,setError]=useState("");
++  useEffect(()=>()=>{if(draft)URL.revokeObjectURL(draft.url);},[draft]);
++
++  function clear(){
++    if(input.current)input.current.value="";
++    setDraft(null);setError("");onPreviewChange?.(null);
++  }
++  const source=draft?.url??(!remove?stored:null)??fallback;
++  return <div className="min-w-0 space-y-2">
++    <p className="text-sm font-medium">{label}</p>
++    <div className={cn("flex items-center justify-center overflow-hidden rounded-xl border bg-background",
++      variant==="avatar"?"mx-auto size-32 rounded-full":variant==="logo"?"aspect-[5/2] min-h-24":"aspect-[2/1] min-h-24",
++      !source&&"border-dashed text-muted-foreground")}>
++      {source?<Image src={source} alt={`${label} preview`} width={380} height={190} unoptimized
++        className={cn("size-full",variant==="avatar"?"object-cover":"object-contain p-3")}/>:<ImagePlus className="size-7" aria-hidden/>}
++    </div>
++    <input ref={input} id={id} className="sr-only" name={name} type="file" tabIndex={-1} accept={accept} disabled={disabled}
++      aria-label={label} aria-describedby={`${id}-help`} onChange={event=>{
++        const file=event.currentTarget.files?.[0];
++        if(!file)return;
++        if(!accept.split(",").includes(file.type)||file.size>maxBytes||!file.size){
++          clear();setError(`Choose a supported image within the size limit. ${hint}`);return;
++        }
++        const url=URL.createObjectURL(file);
++        setDraft({url,name:file.name});setRemove(false);setError("");onPreviewChange?.(url);
++      }}/>
++    <div className="flex flex-wrap items-center gap-2">
++      <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={()=>input.current?.click()} aria-label={`Choose ${label.toLowerCase()}`}><Upload/>{stored||draft?"Replace image":"Choose image"}</Button>
++      {draft&&<Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={clear} aria-label={`Clear selected ${label.toLowerCase()}`}><X/> Clear</Button>}
++      {stored&&!draft&&removeName&&<div className="flex items-center gap-2 text-sm">
++        <Checkbox id={`${id}-remove`} name={removeName} checked={remove} disabled={removeDisabled} onCheckedChange={value=>{
++          const checked=value===true;setRemove(checked);onPreviewChange?.(checked?"":null);
++        }}/>
++        <label htmlFor={`${id}-remove`}>Remove saved image</label>
++      </div>}
++    </div>
++    {variant==="document"&&stored&&!draft&&!remove&&<a href={stored} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary underline-offset-4 hover:underline">View full image</a>}
++    {draft&&<p className="break-all text-xs text-muted-foreground">{draft.name}</p>}
++    <p id={`${id}-help`} className="text-xs text-muted-foreground">{hint}</p>
++    {error&&<p className="text-sm text-destructive" role="alert">{error}</p>}
++  </div>;
++}
+diff --git a/src/components/ui/phone-input.tsx b/src/components/ui/phone-input.tsx
+new file mode 100644
+index 0000000..769fa4d
+--- /dev/null
++++ b/src/components/ui/phone-input.tsx
+@@ -0,0 +1,11 @@
++"use client";
++
++import type { ComponentProps } from "react";
++import { Input } from "./input";
++import { phoneInput } from "@/lib/phone";
++
++export function PhoneInput(props:Omit<ComponentProps<typeof Input>,"type"|"inputMode"|"pattern"|"onInput">){
++  return <Input {...props} type="tel" inputMode="tel" pattern={String.raw`(?=(?:\D*\d){7,15}\D*$)\+?[0-9 \(\)\-]+`}
++    title="Enter a phone number with 7 to 15 digits"
++    onInput={event=>{const field=event.currentTarget;const next=phoneInput(field.value);if(next!==field.value)field.value=next;}}/>;
++}
+diff --git a/src/components/ui/report-date-picker.tsx b/src/components/ui/report-date-picker.tsx
+index 95def5b..a273f91 100644
+--- a/src/components/ui/report-date-picker.tsx
++++ b/src/components/ui/report-date-picker.tsx
+@@ -9,7 +9,7 @@ import { localDay,shiftDay } from "@/lib/business-period";
+ const dayFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"short",day:"numeric",timeZone:"UTC"});
+ const monthFormat=new Intl.DateTimeFormat("en-GB",{year:"numeric",month:"long",timeZone:"UTC"});
+ 
+-export function ReportDatePicker({id,name,label,initial,optional=false,minDate}:{id?:string;name:string;label:string;initial:string;optional?:boolean;minDate?:string}) {
++export function ReportDatePicker({id,name,label,initial,optional=false,minDate,className}:{id?:string;name:string;label:string;initial:string;optional?:boolean;minDate?:string;className?:string}) {
+   const [value,setValue]=useState(initial);
+   const [month,setMonth]=useState((initial||localDay()).slice(0,7));
+   const [open,setOpen]=useState(false);
+@@ -22,7 +22,7 @@ export function ReportDatePicker({id,name,label,initial,optional=false,minDate}:
+   return <>
+     <input type="hidden" name={name} value={value}/>
+     <Popover open={open} onOpenChange={setOpen}>
+-      <PopoverTrigger asChild><Button id={id} aria-label={label} type="button" variant="outline" className="justify-start border-border bg-background text-foreground hover:bg-muted dark:text-foreground"><CalendarDays size={15}/>{value?dayFormat.format(new Date(value+"T00:00:00Z")):"Choose date"}</Button></PopoverTrigger>
++      <PopoverTrigger asChild><Button id={id} aria-label={label} type="button" variant="outline" className={cn("justify-start border-border bg-background text-foreground hover:bg-muted dark:text-foreground",className)}><CalendarDays size={15}/>{value?dayFormat.format(new Date(value+"T00:00:00Z")):"Choose date"}</Button></PopoverTrigger>
+       <PopoverContent align="start" className="w-72 max-w-[calc(100vw-2rem)] rounded-xl border-border bg-card p-3 text-card-foreground" aria-label={label}>
+         <div className="mb-2 flex items-center justify-between">
+           <Button type="button" size="icon" variant="ghost" aria-label="Previous month" disabled={month<="2000-01"} onClick={()=>go(-1)}><ChevronLeft/></Button>
+diff --git a/src/lib/inventory/delivery-directory.ts b/src/lib/inventory/delivery-directory.ts
+index 129e54e..286505a 100644
+--- a/src/lib/inventory/delivery-directory.ts
++++ b/src/lib/inventory/delivery-directory.ts
+@@ -38,6 +38,13 @@ export async function readDeliveryRoster(){
+     JOIN distributors d ON d.id=r.distributor_id WHERE d.code=${distributor} AND r.active ORDER BY r.name,r.id` as Pick<Rider,"id"|"name"|"verified">[];
+ }
+ 
++export async function readSaleRiderAssignment(id:string) {
++  const {sql,distributor}=developmentConnection();
++  const [row]=await sql`SELECT a.rider_id AS id,a.rider_name AS name FROM sale_rider_assignments a
++    JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor} AND a.sale_id=${id}`;
++  return row as {id:string;name:string}|undefined;
++}
++
+ export async function readDeliveries({riderId,query,status,limit=5001}:{riderId?:string;query?:string;status?:string;limit?:number}={}){
+   const {sql,distributor}=developmentConnection();
+   return await sql`SELECT i.id,n.invoice_number AS reference,i.posted_at::text,i.details->>'customer' AS customer,
+diff --git a/src/lib/phone.ts b/src/lib/phone.ts
+new file mode 100644
+index 0000000..18b84c3
+--- /dev/null
++++ b/src/lib/phone.ts
+@@ -0,0 +1,7 @@
++export function phoneInput(value:string){
++  return value.replace(/[^0-9+() -]/g,"").replace(/(?!^)\+/g,"");
++}
++
++export function validPhone(value:string){
++  return /^\+?[0-9() -]+$/.test(value)&&/^\d{7,15}$/.test(value.replace(/\D/g,""));
++}

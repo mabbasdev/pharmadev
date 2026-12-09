@@ -7,7 +7,8 @@ import { useProjectSettings } from "@/components/providers/ProjectSettings";
 import { useState, useEffect } from "react";
 import Link from "@/components/ui/feature-link";
 import Image from "next/image";
-import { usePathname } from "next/navigation";
+import type { HeaderOperator } from "./AppLayout";
+import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { navigation, type NavItem as NavItemType } from "@/config/navigation";
 import { ChevronDown, LogOut, Pill } from "lucide-react";
@@ -85,9 +86,10 @@ function SidebarNavItem({ item, openMenu, setOpenMenu }: SidebarNavItemProps) {
   );
 }
 
-export default function AppSidebar({onCollapse,overlay}: {onCollapse:()=>void;overlay:boolean}) {
+export default function AppSidebar({onCollapse,overlay,operator}: {onCollapse:()=>void;overlay:boolean;operator:HeaderOperator|null}) {
   const { policies } = useProjectSettings();
   const pathname = usePathname();
+  const router = useRouter();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
 
   // Auto-expand the parent menu of the current route
@@ -99,9 +101,9 @@ export default function AppSidebar({onCollapse,overlay}: {onCollapse:()=>void;ov
             pathname === child.href || pathname.startsWith(child.href + "/")
         )
     );
-    if (parent) {
-      setOpenMenu(parent.href);
-    }
+    if (!parent) return;
+    const frame = requestAnimationFrame(() => setOpenMenu(parent.href));
+    return () => cancelAnimationFrame(frame);
   }, [pathname]);
 
   return (
@@ -138,23 +140,23 @@ export default function AppSidebar({onCollapse,overlay}: {onCollapse:()=>void;ov
 
       {/* User */}
       <div className="shrink-0 border-t border-white/10 p-4">
-        <Link href="/profile" className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
+        <Link href="/settings/profile" className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
           <div className="w-9 h-9 rounded-full overflow-hidden bg-accent/20 flex items-center justify-center shrink-0">
-            <Image src="/img/avatar/default.jpg" alt="Sarah Mitchell" width={36} height={36} className="w-full h-full object-cover" />
+            <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={36} height={36} className="w-full h-full object-cover" />
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-white text-sm font-medium truncate">
-              Sarah Mitchell
+              {operator?.name??"My Profile"}
             </p>
             <p className="text-sidebar-foreground/50 text-xs truncate">
-              Pharmacy Owner
+              {operator?.title}
             </p>
           </div>
           {routeFeatureState("/login", policies) !== "hidden" && <button
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              window.location.href = "/login";
+              router.push("/login");
             }}
             className="text-sidebar-foreground/40 hover:text-red-400 transition-colors"
             title="Sign Out"

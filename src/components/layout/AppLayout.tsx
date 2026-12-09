@@ -35,11 +35,12 @@ export default function AppLayout({ children, operator }: { children: React.Reac
       {(!collapsed||preview)&&<div className="hidden lg:block print:hidden"
         onPointerEnter={cancelClose} onPointerLeave={collapsed?closeSoon:undefined}
         onKeyDown={event=>{if(event.key==="Escape")setPreview(false);}}>
-        <AppSidebar overlay={collapsed} onCollapse={()=>collapsed?setPreview(false):toggle(true)}/>
+        <AppSidebar operator={operator} overlay={collapsed} onCollapse={()=>collapsed?setPreview(false):toggle(true)}/>
       </div>}
 
       {/* Mobile Sidebar */}
       <MobileSidebar
+        operator={operator}
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
       />

@@ -38,6 +38,13 @@ export async function readDeliveryRoster(){
     JOIN distributors d ON d.id=r.distributor_id WHERE d.code=${distributor} AND r.active ORDER BY r.name,r.id` as Pick<Rider,"id"|"name"|"verified">[];
 }
 
+export async function readSaleRiderAssignment(id:string) {
+  const {sql,distributor}=developmentConnection();
+  const [row]=await sql`SELECT a.rider_id AS id,a.rider_name AS name FROM sale_rider_assignments a
+    JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor} AND a.sale_id=${id}`;
+  return row as {id:string;name:string}|undefined;
+}
+
 export async function readDeliveries({riderId,query,status,limit=5001}:{riderId?:string;query?:string;status?:string;limit?:number}={}){
   const {sql,distributor}=developmentConnection();
   return await sql`SELECT i.id,n.invoice_number AS reference,i.posted_at::text,i.details->>'customer' AS customer,
