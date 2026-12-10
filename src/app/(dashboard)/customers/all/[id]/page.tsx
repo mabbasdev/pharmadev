@@ -7,7 +7,6 @@ import { notFound } from "next/navigation";
 import { developmentConnection } from "@/lib/db/development";
 import { featureState } from "@/lib/features/definitions";
 import { mapsDirections } from "@/lib/inventory/delivery";
-import { readCustomerDirectory } from "@/lib/inventory/shop";
 import { readCustomerProfile } from "@/lib/reporting/data";
 import { readRange } from "@/lib/business-period";
 import { requireInventoryProject } from "../../../inventory/_ledger/page-data";
@@ -21,7 +20,7 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
   const project=await requireInventoryProject(id);
   const {sql,distributor}=developmentConnection();
   const images=featureState("customer_profile_images",project.policies)==="available";
-  const [customer,directory,shares]=await Promise.all([readCustomerProfile(id,images),readCustomerDirectory(),sql`SELECT l.encrypted_token FROM customer_statement_links l JOIN distributors d
+  const [customer,shares]=await Promise.all([readCustomerProfile(id,images),sql`SELECT l.encrypted_token FROM customer_statement_links l JOIN distributors d
     ON d.id=l.distributor_id WHERE d.code=${distributor} AND l.customer_id=${id} AND l.revoked_at IS NULL AND l.expires_at>now() ORDER BY l.expires_at DESC LIMIT 1`]);
   if(!customer)notFound();
   const delivery=featureState("customer_delivery_locations",project.policies)==="available";
@@ -60,7 +59,7 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
           <dd className="mt-1 flex items-center gap-2">{expires}{expired&&<span className="rounded-full bg-destructive/10 px-2.5 py-1 text-xs font-medium text-destructive">Expired</span>}</dd></div>
       </dl>
     </section>}
-    <ProfileControls customer={delivery?customer:{...customer,delivery_address:"",delivery_lat:null,delivery_lng:null}} groups={directory.groups}
+    <ProfileControls customer={delivery?customer:{...customer,delivery_address:"",delivery_lat:null,delivery_lng:null}}
       range={range} shareEnabled={featureState("customer_public_statements",project.policies)==="available"} activeShare={shares.length>0}
       initialPath={statementLinkPath(shares[0]?.encrypted_token)} />
     <ProfileExtras id={id} notes={customer.notes} avatar={customer.avatar} imageEnabled={images} uploadConfigured={await imageKitConfigured()} readOnly={!!customer.archived_at}/>

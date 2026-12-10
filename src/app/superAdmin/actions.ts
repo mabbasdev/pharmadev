@@ -62,3 +62,22 @@ export async function setDistributorName(input: string) {
   revalidatePath("/", "layout");
   return null;
 }
+
+
+export async function createDistributor(input: string, currency: string) {
+  await requireAdmin();
+  const name = typeof input === "string" ? input.trim() : "";
+  if (!name || name.length > 160 || /[\x00-\x1f]/.test(name)) return "Enter a distributor name up to 160 characters.";
+  if (!currencies.some(code => code === currency)) return "Select a supported currency.";
+  const { sql, distributor } = developmentConnection();
+  try {
+    const rows = await sql`INSERT INTO distributors(code,name,currency)
+      SELECT ${distributor},${name},${currency} WHERE NOT EXISTS (SELECT 1 FROM distributors)
+      ON CONFLICT (code) DO NOTHING RETURNING id`;
+    if (!rows.length) return "A distributor is already configured. Check the deployment's distributor code.";
+  } catch {
+    return "Could not register the distributor. Check the database connection and migrations.";
+  }
+  revalidatePath("/", "layout");
+  return null;
+}

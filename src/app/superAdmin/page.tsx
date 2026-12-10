@@ -53,7 +53,9 @@ export default async function SuperAdminPage({ searchParams }: { searchParams: P
             <SlidersHorizontal className="size-4"/>Configuration
           </Link>
           <Link href="/superAdmin#client-access" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">Client access</Link>
-          <Link href="/superAdmin/help" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">Database help book</Link>
+          <Link href="/superAdmin/getting-started" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">Getting Started</Link>
+          <Link href="/superAdmin/help" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">Database tools</Link>
+          <Link href="/superAdmin/qa-data" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">QA Data</Link>
         </nav>
       </aside>
 
@@ -65,7 +67,7 @@ export default async function SuperAdminPage({ searchParams }: { searchParams: P
           </div>
           <div className="flex items-center gap-3"><ThemeToggle /><SignOutButton admin/></div>
         </header>
-        {dashboard && <section id="configuration" aria-label="Configuration" className="space-y-4"><DistributorSettings name={dashboard.distributorName}/><CurrencySettings currency={dashboard.currency}/></section>}
+        <section id="configuration" aria-label="Configuration" className="space-y-4"><DistributorSettings name={dashboard?.distributorName}/>{dashboard && <CurrencySettings currency={dashboard.currency}/>}</section>
         <ClientAccessPanel data={clientAccess}/>
         {dashboard ? (
           <section aria-label="Module access" className="space-y-3">

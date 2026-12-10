@@ -45,7 +45,7 @@ export async function readBatches(id?: string,connection=developmentConnection()
 export async function readLayers(batchId?: string) {
   const { sql, distributor } = developmentConnection();
   return await sql`
-    SELECT l.id,b.medicine_id,b.id AS batch_id,s.warehouse_id,w.name AS warehouse,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+    SELECT l.id,b.medicine_id,b.held,b.selling_price::text,b.id AS batch_id,s.warehouse_id,w.name AS warehouse,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
            s.quantity::text,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,r.reference AS receipt_reference,r.id AS receipt_id,
            m.sku,o.reference AS origin_reference,o.id AS origin_id,o.kind AS origin_kind,coalesce(nullif(o.details->>'vendorName',''),supplier.name) AS origin_supplier
     FROM inventory_layer_balances s JOIN distributors d ON d.id=s.distributor_id

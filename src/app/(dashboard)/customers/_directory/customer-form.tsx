@@ -5,6 +5,7 @@ import { featureState } from "@/lib/features/definitions";
 import { mapsDirections } from "@/lib/inventory/delivery";
 import Link from "next/link";
 import { BadgeCheck, MapPin, UserRound } from "lucide-react";
+import { ReportDatePicker } from "@/components/ui/report-date-picker";
 import { Button } from "@/components/ui/button";
 import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
 import { Field,inputStyle } from "../../inventory/_ledger/ui";
@@ -57,7 +58,7 @@ export function CustomerForm({groups,customer,onSaved,standalone=false}:{groups:
       <h2 className="flex items-center gap-2 font-semibold"><BadgeCheck className="size-5 text-primary"/>Pharmacy license</h2>
       <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Pharmacy license number"><input name="license" className={inputStyle} placeholder="License number" defaultValue={customer?.license_number} maxLength={100}/></Field>
-      <Field label="License expiry"><input name="licenseExpiry" type="date" min="1900-01-01" max="2199-12-31" className={inputStyle} defaultValue={customer?.license_expires_on??""}/></Field>
+      <Field label="License expiry"><ReportDatePicker name="licenseExpiry" label="License expiry" initial={customer?.license_expires_on??""} optional/></Field>
       </div>
     </section>}
     {locationEnabled&&<section className={standalone ? card : "space-y-3 rounded-xl border p-3"}>
@@ -72,7 +73,7 @@ export function CustomerForm({groups,customer,onSaved,standalone=false}:{groups:
     </section>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     <div className={standalone ? "flex flex-wrap justify-end gap-2 border-t pt-4" : ""}>
-      {standalone && <Button variant="outline" asChild><Link href="/customers/all">Cancel</Link></Button>}
+      {standalone && <Button variant="outline" asChild><Link href={customer ? `/customers/all/${customer.id}` : "/customers/all"}>Cancel</Link></Button>}
       <Button type="submit" disabled={pending}>{pending?"Saving…":"Save customer"}</Button>
     </div>
   </fieldset></form>;

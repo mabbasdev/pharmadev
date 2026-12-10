@@ -1,26 +1,25 @@
 "use client";
 import { useRef,useState,useTransition,type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Plus,Users } from "lucide-react";
+import { Eye,Plus,Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "@/components/ui/dialog";
 import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
 import { mapsDirections } from "@/lib/inventory/delivery";
-import { CustomerForm } from "./customer-form";
+import { CustomerQuickView } from "./customer-quick-view";
 import Link from "@/components/ui/feature-link";
 import { Header,Field,inputStyle,LedgerTable,ActionLink } from "../../inventory/_ledger/ui";
 import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
 import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
 
-export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];groups:CustomerGroup[]}){
-  const [draft,setDraft]=useState<POSCustomer|null>(null);
+export function CustomerDirectory({customers}:{customers:POSCustomer[]}){
+  const [quickView,setQuickView]=useState<POSCustomer|null>(null);
   const [showArchived,setShowArchived]=useState(false);
   const [filter,setFilter]=useState("all");
   const [search,setSearch]=useState("");
   const query=search.trim().toLowerCase();
   const rows=customers.filter(c=>Boolean(c.archived_at)===showArchived&&(filter==="all"||c.kind===filter)&&[c.name,c.customer_code??"",c.phone,c.license_number??"",c.group_name??""].some(v=>v.toLowerCase().includes(query)));
-  const router=useRouter();
   return <main className="space-y-5">
     <Header title="Customers" description="Manage individual and pharmacy accounts used at Point of Sale."
       actions={<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button asChild><Link href="/customers/all/new"><Plus/> Add customer</Link></Button></>}/>
@@ -33,11 +32,11 @@ export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];gr
     <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
       rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",c.license_number||"—",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
-        !c.archived_at&&<Button key={c.id} size="sm" variant="outline" onClick={()=>setDraft(c)}>Edit</Button>])}/>
-    <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>
-      <DialogHeader><DialogTitle>Edit customer</DialogTitle><DialogDescription>Set the customer type and optional discount group.</DialogDescription></DialogHeader>
-      {draft&&<CustomerForm key={draft.id} groups={groups} customer={draft} onSaved={()=>{setDraft(null);router.refresh();}}/>}
-    </DialogContent></Dialog>
+        <div key={c.id} className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={()=>setQuickView(c)}><Eye className="size-4"/>Quick view</Button>
+          {!c.archived_at&&<Button size="sm" variant="outline" asChild><Link href={`/customers/all/${c.id}/edit`}>Edit</Link></Button>}
+        </div>])}/>
+    <CustomerQuickView customer={quickView} onClose={()=>setQuickView(null)}/>
   </main>;
 }
 

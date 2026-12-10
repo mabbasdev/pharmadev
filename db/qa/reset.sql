@@ -35,6 +35,9 @@ BEGIN
   IF current_setting('pharmadev.reset_confirm') <> 'RESET ALL PHARMADEV DATA' THEN
     RAISE EXCEPTION 'Verify the selected database, then set the explicit reset confirmation.';
   END IF;
+  IF to_regprocedure('public.pharmadev_seed_admin_defaults(uuid)') IS NULL THEN
+    RAISE EXCEPTION 'Apply migration 025 before using this reset script.';
+  END IF;
   LOCK TABLE public.distributors IN ACCESS EXCLUSIVE MODE;
   SELECT name INTO actual_name FROM public.distributors WHERE code=target_code;
   IF actual_name IS DISTINCT FROM target_name OR (SELECT count(*) FROM public.distributors) <> 1 THEN
@@ -48,14 +51,14 @@ BEGIN
          AND NOT c.relname=ANY(expected_tables)
          AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
      ) THEN
-    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 024 required).';
+    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 025 required).';
   END IF;
   SELECT string_agg(format('public.%I', name), ', ' ORDER BY name)
   INTO table_list FROM unnest(expected_tables) AS t(name);
   EXECUTE 'TRUNCATE TABLE ' || table_list || ' RESTART IDENTITY RESTRICT';
-  INSERT INTO public.pharmadev_client_access DEFAULT VALUES;
+  PERFORM public.pharmadev_seed_admin_defaults();
 END
 $reset$;
 
 COMMIT;
--- Run db/qa/bootstrap.sql, then create your administrator using the SQL generator.
+-- Seed your administrator with the SQL generator, then register the distributor in Super Admin.

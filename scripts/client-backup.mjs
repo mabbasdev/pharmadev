@@ -9,8 +9,8 @@ async function main() {
   const postgres = url => ["postgres:", "postgresql:"].includes(url.protocol);
   const endpoint = hostname => hostname.replace(/-pooler(?=\.)/, "");
   if (!postgres(direct) || !postgres(app) || endpoint(direct.hostname) !== direct.hostname ||
-      endpoint(app.hostname) !== direct.hostname || direct.pathname !== app.pathname ||
-      (direct.port || "5432") !== (app.port || "5432")) {
+    endpoint(app.hostname) !== direct.hostname || direct.pathname !== app.pathname ||
+    (direct.port || "5432") !== (app.port || "5432")) {
     throw new Error("Set PHARMADEV_BACKUP_DATABASE_URL to the direct connection for this client's DATABASE_URL.");
   }
   const database = new pg.Client({ connectionString: direct.toString(), connectionTimeoutMillis: 10000 });

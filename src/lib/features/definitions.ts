@@ -16,12 +16,17 @@ type Feature = {
 const special: Record<string, Partial<Feature>> = {
   "/customers/all/history": { key:"customer_change_history",parent:"route_customers_all",description:"Review customer profile changes and lifecycle audit." },
   "/inventory/medicines": { key: "medicine_catalog" },
-  "/inventory/medicine-history": { key: "medicine_history", initial: { enabled: true, hidden: true } },
+  "/inventory/medicine-history": { key: "medicine_history" },
   "/inventory/stock": { key: "stock_management", label: "Stock Levels management" },
 };
 
+const hiddenByDefault = new Set(["/inventory/medicine-history", "/inventory/brands", "/inventory/adjustments",
+  "/sales/quotations", "/prescriptions", "/finance", "/reports/profit-loss", "/reports/tax",
+  "/staff", "/settings/tax", "/settings/payment"]);
+
 function routeFeature({ href, title }: Pick<NavItem, "href" | "title">, parent?: string): Feature {
-  return { path: href, parent, label: title, key: "route" + href.replaceAll(/[/\-]/g, "_"), ...special[href] };
+  return { path: href, parent, label: title, key: "route" + href.replaceAll(/[/\-]/g, "_"),
+    initial: hiddenByDefault.has(href) ? { enabled: true, hidden: true } : undefined, ...special[href] };
 }
 
 export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard").map((item) => {
@@ -39,7 +44,6 @@ export const featureGroups = navigation.filter(({ href }) => href !== "/dashboar
   if (item.href === "/inventory") children.push({
     key: "medicine_images", label: "Medicine images", parent: "medicine_catalog",
     description: "Medicine photos, previews and upload controls.",
-    initial: { enabled: false, hidden: false },
   });
   return { feature, children };
 });

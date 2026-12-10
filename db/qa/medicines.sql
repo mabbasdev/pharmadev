@@ -1,4 +1,4 @@
--- Run on a clean PharmaDev QA database after migrations 001–017 and the client bootstrap.
+-- Run on a clean PharmaDev QA database after migrations 001–025 and the client bootstrap.
 -- Creates Medicine A–H and the lookup records needed for them. Stock starts empty.
 BEGIN;
 SET LOCAL search_path TO public, pg_catalog;
@@ -12,6 +12,7 @@ DECLARE
 BEGIN
   SELECT id INTO STRICT workspace FROM distributors
   WHERE code = 'primary-distributor' AND name = 'PharmaDev QA' AND currency = 'PKR'
+    AND (SELECT count(*) FROM public.distributors) = 1
   FOR UPDATE;
 
   IF EXISTS (SELECT 1 FROM inventory_documents WHERE distributor_id = workspace)

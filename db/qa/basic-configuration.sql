@@ -1,4 +1,4 @@
--- Run this single block on your Neon QA branch after the 017 bootstrap
+-- Run this single block on your Neon QA branch after the QA distributor setup
 -- and the Medicine A–H seed. Refresh the app after it succeeds.
 DO $pharmadev_qa$
 DECLARE
@@ -16,6 +16,7 @@ BEGIN
     SELECT id INTO workspace_id
     FROM public.distributors
     WHERE code = 'primary-distributor' AND name = 'PharmaDev QA' AND currency = 'PKR'
+    AND (SELECT count(*) FROM public.distributors) = 1
     FOR UPDATE;
 
     IF workspace_id IS NULL THEN
@@ -40,12 +41,6 @@ BEGIN
     IF coalesce(jsonb_array_length(restock_items), 0) <> 3 THEN
         RAISE EXCEPTION 'QA Restock requires QA-A, QA-B and QA-C. Run the Medicine A–H seed first.';
     END IF;
-
-    INSERT INTO public.warehouses (distributor_id, code, name, location)
-    VALUES (workspace_id, 'MAIN', 'Main Warehouse', 'Islamabad'),
-           (workspace_id, 'EAST', 'East Warehouse', 'Rawalpindi'),
-           (workspace_id, 'TEMP', 'Temporary Warehouse', 'QA only')
-    ON CONFLICT (distributor_id, code) DO NOTHING;
 
     INSERT INTO public.suppliers (distributor_id, name)
     VALUES (workspace_id, 'Company B')
