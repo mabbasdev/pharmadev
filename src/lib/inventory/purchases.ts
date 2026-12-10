@@ -11,6 +11,7 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
         WHEN a.total-a.credit-a.paid+a.refund_due<=0 THEN 'Paid' WHEN a.paid>0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
     FROM purchase_accounts a JOIN warehouses w ON w.id=a.warehouse_id JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor}
   ) SELECT a.id,a.reference,a.supplier,a.warehouse,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
+    a.details->>'receivedOn' AS received_on,a.details->>'supplierReference' AS supplier_reference,
     a.refunded::text,a.credit::text,(a.total-a.credit)::text AS net,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
     a.details->>'supplierId' AS supplier_id,o.reference AS order_reference,CASE WHEN o.closed_at IS NULL THEN o.updated_at::text END AS open_order_version,p.part::int AS part
   FROM accounts a
@@ -25,11 +26,13 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
   ORDER BY a.posted_at DESC,a.id DESC LIMIT CASE WHEN ${order}::text IS NULL THEN 51 END OFFSET ${offset}` as Purchase[];
 }
 export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
-  balance:string;refunded:string;credit:string;net:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;open_order_version:string|null;part:number|null};
+  received_on:string|null;supplier_reference:string|null;balance:string;refunded:string;credit:string;net:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;open_order_version:string|null;part:number|null};
 
 export async function readPurchaseLines(id:string,available=false){
   const {sql,distributor}=developmentConnection();
-  return await sql`SELECT l.id,m.name,m.sku,b.lot_number AS lot,l.unit_cost::text,l.quantity_received AS units,
+  return await sql`SELECT l.id,m.name,m.sku,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+    CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
+    l.unit_cost::text,l.quantity_received AS units,
     coalesce(s.quantity,0)::int AS available,
     coalesce((SELECT sum(-g.quantity_delta) FROM purchase_returns pr
       JOIN inventory_ledger g ON g.distributor_id=pr.distributor_id AND g.document_id=pr.id
@@ -42,7 +45,7 @@ export async function readPurchaseLines(id:string,available=false){
     LEFT JOIN inventory_layer_balances s ON s.distributor_id=a.distributor_id AND s.layer_id=l.id AND s.warehouse_id=a.warehouse_id
     WHERE d.code=${distributor} AND a.id=${id} AND (NOT ${available} OR s.quantity>0) ORDER BY m.name,b.lot_number,l.id` as PurchaseLine[];
 }
-export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;units:number;available:number;returned:number};
+export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;expiry:string|null;units:number;available:number;returned:number};
 
 export async function readPurchaseReturns(id:string|null=null,purchase:string|null=null,q="",offset=0,status="",limit=51){
   const {sql,distributor}=developmentConnection();

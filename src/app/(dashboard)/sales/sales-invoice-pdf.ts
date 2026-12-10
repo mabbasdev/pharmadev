@@ -58,8 +58,8 @@ export async function downloadSalesInvoice(data:InvoiceData){
   y=Math.max(left,rightEnd)+3;
   doc.setDrawColor(ink).setLineWidth(.45).line(margin,y,right,y);
   y+=5;
-  y=Math.max(block("CUSTOMER",margin,y,90,view.customer),block("DELIVERY",108,y,90,view.delivery))+6;
-  const widths=[9,46,23,17,10,25,24,32];
+  y=Math.max(block(view.counterpartyTitle.toUpperCase(),margin,y,90,view.customer),block(view.contextTitle.toUpperCase(),108,y,90,view.delivery))+6;
+  const widths=data.purchaseDocument?[9,53,24,18,11,29,34]:[9,46,23,17,10,25,24,32];
   const scale=usable/widths.reduce((sum,n)=>sum+n,0);
   const columns=widths.map(n=>n*scale);
   function tableHeader(){
@@ -92,7 +92,7 @@ export async function downloadSalesInvoice(data:InvoiceData){
   const totalsEnd=block("TOTALS",99,totalsStart-4,99,view.moneyRows);
   y=Math.max(y,totalsEnd)+8;
   const footer=[
-    view.terms.length?(data.settings.reverseNote||"Please see the reverse side for payment terms and warranty information."):"",
+    view.terms.length?(view.reverseNote):"",
     data.settings.footer,
   ].filter(Boolean);
   font(9);

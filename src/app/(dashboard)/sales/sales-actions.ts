@@ -67,6 +67,7 @@ export async function saveInvoiceSettings(raw: unknown) {
       ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance`;
     revalidatePath("/settings/invoice");
     revalidatePath("/sales","layout");
+    revalidatePath("/purchases","layout");
     return null;
   } catch { return "Could not save invoice settings."; }
 }

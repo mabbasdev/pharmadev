@@ -1,5 +1,5 @@
 import { formatCurrency } from "@/lib/utils";
-import type { InvoiceData } from "./invoices";
+import { invoiceDefaults, type InvoiceData } from "./invoices";
 
 export const salesInvoiceQrOptions={margin:4,width:288,errorCorrectionLevel:"M"} as const;
 export const pharmaDevUrl="https://pharmadev.net";
@@ -14,6 +14,7 @@ export function shipmentLabel(state:string|undefined){
 
 export function salesInvoiceDisplay(data:InvoiceData){
   const money=(value:string|undefined)=>formatCurrency(value??"0",data.currency);
+  if(data.purchaseDocument)return purchaseDisplay(data,data.purchaseDocument,money);
   const date=dateFormat.format(new Date(data.date)).replace(/ (\d{4})$/,", $1");
   const credit=Boolean(data.originalReference);
   const terms=[["Payment terms",data.settings.paymentTerms],["Warranty",data.settings.warranty]].filter(([,value])=>value);
@@ -33,9 +34,12 @@ export function salesInvoiceDisplay(data:InvoiceData){
     moneyRows.push(["Amount due",money(data.balance)]);
   }
   return {
+    reverseNote:data.settings.reverseNote||invoiceDefaults.reverseNote,
     statusDetail:!credit&&Number(data.balance)>0
       ? `Received ${money(data.recordedPayments)} · Due ${money(data.balance)}` : "",
     title:credit?"Credit Note":"Sales Invoice",
+    counterpartyTitle:"Customer",
+    contextTitle:"Delivery",
     invoice:[[credit?"Credit note #":"Invoice #",data.reference],["Invoice date",date],["Issued by",data.issuer||"—"],
       ["Payment status",data.status],...(data.saleState?[["Sale status",data.saleState]]:[]),
       ...(data.originalReference?[["Original invoice",data.originalReference]]:[])],
@@ -44,8 +48,49 @@ export function salesInvoiceDisplay(data:InvoiceData){
     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
     headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
     lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",
-      line.expiry?expiryFormat.format(new Date(line.expiry+"T12:00:00Z")):"—",String(line.quantity),money(line.unitPrice),
+      formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
       Number(line.discount)>0?money(line.discount):"—",money(line.amount)]),
     moneyRows,terms,
+  };
+}
+
+
+function formatExpiry(value:string|null|undefined){
+  if(!value)return "—";
+  const parsed=new Date(value+"T12:00:00Z");
+  return Number.isNaN(parsed.getTime())?"—":expiryFormat.format(parsed);
+}
+
+function purchaseDisplay(data:InvoiceData,kind:NonNullable<InvoiceData["purchaseDocument"]>,money:(value:string|undefined)=>string){
+  const order=kind==="order",returned=kind==="return";
+  const title=data.documentLabel??{order:"Purchase Order",invoice:"Purchase Invoice",receipt:"Goods Receipt",return:"Purchase Return"}[kind];
+  const terms=data.settings.paymentTerms?[["Payment terms",data.settings.paymentTerms]]:[];
+  const unknownCost=data.lines.some(line=>line.unknownCost);
+  const moneyRows:[string,string][]=returned
+    ? [["Supplier credit",money(data.total)],["Refund received",money(data.paid)],["Refund outstanding",money(data.balance)]]
+    : [[order?"Order total":unknownCost?"Known receipt cost":"Gross receipt",
+      unknownCost&&data.lines.every(line=>line.unknownCost)?"—":money(data.total)]];
+  if(!order&&!returned&&data.status!=="Not applicable"){
+    moneyRows.push(["Supplier credits",money(data.credited)],["Net purchase cost",money(data.net)],
+      ["Payments made",money(data.paid)],["Refunds received",money(data.refunded)],["Balance due",money(data.balance)]);
+  }
+  const invoice=[
+    ["Reference #",data.reference],
+    ["Date",dateFormat.format(new Date(data.date)).replace(/ (\d{4})$/,", $1")],
+    ["Status",data.status],
+    ...(data.originalReference?[["Original purchase",data.originalReference]]:[]),
+  ];
+  return {
+    title,counterpartyTitle:"Supplier",contextTitle:order?"Order details":"Purchase details",
+    statusDetail:"",invoice,
+    reverseNote:data.settings.reverseNote&&data.settings.reverseNote!==invoiceDefaults.reverseNote
+      ? data.settings.reverseNote : "Please see the reverse side for payment terms.",
+    customer:[["Supplier",data.customer],...(data.supplierReference?[["Supplier document #",data.supplierReference]]:[])],
+    delivery:[["Currency",data.currency],...(data.warehouse?[["Warehouse",data.warehouse]]:[]),
+      ...(data.purchaseOrderReference?[["Purchase order #",data.purchaseOrderReference]]:[])],
+    headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Subtotal"],
+    lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",formatExpiry(line.expiry),
+      String(line.quantity),line.unknownCost?"—":money(line.unitPrice),line.unknownCost?"—":money(line.amount)]),
+    terms,moneyRows,
   };
 }

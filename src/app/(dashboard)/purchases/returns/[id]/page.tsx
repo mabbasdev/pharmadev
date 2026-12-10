@@ -1,3 +1,5 @@
+import { DownloadPurchaseDocument } from "../../download-document";
+import { purchaseReturnData } from "../../purchase-document-data";
 import { returnDispositions } from "@/lib/inventory/purchase-deliveries";
 import { documentShareUrl } from "@/lib/inventory/document-share";
 import { ReturnActions } from "../return-actions";
@@ -13,10 +15,11 @@ export default async function Page({params}:{params:Promise<{id:string}>}){
   const {id}=await params;await requireInventoryProject(id);
   const [[returned],refunds,items]=await Promise.all([readPurchaseReturns(id),readPurchaseHistory(id),allDocumentMovements(id)]);
   if(!returned)notFound();
+  const document=await purchaseReturnData(returned,items);
   const money=(value:string)=>formatCurrency(value,returned.currency);
   return <main className="space-y-5">
     <Header title={returned.reference} description={`${returned.revoked?"Purchase revocation":"Purchase return"} · ${returned.supplier}`}
-      actions={<><ReturnActions id={id} reason={returned.reason} share={documentShareUrl("purchase-return",id)} outstanding={Number(returned.balance)>0}/><ActionLink href="/purchases/returns">All returns</ActionLink><ActionLink href={`/purchases/all/${returned.purchase_id}`}>Original purchase</ActionLink></>}/>
+      actions={<><DownloadPurchaseDocument data={{...document,documentNote:returned.reason}}/><ReturnActions id={id} reason={returned.reason} share={documentShareUrl("purchase-return",id)} outstanding={Number(returned.balance)>0}/><ActionLink href="/purchases/returns">All returns</ActionLink><ActionLink href={`/purchases/all/${returned.purchase_id}`}>Original purchase</ActionLink></>}/>
     <section className={panelStyle}><PurchaseStatus value={returned.status}/><p>{returned.reason}</p>
       <dl className="grid gap-3 sm:grid-cols-3">{[["Supplier credit",returned.amount],["Refund received",returned.paid],["Refund outstanding",returned.balance]].map(([label,value])=>
         <div className="rounded-lg border p-3" key={label}><dt className="text-sm text-muted-foreground">{label}</dt><dd className="font-semibold">{money(value)}</dd></div>)}</dl>

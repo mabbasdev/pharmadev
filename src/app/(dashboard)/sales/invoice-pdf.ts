@@ -2,7 +2,7 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import type { InvoiceData } from "@/lib/inventory/invoices";
 
 export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
-  if(data.salesInvoice&&format==="modern"){
+  if((data.salesInvoice||data.purchaseDocument)&&format==="modern"){
     const {downloadSalesInvoice}=await import("./sales-invoice-pdf");
     return downloadSalesInvoice(data);
   }

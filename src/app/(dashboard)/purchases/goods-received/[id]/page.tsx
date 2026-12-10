@@ -1,6 +1,5 @@
 import { DownloadPurchaseDocument } from "../../download-document";
-import { readInvoiceSettings } from "@/lib/inventory/sales";
-import type { InvoiceData } from "@/lib/inventory/invoices";
+import { goodsReceiptData } from "../../purchase-document-data";
 import { DeliveryParts } from "../../delivery-parts";
 import { PurchaseStatus } from "../../purchase-controls";
 import { notFound } from "next/navigation";
@@ -16,18 +15,9 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
   await requireInventoryProject(id);
   const [[receipt],[purchase]]=await Promise.all([readInventoryDocuments("receipt",id),readPurchases(id)]);
   if(!receipt)notFound();
-  const [lines,[order],settings,purchaseLines]=await Promise.all([allDocumentMovements(id),receipt.order_id?readPurchaseDrafts(receipt.order_id):[],readInvoiceSettings(),purchase?readPurchaseLines(id):[]]);
+  const [lines,[order],purchaseLines]=await Promise.all([allDocumentMovements(id),receipt.order_id?readPurchaseDrafts(receipt.order_id):[],purchase?readPurchaseLines(id):[]]);
   const deliveries=order?await readPurchases(null,"","","",null,0,order.id):[];
-  const total=purchase?.total??String(lines.reduce((sum,line)=>sum+Number(line.unit_cost)*line.delta,0));
-  const pdf:InvoiceData={
-    goodsReceipt:true,documentLabel:"Goods receipt",reference:receipt.reference||id.slice(0,8),date:receipt.received_on||receipt.posted_at,
-    currency:receipt.currency,customer:receipt.supplier??"Opening stock",warehouse:receipt.warehouse,customerGroup:null,
-    status:purchase?.status??"Not applicable",payment:null,subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,
-    paid:purchase?.paid??"0",credited:purchase?.credit??"0",refunded:purchase?.refunded??"0",balance:purchase?.balance??"0",change:"0",
-    settings:{...settings,footer:""},
-    lines:lines.map(line=>({name:line.medicine,lot:line.lot??"",quantity:line.delta,
-      unitPrice:line.unit_cost??"0",amount:String(Number(line.unit_cost)*line.delta)})),
-  };
+  const pdf=await goodsReceiptData(receipt,lines,purchase);
   return <main className="space-y-5">
     <Header title={`Goods receipt ${receipt.reference||id.slice(0,8)}`} description={receipt.receipt_mode==="opening"?"Opening stock receipt":"Inventory receipt"}
       actions={<><DownloadPurchaseDocument data={pdf}/><ActionLink href="/purchases/goods-received">Back to receipts</ActionLink>

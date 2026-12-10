@@ -9,12 +9,12 @@ export async function purchaseOrderDocumentData(order:PurchaseDraft):Promise<Inv
   const settings=await readInvoiceSettings();
   const total=itemTotal(order.items)??"0";
   return {
-    documentLabel:"Purchase order",purchaseOrder:true,shareUrl:documentShareUrl("order",order.id),
+    documentLabel:"Purchase Order",purchaseOrder:true,purchaseDocument:"order",shareUrl:documentShareUrl("order",order.id),
     reference:order.reference,date:order.ordered_on,currency:order.currency,customer:order.supplier,warehouse:"",
     customerGroup:null,payment:null,status:order.closed_at?(order.close_action==="delete"?"Deleted":order.close_action==="close"?"Closed after return":"Revoked"):
       order.remaining.length===0?"Received":order.receipt_count?"Part received":"Open",
     subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,paid:"0",balance:"0",change:"0",refunded:"0",
-    settings:{...settings,footer:""},
+    settings,
     lines:order.items.map(line=>({name:[line.medicineName??line.sku??"Medicine",line.sku,line.unit].filter(Boolean).join(" / "),
       lot:"",quantity:line.quantity,unitPrice:line.unitPrice??"0",amount:itemTotal([line])??"0"})),
   };

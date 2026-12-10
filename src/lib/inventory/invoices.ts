@@ -50,10 +50,14 @@ export type InvoiceLine = {
   expiry?: string | null;
   layerId?: string;
   discount?: string;
+  unknownCost?: boolean;
 };
 
 export type InvoiceData = {
   salesInvoice?: boolean;
+  purchaseDocument?: "order" | "invoice" | "receipt" | "return";
+  supplierReference?: string | null;
+  purchaseOrderReference?: string | null;
   issuer?: string | null;
   customerId?: string | null;
   customerPhone?: string | null;

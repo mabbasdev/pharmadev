@@ -6,7 +6,7 @@ import { SalesInvoice } from "./sales-invoice";
 import styles from "./receipt.module.css";
 
 export function InvoiceContent({data,showShare=true,legacy=false}: {data:InvoiceData;showShare?:boolean;legacy?:boolean}) {
-  if(data.salesInvoice&&!legacy)return <SalesInvoice data={data}/>;
+  if(data.salesInvoice&&!legacy||data.purchaseDocument)return <SalesInvoice data={data.purchaseDocument&&!showShare?{...data,shareUrl:undefined}:data}/>;
   const {settings}=data;
   const money=(amount:string)=>formatCurrency(amount,data.currency);
   const contacts=[settings.phone,settings.email,settings.website].filter(Boolean);

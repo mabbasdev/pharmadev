@@ -1,0 +1,636 @@
+diff --git a/src/app/(dashboard)/purchases/all/[id]/page.tsx b/src/app/(dashboard)/purchases/all/[id]/page.tsx
+index 1e0fe85..bba9e1c 100644
+--- a/src/app/(dashboard)/purchases/all/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/all/[id]/page.tsx
+@@ -1,3 +1,6 @@
++import { InvoiceContent } from "../../../sales/invoice-content";
++import { purchaseInvoiceData } from "../../purchase-document-data";
++import { DownloadPurchaseDocument } from "../../download-document";
+ import { deliverySuffix } from "@/lib/inventory/purchase-deliveries";
+ import { notFound } from "next/navigation";
+ import Link from "@/components/ui/feature-link";
+@@ -13,12 +16,13 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
+     readPurchases(id),readPurchaseLines(id),readPurchaseLines(id,true),readPurchaseHistory(id),readPurchaseReturns(null,id),
+   ]);
+   if(!purchase)notFound();
++  const document=await purchaseInvoiceData(purchase,lines);
+   const {operation}=await searchParams;
+   const initialOperation=operation==="revoke"||operation==="return"&&available.length?operation:null;
+   const money=(value:string|number)=>formatCurrency(value,purchase.currency);
+   return <main className="space-y-5">
+     <Header title={purchase.reference} description={`${purchase.supplier} · ${purchase.warehouse} · ${formatDateTime(purchase.posted_at)}`}
+-      actions={<><ActionLink href="/purchases/all">Back to purchases</ActionLink><ActionLink href={`/purchases/goods-received/${id}`}>Goods receipt</ActionLink>
++      actions={<><DownloadPurchaseDocument data={document}/><ActionLink href="/purchases/all">Back to purchases</ActionLink><ActionLink href={`/purchases/goods-received/${id}`}>Goods receipt</ActionLink>
+         {purchase.order_id&&<ActionLink href={`/purchases/orders/${purchase.order_id}`}>{purchase.order_reference??"Purchase order"}</ActionLink>}</>}/>
+     <div className="flex flex-wrap items-center gap-3">{purchase.order_reference&&purchase.part&&<span className="text-sm font-medium">{purchase.order_reference}-{deliverySuffix(purchase.part)}</span>}<PurchaseStatus value={purchase.status}/>
+       <span className="text-sm text-muted-foreground">{purchase.vendor?"Third-party vendor":"Registered supplier"}</span>
+@@ -26,10 +30,14 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
+     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[
+       ["Gross receipt",purchase.total],["Supplier credits",purchase.credit],["Net purchase cost",purchase.net],["Paid",purchase.paid],["Refunds received",purchase.refunded],["Balance due",purchase.balance],
+     ].map(([label,value])=><div className="rounded-xl border bg-card p-4" key={label}><div className="text-sm text-muted-foreground">{label}</div><div className="mt-1 text-lg font-semibold">{money(value)}</div></div>)}</div>
++    <details className={panelStyle}>
++      <summary className="cursor-pointer font-semibold">Preview purchase invoice</summary>
++      <InvoiceContent data={document}/>
++    </details>
+     <section className={panelStyle}>
+       <h2 className="font-semibold">Medicines received</h2>
+       <LedgerTable title="Medicines received" columns={["Medicine","SKU","Lot","Received","Returned","Status","Unit cost","Line total"]}
+-        rows={lines.map(line=>[line.name,line.sku,line.lot,line.units,line.returned,<PurchaseStatus key="status" value={line.returned>=line.units?"Fully returned":line.returned>0?"Partially returned":"Received"}/>,money(line.unit_cost),money(Number(line.unit_cost)*line.units)])}/>
++        rows={lines.map(line=>[line.name,line.sku,line.lot||"—",line.units,line.returned,<PurchaseStatus key="status" value={line.returned>=line.units?"Fully returned":line.returned>0?"Partially returned":"Received"}/>,money(line.unit_cost),money(Number(line.unit_cost)*line.units)])}/>
+       {!purchase.revoked&&<PurchaseChange key={operation??"manage"} initialOperation={initialOperation} id={id} lines={available} currency={purchase.currency} orderVersion={purchase.open_order_version??undefined}/>}
+     </section>
+     <section className={panelStyle}><h2 className="font-semibold">Purchase history</h2>
+diff --git a/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx b/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
+index b12b116..3d7cc48 100644
+--- a/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/goods-received/[id]/page.tsx
+@@ -1,6 +1,5 @@
+ import { DownloadPurchaseDocument } from "../../download-document";
+-import { readInvoiceSettings } from "@/lib/inventory/sales";
+-import type { InvoiceData } from "@/lib/inventory/invoices";
++import { goodsReceiptData } from "../../purchase-document-data";
+ import { DeliveryParts } from "../../delivery-parts";
+ import { PurchaseStatus } from "../../purchase-controls";
+ import { notFound } from "next/navigation";
+@@ -16,18 +15,9 @@ export default async function Page({params}:{params:Promise<{id:string}>}) {
+   await requireInventoryProject(id);
+   const [[receipt],[purchase]]=await Promise.all([readInventoryDocuments("receipt",id),readPurchases(id)]);
+   if(!receipt)notFound();
+-  const [lines,[order],settings,purchaseLines]=await Promise.all([allDocumentMovements(id),receipt.order_id?readPurchaseDrafts(receipt.order_id):[],readInvoiceSettings(),purchase?readPurchaseLines(id):[]]);
++  const [lines,[order],purchaseLines]=await Promise.all([allDocumentMovements(id),receipt.order_id?readPurchaseDrafts(receipt.order_id):[],purchase?readPurchaseLines(id):[]]);
+   const deliveries=order?await readPurchases(null,"","","",null,0,order.id):[];
+-  const total=purchase?.total??String(lines.reduce((sum,line)=>sum+Number(line.unit_cost)*line.delta,0));
+-  const pdf:InvoiceData={
+-    goodsReceipt:true,documentLabel:"Goods receipt",reference:receipt.reference||id.slice(0,8),date:receipt.received_on||receipt.posted_at,
+-    currency:receipt.currency,customer:receipt.supplier??"Opening stock",warehouse:receipt.warehouse,customerGroup:null,
+-    status:purchase?.status??"Not applicable",payment:null,subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,
+-    paid:purchase?.paid??"0",credited:purchase?.credit??"0",refunded:purchase?.refunded??"0",balance:purchase?.balance??"0",change:"0",
+-    settings:{...settings,footer:""},
+-    lines:lines.map(line=>({name:line.medicine,lot:line.lot??"",quantity:line.delta,
+-      unitPrice:line.unit_cost??"0",amount:String(Number(line.unit_cost)*line.delta)})),
+-  };
++  const pdf=await goodsReceiptData(receipt,lines,purchase);
+   return <main className="space-y-5">
+     <Header title={`Goods receipt ${receipt.reference||id.slice(0,8)}`} description={receipt.receipt_mode==="opening"?"Opening stock receipt":"Inventory receipt"}
+       actions={<><DownloadPurchaseDocument data={pdf}/><ActionLink href="/purchases/goods-received">Back to receipts</ActionLink>
+diff --git a/src/app/(dashboard)/purchases/orders/document-data.ts b/src/app/(dashboard)/purchases/orders/document-data.ts
+index e87125a..5725314 100644
+--- a/src/app/(dashboard)/purchases/orders/document-data.ts
++++ b/src/app/(dashboard)/purchases/orders/document-data.ts
+@@ -9,12 +9,12 @@ export async function purchaseOrderDocumentData(order:PurchaseDraft):Promise<Inv
+   const settings=await readInvoiceSettings();
+   const total=itemTotal(order.items)??"0";
+   return {
+-    documentLabel:"Purchase order",purchaseOrder:true,shareUrl:documentShareUrl("order",order.id),
++    documentLabel:"Purchase Order",purchaseOrder:true,purchaseDocument:"order",shareUrl:documentShareUrl("order",order.id),
+     reference:order.reference,date:order.ordered_on,currency:order.currency,customer:order.supplier,warehouse:"",
+     customerGroup:null,payment:null,status:order.closed_at?(order.close_action==="delete"?"Deleted":order.close_action==="close"?"Closed after return":"Revoked"):
+       order.remaining.length===0?"Received":order.receipt_count?"Part received":"Open",
+     subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,paid:"0",balance:"0",change:"0",refunded:"0",
+-    settings:{...settings,footer:""},
++    settings,
+     lines:order.items.map(line=>({name:[line.medicineName??line.sku??"Medicine",line.sku,line.unit].filter(Boolean).join(" / "),
+       lot:"",quantity:line.quantity,unitPrice:line.unitPrice??"0",amount:itemTotal([line])??"0"})),
+   };
+diff --git a/src/app/(dashboard)/purchases/purchase-document-data.ts b/src/app/(dashboard)/purchases/purchase-document-data.ts
+new file mode 100644
+index 0000000..6c818fa
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/purchase-document-data.ts
+@@ -0,0 +1,54 @@
++import "server-only";
++import type { PurchaseLine, Purchase, PurchaseReturn } from "@/lib/inventory/purchases";
++import { documentShareUrl } from "@/lib/inventory/document-share";
++import { invoiceAmount, lineGross, invoiceUnits } from "@/lib/inventory/invoice-arithmetic";
++import type { InvoiceData, InvoiceLine } from "@/lib/inventory/invoices";
++import type { InventoryDocument, Movement } from "@/lib/inventory/ledger-types";
++import { readInvoiceSettings } from "@/lib/inventory/sales";
++
++export async function purchaseInvoiceData(purchase:Purchase,rows:PurchaseLine[]):Promise<InvoiceData>{
++  return {
++    purchaseDocument:"invoice",documentLabel:"Purchase Invoice",reference:purchase.reference,
++    date:purchase.received_on||purchase.posted_at,currency:purchase.currency,customer:purchase.supplier,
++    warehouse:purchase.warehouse,customerGroup:null,payment:null,status:purchase.status,
++    supplierReference:purchase.supplier_reference,purchaseOrderReference:purchase.order_reference,
++    subtotal:purchase.total,discount:"0",net:purchase.net,taxRate:"0",tax:"0",total:purchase.total,
++    paid:purchase.paid,credited:purchase.credit,refunded:purchase.refunded,balance:purchase.balance,change:"0",
++    settings:await readInvoiceSettings(),
++    lines:rows.map(row=>({name:row.name,lot:row.lot,expiry:row.expiry,quantity:row.units,
++      unitPrice:row.unit_cost,amount:invoiceAmount(lineGross(row.unit_cost,row.units))})),
++  };
++}
++
++export async function goodsReceiptData(receipt:InventoryDocument,movements:Movement[],purchase?:Purchase):Promise<InvoiceData>{
++  const lines=movementLines(movements);
++  const total=purchase?.total??invoiceAmount(lines.reduce((sum,line)=>sum+invoiceUnits(line.amount),BigInt(0)));
++  return {
++    purchaseDocument:"receipt",goodsReceipt:true,documentLabel:"Goods Receipt",
++    reference:receipt.reference||receipt.id.slice(0,8),date:receipt.received_on||receipt.posted_at,
++    currency:receipt.currency,customer:receipt.supplier??"Opening stock",warehouse:receipt.warehouse,customerGroup:null,
++    supplierReference:receipt.supplier_reference,purchaseOrderReference:purchase?.order_reference,
++    status:purchase?.status??"Not applicable",payment:null,subtotal:total,discount:"0",net:purchase?.net??total,taxRate:"0",tax:"0",total,
++    paid:purchase?.paid??"0",credited:purchase?.credit??"0",refunded:purchase?.refunded??"0",balance:purchase?.balance??"0",change:"0",
++    settings:await readInvoiceSettings(),lines,
++  };
++}
++
++export async function purchaseReturnData(record:PurchaseReturn,movements:Movement[]):Promise<InvoiceData>{
++  return {
++    purchaseDocument:"return",documentLabel:record.revoked?"Purchase Revocation":"Purchase Return",
++    reference:record.reference,originalReference:record.purchase_reference,date:record.posted_at,currency:record.currency,
++    customer:record.supplier,warehouse:movements[0]?.warehouse??"",customerGroup:null,payment:null,status:record.status,
++    subtotal:record.amount,discount:"0",net:record.amount,taxRate:"0",tax:"0",total:record.amount,
++    paid:record.paid,refunded:"0",balance:record.balance,change:"0",shareUrl:documentShareUrl("purchase-return",record.id),
++    settings:await readInvoiceSettings(),lines:movementLines(movements),
++  };
++}
++
++function movementLines(rows:Movement[]):InvoiceLine[]{
++  return rows.map(row=>{
++    const quantity=Math.abs(row.delta);
++    return {name:row.medicine,lot:row.lot,expiry:row.expiry,quantity,unitPrice:row.unit_cost??"0",
++      amount:invoiceAmount(lineGross(row.unit_cost??"0",quantity)),unknownCost:row.unit_cost===null};
++  });
++}
+diff --git a/src/app/(dashboard)/purchases/returns/[id]/page.tsx b/src/app/(dashboard)/purchases/returns/[id]/page.tsx
+index 7366da3..0bdee8e 100644
+--- a/src/app/(dashboard)/purchases/returns/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/returns/[id]/page.tsx
+@@ -1,3 +1,5 @@
++import { DownloadPurchaseDocument } from "../../download-document";
++import { purchaseReturnData } from "../../purchase-document-data";
+ import { returnDispositions } from "@/lib/inventory/purchase-deliveries";
+ import { documentShareUrl } from "@/lib/inventory/document-share";
+ import { ReturnActions } from "../return-actions";
+@@ -13,10 +15,11 @@ export default async function Page({params}:{params:Promise<{id:string}>}){
+   const {id}=await params;await requireInventoryProject(id);
+   const [[returned],refunds,items]=await Promise.all([readPurchaseReturns(id),readPurchaseHistory(id),allDocumentMovements(id)]);
+   if(!returned)notFound();
++  const document=await purchaseReturnData(returned,items);
+   const money=(value:string)=>formatCurrency(value,returned.currency);
+   return <main className="space-y-5">
+     <Header title={returned.reference} description={`${returned.revoked?"Purchase revocation":"Purchase return"} · ${returned.supplier}`}
+-      actions={<><ReturnActions id={id} reason={returned.reason} share={documentShareUrl("purchase-return",id)} outstanding={Number(returned.balance)>0}/><ActionLink href="/purchases/returns">All returns</ActionLink><ActionLink href={`/purchases/all/${returned.purchase_id}`}>Original purchase</ActionLink></>}/>
++      actions={<><DownloadPurchaseDocument data={{...document,documentNote:returned.reason}}/><ReturnActions id={id} reason={returned.reason} share={documentShareUrl("purchase-return",id)} outstanding={Number(returned.balance)>0}/><ActionLink href="/purchases/returns">All returns</ActionLink><ActionLink href={`/purchases/all/${returned.purchase_id}`}>Original purchase</ActionLink></>}/>
+     <section className={panelStyle}><PurchaseStatus value={returned.status}/><p>{returned.reason}</p>
+       <dl className="grid gap-3 sm:grid-cols-3">{[["Supplier credit",returned.amount],["Refund received",returned.paid],["Refund outstanding",returned.balance]].map(([label,value])=>
+         <div className="rounded-lg border p-3" key={label}><dt className="text-sm text-muted-foreground">{label}</dt><dd className="font-semibold">{money(value)}</dd></div>)}</dl>
+diff --git a/src/app/(dashboard)/sales/invoice-content.tsx b/src/app/(dashboard)/sales/invoice-content.tsx
+index 0087c19..2944c17 100644
+--- a/src/app/(dashboard)/sales/invoice-content.tsx
++++ b/src/app/(dashboard)/sales/invoice-content.tsx
+@@ -6,7 +6,7 @@ import { SalesInvoice } from "./sales-invoice";
+ import styles from "./receipt.module.css";
+ 
+ export function InvoiceContent({data,showShare=true,legacy=false}: {data:InvoiceData;showShare?:boolean;legacy?:boolean}) {
+-  if(data.salesInvoice&&!legacy)return <SalesInvoice data={data}/>;
++  if(data.salesInvoice&&!legacy||data.purchaseDocument)return <SalesInvoice data={data.purchaseDocument&&!showShare?{...data,shareUrl:undefined}:data}/>;
+   const {settings}=data;
+   const money=(amount:string)=>formatCurrency(amount,data.currency);
+   const contacts=[settings.phone,settings.email,settings.website].filter(Boolean);
+diff --git a/src/app/(dashboard)/sales/invoice-pdf.ts b/src/app/(dashboard)/sales/invoice-pdf.ts
+index 0479d6a..fb6385c 100644
+--- a/src/app/(dashboard)/sales/invoice-pdf.ts
++++ b/src/app/(dashboard)/sales/invoice-pdf.ts
+@@ -2,7 +2,7 @@ import { formatCurrency, formatDate } from "@/lib/utils";
+ import type { InvoiceData } from "@/lib/inventory/invoices";
+ 
+ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
+-  if(data.salesInvoice&&format==="modern"){
++  if((data.salesInvoice||data.purchaseDocument)&&format==="modern"){
+     const {downloadSalesInvoice}=await import("./sales-invoice-pdf");
+     return downloadSalesInvoice(data);
+   }
+diff --git a/src/app/(dashboard)/sales/sales-actions.ts b/src/app/(dashboard)/sales/sales-actions.ts
+index 28cb65a..58823ff 100644
+--- a/src/app/(dashboard)/sales/sales-actions.ts
++++ b/src/app/(dashboard)/sales/sales-actions.ts
+@@ -67,6 +67,7 @@ export async function saveInvoiceSettings(raw: unknown) {
+       ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance`;
+     revalidatePath("/settings/invoice");
+     revalidatePath("/sales","layout");
++    revalidatePath("/purchases","layout");
+     return null;
+   } catch { return "Could not save invoice settings."; }
+ }
+diff --git a/src/app/(dashboard)/sales/sales-invoice-pdf.ts b/src/app/(dashboard)/sales/sales-invoice-pdf.ts
+index 94651b2..5179d7c 100644
+--- a/src/app/(dashboard)/sales/sales-invoice-pdf.ts
++++ b/src/app/(dashboard)/sales/sales-invoice-pdf.ts
+@@ -58,8 +58,8 @@ export async function downloadSalesInvoice(data:InvoiceData){
+   y=Math.max(left,rightEnd)+3;
+   doc.setDrawColor(ink).setLineWidth(.45).line(margin,y,right,y);
+   y+=5;
+-  y=Math.max(block("CUSTOMER",margin,y,90,view.customer),block("DELIVERY",108,y,90,view.delivery))+6;
+-  const widths=[9,46,23,17,10,25,24,32];
++  y=Math.max(block(view.counterpartyTitle.toUpperCase(),margin,y,90,view.customer),block(view.contextTitle.toUpperCase(),108,y,90,view.delivery))+6;
++  const widths=data.purchaseDocument?[9,53,24,18,11,29,34]:[9,46,23,17,10,25,24,32];
+   const scale=usable/widths.reduce((sum,n)=>sum+n,0);
+   const columns=widths.map(n=>n*scale);
+   function tableHeader(){
+@@ -92,7 +92,7 @@ export async function downloadSalesInvoice(data:InvoiceData){
+   const totalsEnd=block("TOTALS",99,totalsStart-4,99,view.moneyRows);
+   y=Math.max(y,totalsEnd)+8;
+   const footer=[
+-    view.terms.length?(data.settings.reverseNote||"Please see the reverse side for payment terms and warranty information."):"",
++    view.terms.length?(view.reverseNote):"",
+     data.settings.footer,
+   ].filter(Boolean);
+   font(9);
+diff --git a/src/app/(dashboard)/sales/sales-invoice.tsx b/src/app/(dashboard)/sales/sales-invoice.tsx
+index 148d2f3..46eb784 100644
+--- a/src/app/(dashboard)/sales/sales-invoice.tsx
++++ b/src/app/(dashboard)/sales/sales-invoice.tsx
+@@ -23,15 +23,15 @@ export function SalesInvoice({data}:{data:InvoiceData}){
+         <div><h2>{view.title}</h2><Facts rows={view.invoice}/></div>
+       </header>
+       <div className={styles.panels}>
+-        <section><h3>Customer</h3><Facts rows={view.customer}/></section>
+-        <section><h3>Delivery</h3><Facts rows={view.delivery}/></section>
++        <section><h3>{view.counterpartyTitle}</h3><Facts rows={view.customer}/></section>
++        <section><h3>{view.contextTitle}</h3><Facts rows={view.delivery}/></section>
+       </div>
+-      <div className={styles.tableScroll}>
++      {view.lines.length>0&&<div className={styles.tableScroll}>
+         <table className={styles.items}>
+           <thead><tr>{view.headlines.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
+           <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{cell}</td>)}</tr>)}</tbody>
+         </table>
+-      </div>
++      </div>}
+       <div className={styles.summary}>
+         <div><strong className={styles.status}>{data.status}</strong>{view.statusDetail&&<p>{view.statusDetail}</p>}{data.documentNote&&<p>{data.documentNote}</p>}</div>
+         <Facts rows={view.moneyRows}/>
+@@ -39,7 +39,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
+       <footer className={styles.footer}>
+         {data.shareUrl&&<div className={styles.footerQr}><DocumentQr url={data.shareUrl} invoice/></div>}
+         <div className={styles.footerText}>
+-          {view.terms.length>0&&<p>{data.settings.reverseNote||"Please see the reverse side for payment terms and warranty information."}</p>}
++          {view.terms.length>0&&<p>{view.reverseNote}</p>}
+           {data.settings.footer&&<p>{data.settings.footer}</p>}
+           <a href={pharmaDevUrl}>Issued by PharmaDev</a>
+         </div>
+diff --git a/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx b/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx
+index 336a93e..ea7f44f 100644
+--- a/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx
++++ b/src/app/(dashboard)/settings/invoice/invoice-settings-form.tsx
+@@ -20,7 +20,7 @@ export default function InvoiceSettingsForm({initial}:{initial:InvoiceSettings})
+   const [pending,start]=useTransition();
+   const [feedback,setFeedback]=useState("");
+   return <main className="max-w-6xl space-y-6">
+-    <Header title="Invoice Settings" description="Set the printing options and messages used on new invoices."/>
++    <Header title="Invoice Settings" description="Choose shared branding and messages for sales and purchase documents, and a paper width for thermal sales receipts."/>
+     <form className="space-y-5" onSubmit={event=>{
+       event.preventDefault();
+       const values=Object.fromEntries(new FormData(event.currentTarget));
+@@ -34,7 +34,7 @@ export default function InvoiceSettingsForm({initial}:{initial:InvoiceSettings})
+             <Field label="Thank-you message"><Textarea name="footer" maxLength={240} rows={2} defaultValue={initial.footer} placeholder="Thank you for your business."/></Field>
+             <Field label="Reverse-side reminder"><Textarea name="reverseNote" maxLength={240} rows={2} defaultValue={initial.reverseNote} placeholder="Please see the reverse side for payment terms."/></Field>
+           </FormSection>
+-          <FormSection title="Invoice reverse" icon={ScrollText} description="Printed on the reverse when terms or warranty are provided.">
++          <FormSection title="Invoice reverse" icon={ScrollText} description="Payment terms appear on sales and purchase documents. Warranty text applies to sales.">
+             <div className="grid gap-4 sm:grid-cols-2">
+               <Field label="Payment terms"><Textarea name="paymentTerms" maxLength={2500} rows={5} defaultValue={initial.paymentTerms} placeholder="Enter your approved payment terms."/></Field>
+               <Field label="Warranty"><Textarea name="warranty" maxLength={2500} rows={5} defaultValue={initial.warranty} placeholder="Enter your approved warranty text."/></Field>
+diff --git a/src/app/(dashboard)/settings/security/page.tsx b/src/app/(dashboard)/settings/security/page.tsx
+index 8742b59..5124fa8 100644
+--- a/src/app/(dashboard)/settings/security/page.tsx
++++ b/src/app/(dashboard)/settings/security/page.tsx
+@@ -1,112 +1,19 @@
+-"use client";
++import { ShieldCheck } from "lucide-react";
+ 
+-import { useState } from "react";
+-import { Button } from "@/components/ui/button";
+-import { Save, Lock, Eye, EyeOff, Shield, Key } from "lucide-react";
+-
+-export default function SecuritySettingsPage() {
+-  const [currentPassword, setCurrentPassword] = useState("");
+-  const [newPassword, setNewPassword] = useState("");
+-  const [confirmPassword, setConfirmPassword] = useState("");
+-  const [showCurrent, setShowCurrent] = useState(false);
+-  const [showNew, setShowNew] = useState(false);
+-  const [twoFactor, setTwoFactor] = useState(false);
+-  const [sessionTimeout, setSessionTimeout] = useState("30");
+-  const [maxLoginAttempts, setMaxLoginAttempts] = useState("5");
+-  const [passwordMinLength, setPasswordMinLength] = useState("8");
+-  const [requireUppercase, setRequireUppercase] = useState(true);
+-  const [requireNumbers, setRequireNumbers] = useState(true);
+-  const [requireSpecial, setRequireSpecial] = useState(false);
+-
+-  return (
+-    <div className="space-y-6">
+-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+-        <div>
+-          <h1 className="text-2xl font-bold text-foreground">Security Settings</h1>
+-          <p className="text-muted-foreground mt-1">Manage your account security and access controls</p>
+-        </div>
+-        <Button><Save className="h-4 w-4 mr-2" /> Save Changes</Button>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border p-6 space-y-6">
+-        <div className="flex items-center gap-2">
+-          <Lock className="h-5 w-5 text-primary" />
+-          <h2 className="font-semibold text-foreground text-lg">Change Password</h2>
+-        </div>
+-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+-          <div>
+-            <label className="text-sm font-medium text-foreground mb-1.5 block">Current Password</label>
+-            <div className="relative">
+-              <input type={showCurrent ? "text" : "password"} value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className="w-full px-3 py-2.5 pr-10 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" placeholder="Enter current password" />
+-              <button type="button" onClick={() => setShowCurrent(!showCurrent)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">{showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button>
+-            </div>
+-          </div>
+-          <div>
+-            <label className="text-sm font-medium text-foreground mb-1.5 block">New Password</label>
+-            <div className="relative">
+-              <input type={showNew ? "text" : "password"} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full px-3 py-2.5 pr-10 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" placeholder="Enter new password" />
+-              <button type="button" onClick={() => setShowNew(!showNew)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">{showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button>
+-            </div>
+-          </div>
+-          <div>
+-            <label className="text-sm font-medium text-foreground mb-1.5 block">Confirm Password</label>
+-            <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" placeholder="Confirm new password" />
+-          </div>
+-        </div>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border p-6 space-y-6">
+-        <div className="flex items-center gap-2">
+-          <Shield className="h-5 w-5 text-primary" />
+-          <h2 className="font-semibold text-foreground text-lg">Two-Factor Authentication</h2>
+-        </div>
+-        <div className="flex items-center justify-between p-4 rounded-lg border border-border">
+-          <div>
+-            <p className="text-sm font-medium text-foreground">Enable 2FA</p>
+-            <p className="text-xs text-muted-foreground">Add an extra layer of security to your account</p>
+-          </div>
+-          <button onClick={() => setTwoFactor(!twoFactor)} className="relative">
+-            <div className={`w-11 h-6 rounded-full transition-colors ${twoFactor ? "bg-primary" : "bg-border"}`} />
+-            <div className={`absolute left-0.5 top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${twoFactor ? "translate-x-5" : ""}`} />
+-          </button>
+-        </div>
+-      </div>
+-
+-      <div className="bg-card rounded-xl border border-border p-6 space-y-6">
+-        <div className="flex items-center gap-2">
+-          <Key className="h-5 w-5 text-primary" />
+-          <h2 className="font-semibold text-foreground text-lg">Password Policy</h2>
+-        </div>
+-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+-          <div>
+-            <label className="text-sm font-medium text-foreground mb-1.5 block">Minimum Password Length</label>
+-            <input type="number" value={passwordMinLength} onChange={(e) => setPasswordMinLength(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+-          </div>
+-          <div>
+-            <label className="text-sm font-medium text-foreground mb-1.5 block">Session Timeout (minutes)</label>
+-            <input type="number" value={sessionTimeout} onChange={(e) => setSessionTimeout(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+-          </div>
+-          <div>
+-            <label className="text-sm font-medium text-foreground mb-1.5 block">Max Login Attempts</label>
+-            <input type="number" value={maxLoginAttempts} onChange={(e) => setMaxLoginAttempts(e.target.value)} className="w-full px-3 py-2.5 rounded-lg border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-accent/30" />
+-          </div>
+-        </div>
+-        <div className="space-y-3">
+-          {[
+-            { label: "Require uppercase letters", enabled: requireUppercase, setEnabled: setRequireUppercase },
+-            { label: "Require numbers", enabled: requireNumbers, setEnabled: setRequireNumbers },
+-            { label: "Require special characters", enabled: requireSpecial, setEnabled: setRequireSpecial },
+-          ].map((opt) => (
+-            <div key={opt.label} className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/30">
+-              <span className="text-sm text-foreground">{opt.label}</span>
+-              <button onClick={() => opt.setEnabled(!opt.enabled)} className="relative">
+-                <div className={`w-11 h-6 rounded-full transition-colors ${opt.enabled ? "bg-primary" : "bg-border"}`} />
+-                <div className={`absolute left-0.5 top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${opt.enabled ? "translate-x-5" : ""}`} />
+-              </button>
+-            </div>
+-          ))}
+-        </div>
+-      </div>
+-    </div>
+-  );
++export default function SecuritySettingsPage(){
++  return <main className="max-w-3xl space-y-5">
++    <header className="space-y-1">
++      <h1 className="text-2xl font-bold">Account security</h1>
++      <p className="text-sm text-muted-foreground">Your workspace administrator manages access to PharmaDev.</p>
++    </header>
++    <section className="space-y-4 rounded-xl border bg-card p-5">
++      <h2 className="flex items-center gap-2 font-semibold"><ShieldCheck aria-hidden className="size-5 text-primary"/>Managing your access</h2>
++      <dl className="space-y-4 text-sm">
++        <div><dt className="font-medium">Password change</dt>
++          <dd className="mt-1 text-muted-foreground">Contact your administrator to reset your password.</dd></div>
++        <div><dt className="font-medium">Browsers and sessions</dt>
++          <dd className="mt-1 text-muted-foreground">Contact your administrator to review or revoke browser access.</dd></div>
++      </dl>
++    </section>
++  </main>;
+ }
+diff --git a/src/app/documents/[kind]/[id]/[token]/page.tsx b/src/app/documents/[kind]/[id]/[token]/page.tsx
+index abb513a..8af5fb6 100644
+--- a/src/app/documents/[kind]/[id]/[token]/page.tsx
++++ b/src/app/documents/[kind]/[id]/[token]/page.tsx
+@@ -1,5 +1,5 @@
+ import { readPurchaseReturns } from "@/lib/inventory/purchases";
+-import { formatCurrency,formatDateTime } from "@/lib/utils";
++import { purchaseReturnData } from "@/app/(dashboard)/purchases/purchase-document-data";
+ import type { Metadata } from "next";
+ import { notFound } from "next/navigation";
+ import { workspaceConfigured } from "@/lib/db/development";
+@@ -22,25 +22,22 @@ export default async function SharedDocument({params}:{params:Promise<{kind:stri
+   if(!workspaceConfigured()||!kind||!validDocumentShare(kind,id,token))notFound();
+   const path=kind==="purchase-return"?"/purchases/returns":kind==="order"?"/purchases/orders":kind==="credit"?"/sales/returns":"/sales/invoices";
+   if(routeFeatureState(path,(await readFeatureSettings()).policies)!=="available")notFound();
+-  if(kind==="purchase-return"){
+-    const [record]=await readPurchaseReturns(id);
+-    if(!record)notFound();
+-    return <main className="mx-auto max-w-3xl space-y-4 p-6">
+-      <h1 className="text-2xl font-bold">Purchase return {record.reference}</h1>
+-      <p>{record.supplier} · {formatDateTime(record.posted_at)} · {record.status}</p>
+-      <dl>{[["Supplier credit",record.amount],["Refund received",record.paid],["Refund outstanding",record.balance]].map(([label,value])=><div key={label} className="flex justify-between gap-3 border-b py-2"><dt>{label}</dt><dd>{formatCurrency(value,record.currency)}</dd></div>)}</dl>
+-    </main>;
+-  }
+   const data=await load(kind,id);
+   if(!data)notFound();
+   return <main className="mx-auto max-w-4xl px-3 py-6 sm:p-8 print:max-w-none print:p-0">
+     <p className="mb-3 text-sm text-muted-foreground print:hidden">Read-only document</p>
+-    {data.salesInvoice&&<style media="print">{"@page { size: A4; margin: 10mm; }"}</style>}
++    {(data.salesInvoice||data.purchaseDocument)&&<style media="print">{"@page { size: A4; margin: 10mm; }"}</style>}
+     <article data-paper className={styles.modern}><InvoiceContent data={data} showShare={false}/></article>
+   </main>;
+ }
+ 
+ async function load(kind:NonNullable<ReturnType<typeof readShareKind>>,id:string){
++  if(kind==="purchase-return"){
++    const [record]=await readPurchaseReturns(id);
++    if(!record)return null;
++    const data=await purchaseReturnData(record,[]);
++    return {...data,originalReference:undefined};
++  }
+   if(kind==="order"){
+     const [order]=await readPurchaseDrafts(id);
+     return order?purchaseOrderDocumentData(order):null;
+diff --git a/src/lib/inventory/invoices.ts b/src/lib/inventory/invoices.ts
+index 277c14f..b064489 100644
+--- a/src/lib/inventory/invoices.ts
++++ b/src/lib/inventory/invoices.ts
+@@ -50,10 +50,14 @@ export type InvoiceLine = {
+   expiry?: string | null;
+   layerId?: string;
+   discount?: string;
++  unknownCost?: boolean;
+ };
+ 
+ export type InvoiceData = {
+   salesInvoice?: boolean;
++  purchaseDocument?: "order" | "invoice" | "receipt" | "return";
++  supplierReference?: string | null;
++  purchaseOrderReference?: string | null;
+   issuer?: string | null;
+   customerId?: string | null;
+   customerPhone?: string | null;
+diff --git a/src/lib/inventory/ledger-types.ts b/src/lib/inventory/ledger-types.ts
+index 8afe56b..17a6533 100644
+--- a/src/lib/inventory/ledger-types.ts
++++ b/src/lib/inventory/ledger-types.ts
+@@ -1,7 +1,7 @@
+ export type Warehouse = { id: string; name: string; code: string; location: string; active: boolean; version: string; physical: string; saleable: string; legacy: string; in_transit: string };
+ export type Batch = { id: string; medicine_id: string; medicine: string; sku: string; lot_number: string; expires_on: string; expires_time: string | null; expiry_cutoff: string; selling_price: string | null; effective_price: string; held: boolean; notes: string; version: string; physical: string; saleable: string; in_transit: string; received: string; cost_min: string; cost_max: string };
+ export type Layer = { held: boolean; selling_price: string | null; medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string; origin_reference:string; origin_id:string; origin_kind:string; origin_supplier:string|null; sku:string };
+-export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
++export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
+ export type InventoryDocument = {
+   received_on?:string|null; supplier_reference?:string|null; receipt_mode?:string|null; receipt_revoked?:boolean; order_id?:string|null; id: string; kind: string; supplier: string | null; customer: string | null; customer_id?:string|null; subtotal?:string|null; units_returned?:string; net_units?:string; warehouse: string; destination: string | null; group_code: string | null; outstanding: boolean; completion: string | null; currency: string; reference: string; reason: string | null; posted_at: string; net: string | null; cost: string | null; profit: string | null; total: string | null; tax: string | null; paid:string|null; balance:string|null; payment_status:"Paid"|"Partial"|"Unpaid"|"Refunded"|"Partially refunded"|"Revised"|null;
+   replacement_id:string|null; revised_from:string|null; shipment_status:string|null;
+diff --git a/src/lib/inventory/ledger.ts b/src/lib/inventory/ledger.ts
+index 51dbbd7..0976439 100644
+--- a/src/lib/inventory/ledger.ts
++++ b/src/lib/inventory/ledger.ts
+@@ -127,6 +127,7 @@ export async function readMovements(target: { batch?: string; document?: string;
+   const { sql, distributor } = developmentConnection();
+   return await sql`
+     SELECT g.id::text,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
++           CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
+            g.quantity_delta AS delta,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,g.unit_selling_price::text AS unit_price,g.revenue::text,
+            a.currency,coalesce(number.invoice_number,a.reference) AS reference,a.posted_at::text,a.result->>'groupCode' AS group_code
+     FROM inventory_ledger g JOIN distributors d ON d.id=g.distributor_id
+diff --git a/src/lib/inventory/purchases.ts b/src/lib/inventory/purchases.ts
+index b9ac39d..ec8d531 100644
+--- a/src/lib/inventory/purchases.ts
++++ b/src/lib/inventory/purchases.ts
+@@ -11,6 +11,7 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
+         WHEN a.total-a.credit-a.paid+a.refund_due<=0 THEN 'Paid' WHEN a.paid>0 THEN 'Partially paid' ELSE 'Unpaid' END AS status
+     FROM purchase_accounts a JOIN warehouses w ON w.id=a.warehouse_id JOIN distributors d ON d.id=a.distributor_id WHERE d.code=${distributor}
+   ) SELECT a.id,a.reference,a.supplier,a.warehouse,a.posted_at::text,a.currency,a.total::text,a.paid::text,a.balance::text,
++    a.details->>'receivedOn' AS received_on,a.details->>'supplierReference' AS supplier_reference,
+     a.refunded::text,a.credit::text,(a.total-a.credit)::text AS net,a.units::int,a.status,a.revoked,a.details->>'orderId' AS order_id,a.details->>'vendorName' AS vendor,
+     a.details->>'supplierId' AS supplier_id,o.reference AS order_reference,CASE WHEN o.closed_at IS NULL THEN o.updated_at::text END AS open_order_version,p.part::int AS part
+   FROM accounts a
+@@ -25,11 +26,13 @@ export async function readPurchases(id:string|null=null,q="",warehouse="",status
+   ORDER BY a.posted_at DESC,a.id DESC LIMIT CASE WHEN ${order}::text IS NULL THEN 51 END OFFSET ${offset}` as Purchase[];
+ }
+ export type Purchase={id:string;reference:string;supplier:string;warehouse:string;posted_at:string;currency:string;total:string;paid:string;
+-  balance:string;refunded:string;credit:string;net:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;open_order_version:string|null;part:number|null};
++  received_on:string|null;supplier_reference:string|null;balance:string;refunded:string;credit:string;net:string;units:number;status:string;revoked:boolean;order_id:string|null;vendor:string|null;supplier_id:string|null;order_reference:string|null;open_order_version:string|null;part:number|null};
+ 
+ export async function readPurchaseLines(id:string,available=false){
+   const {sql,distributor}=developmentConnection();
+-  return await sql`SELECT l.id,m.name,m.sku,b.lot_number AS lot,l.unit_cost::text,l.quantity_received AS units,
++  return await sql`SELECT l.id,m.name,m.sku,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
++    CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
++    l.unit_cost::text,l.quantity_received AS units,
+     coalesce(s.quantity,0)::int AS available,
+     coalesce((SELECT sum(-g.quantity_delta) FROM purchase_returns pr
+       JOIN inventory_ledger g ON g.distributor_id=pr.distributor_id AND g.document_id=pr.id
+@@ -42,7 +45,7 @@ export async function readPurchaseLines(id:string,available=false){
+     LEFT JOIN inventory_layer_balances s ON s.distributor_id=a.distributor_id AND s.layer_id=l.id AND s.warehouse_id=a.warehouse_id
+     WHERE d.code=${distributor} AND a.id=${id} AND (NOT ${available} OR s.quantity>0) ORDER BY m.name,b.lot_number,l.id` as PurchaseLine[];
+ }
+-export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;units:number;available:number;returned:number};
++export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;expiry:string|null;units:number;available:number;returned:number};
+ 
+ export async function readPurchaseReturns(id:string|null=null,purchase:string|null=null,q="",offset=0,status="",limit=51){
+   const {sql,distributor}=developmentConnection();
+diff --git a/src/lib/inventory/sales-invoice-display.ts b/src/lib/inventory/sales-invoice-display.ts
+index 9073744..e55f5c6 100644
+--- a/src/lib/inventory/sales-invoice-display.ts
++++ b/src/lib/inventory/sales-invoice-display.ts
+@@ -1,5 +1,5 @@
+ import { formatCurrency } from "@/lib/utils";
+-import type { InvoiceData } from "./invoices";
++import { invoiceDefaults, type InvoiceData } from "./invoices";
+ 
+ export const salesInvoiceQrOptions={margin:4,width:288,errorCorrectionLevel:"M"} as const;
+ export const pharmaDevUrl="https://pharmadev.net";
+@@ -14,6 +14,7 @@ export function shipmentLabel(state:string|undefined){
+ 
+ export function salesInvoiceDisplay(data:InvoiceData){
+   const money=(value:string|undefined)=>formatCurrency(value??"0",data.currency);
++  if(data.purchaseDocument)return purchaseDisplay(data,data.purchaseDocument,money);
+   const date=dateFormat.format(new Date(data.date)).replace(/ (\d{4})$/,", $1");
+   const credit=Boolean(data.originalReference);
+   const terms=[["Payment terms",data.settings.paymentTerms],["Warranty",data.settings.warranty]].filter(([,value])=>value);
+@@ -33,9 +34,12 @@ export function salesInvoiceDisplay(data:InvoiceData){
+     moneyRows.push(["Amount due",money(data.balance)]);
+   }
+   return {
++    reverseNote:data.settings.reverseNote||invoiceDefaults.reverseNote,
+     statusDetail:!credit&&Number(data.balance)>0
+       ? `Received ${money(data.recordedPayments)} · Due ${money(data.balance)}` : "",
+     title:credit?"Credit Note":"Sales Invoice",
++    counterpartyTitle:"Customer",
++    contextTitle:"Delivery",
+     invoice:[[credit?"Credit note #":"Invoice #",data.reference],["Invoice date",date],["Issued by",data.issuer||"—"],
+       ["Payment status",data.status],...(data.saleState?[["Sale status",data.saleState]]:[]),
+       ...(data.originalReference?[["Original invoice",data.originalReference]]:[])],
+@@ -44,8 +48,49 @@ export function salesInvoiceDisplay(data:InvoiceData){
+     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
+     headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
+     lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",
+-      line.expiry?expiryFormat.format(new Date(line.expiry+"T12:00:00Z")):"—",String(line.quantity),money(line.unitPrice),
++      formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
+       Number(line.discount)>0?money(line.discount):"—",money(line.amount)]),
+     moneyRows,terms,
+   };
+ }
++
++
++function formatExpiry(value:string|null|undefined){
++  if(!value)return "—";
++  const parsed=new Date(value+"T12:00:00Z");
++  return Number.isNaN(parsed.getTime())?"—":expiryFormat.format(parsed);
++}
++
++function purchaseDisplay(data:InvoiceData,kind:NonNullable<InvoiceData["purchaseDocument"]>,money:(value:string|undefined)=>string){
++  const order=kind==="order",returned=kind==="return";
++  const title=data.documentLabel??{order:"Purchase Order",invoice:"Purchase Invoice",receipt:"Goods Receipt",return:"Purchase Return"}[kind];
++  const terms=data.settings.paymentTerms?[["Payment terms",data.settings.paymentTerms]]:[];
++  const unknownCost=data.lines.some(line=>line.unknownCost);
++  const moneyRows:[string,string][]=returned
++    ? [["Supplier credit",money(data.total)],["Refund received",money(data.paid)],["Refund outstanding",money(data.balance)]]
++    : [[order?"Order total":unknownCost?"Known receipt cost":"Gross receipt",
++      unknownCost&&data.lines.every(line=>line.unknownCost)?"—":money(data.total)]];
++  if(!order&&!returned&&data.status!=="Not applicable"){
++    moneyRows.push(["Supplier credits",money(data.credited)],["Net purchase cost",money(data.net)],
++      ["Payments made",money(data.paid)],["Refunds received",money(data.refunded)],["Balance due",money(data.balance)]);
++  }
++  const invoice=[
++    ["Reference #",data.reference],
++    ["Date",dateFormat.format(new Date(data.date)).replace(/ (\d{4})$/,", $1")],
++    ["Status",data.status],
++    ...(data.originalReference?[["Original purchase",data.originalReference]]:[]),
++  ];
++  return {
++    title,counterpartyTitle:"Supplier",contextTitle:order?"Order details":"Purchase details",
++    statusDetail:"",invoice,
++    reverseNote:data.settings.reverseNote&&data.settings.reverseNote!==invoiceDefaults.reverseNote
++      ? data.settings.reverseNote : "Please see the reverse side for payment terms.",
++    customer:[["Supplier",data.customer],...(data.supplierReference?[["Supplier document #",data.supplierReference]]:[])],
++    delivery:[["Currency",data.currency],...(data.warehouse?[["Warehouse",data.warehouse]]:[]),
++      ...(data.purchaseOrderReference?[["Purchase order #",data.purchaseOrderReference]]:[])],
++    headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Subtotal"],
++    lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",formatExpiry(line.expiry),
++      String(line.quantity),line.unknownCost?"—":money(line.unitPrice),line.unknownCost?"—":money(line.amount)]),
++    terms,moneyRows,
++  };
++}

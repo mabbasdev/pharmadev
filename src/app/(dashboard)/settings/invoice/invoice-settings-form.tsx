@@ -20,7 +20,7 @@ export default function InvoiceSettingsForm({initial}:{initial:InvoiceSettings})
   const [pending,start]=useTransition();
   const [feedback,setFeedback]=useState("");
   return <main className="max-w-6xl space-y-6">
-    <Header title="Invoice Settings" description="Set the printing options and messages used on new invoices."/>
+    <Header title="Invoice Settings" description="Choose shared branding and messages for sales and purchase documents, and a paper width for thermal sales receipts."/>
     <form className="space-y-5" onSubmit={event=>{
       event.preventDefault();
       const values=Object.fromEntries(new FormData(event.currentTarget));
@@ -34,7 +34,7 @@ export default function InvoiceSettingsForm({initial}:{initial:InvoiceSettings})
             <Field label="Thank-you message"><Textarea name="footer" maxLength={240} rows={2} defaultValue={initial.footer} placeholder="Thank you for your business."/></Field>
             <Field label="Reverse-side reminder"><Textarea name="reverseNote" maxLength={240} rows={2} defaultValue={initial.reverseNote} placeholder="Please see the reverse side for payment terms."/></Field>
           </FormSection>
-          <FormSection title="Invoice reverse" icon={ScrollText} description="Printed on the reverse when terms or warranty are provided.">
+          <FormSection title="Invoice reverse" icon={ScrollText} description="Payment terms appear on sales and purchase documents. Warranty text applies to sales.">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Payment terms"><Textarea name="paymentTerms" maxLength={2500} rows={5} defaultValue={initial.paymentTerms} placeholder="Enter your approved payment terms."/></Field>
               <Field label="Warranty"><Textarea name="warranty" maxLength={2500} rows={5} defaultValue={initial.warranty} placeholder="Enter your approved warranty text."/></Field>

@@ -23,15 +23,15 @@ export function SalesInvoice({data}:{data:InvoiceData}){
         <div><h2>{view.title}</h2><Facts rows={view.invoice}/></div>
       </header>
       <div className={styles.panels}>
-        <section><h3>Customer</h3><Facts rows={view.customer}/></section>
-        <section><h3>Delivery</h3><Facts rows={view.delivery}/></section>
+        <section><h3>{view.counterpartyTitle}</h3><Facts rows={view.customer}/></section>
+        <section><h3>{view.contextTitle}</h3><Facts rows={view.delivery}/></section>
       </div>
-      <div className={styles.tableScroll}>
+      {view.lines.length>0&&<div className={styles.tableScroll}>
         <table className={styles.items}>
           <thead><tr>{view.headlines.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
           <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{cell}</td>)}</tr>)}</tbody>
         </table>
-      </div>
+      </div>}
       <div className={styles.summary}>
         <div><strong className={styles.status}>{data.status}</strong>{view.statusDetail&&<p>{view.statusDetail}</p>}{data.documentNote&&<p>{data.documentNote}</p>}</div>
         <Facts rows={view.moneyRows}/>
@@ -39,7 +39,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
       <footer className={styles.footer}>
         {data.shareUrl&&<div className={styles.footerQr}><DocumentQr url={data.shareUrl} invoice/></div>}
         <div className={styles.footerText}>
-          {view.terms.length>0&&<p>{data.settings.reverseNote||"Please see the reverse side for payment terms and warranty information."}</p>}
+          {view.terms.length>0&&<p>{view.reverseNote}</p>}
           {data.settings.footer&&<p>{data.settings.footer}</p>}
           <a href={pharmaDevUrl}>Issued by PharmaDev</a>
         </div>
