@@ -1,3 +1,4 @@
+import { currentAdmin } from "@/lib/auth/access";
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeQaTool, qaOperations, qaToolsConfigured, runQaTool, type QaOperation } from "@/lib/db/qa-tools";
 
@@ -7,7 +8,7 @@ const headers = { "Cache-Control": "no-store" };
 const reply = (message: string, status: number) => NextResponse.json({ message }, { status, headers });
 
 export async function POST(request: NextRequest) {
-  if (!qaToolsConfigured()) return reply("QA database tools are unavailable.", 404);
+  if (!await currentAdmin() || !qaToolsConfigured()) return reply("QA database tools are unavailable.", 404);
   if (request.headers.get("origin") !== request.nextUrl.origin) return reply("Request rejected.", 403);
 
   const form = await request.json().catch(() => null);

@@ -1,5 +1,5 @@
 import { readCatalogFeatures } from "@/lib/features/settings";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { defaultHiddenColumns } from "@/lib/inventory/catalog-columns";
 import { readCatalogColumns } from "@/lib/inventory/catalog-preferences";
 import { readCatalog } from "@/lib/inventory/catalog";
@@ -17,7 +17,7 @@ function CatalogNotice({ children }: { children: React.ReactNode }) {
 }
 
 export default async function MedicinesPage() {
-  if (!isDevelopment()) {
+  if (!workspaceConfigured()) {
     return <CatalogNotice>The database-backed catalog is available in the local development workspace.</CatalogNotice>;
   }
 

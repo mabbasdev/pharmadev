@@ -1,16 +1,17 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { validPhone } from "@/lib/phone";
-import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { currentDistributorId, discardUploads, ImageUploadError, uploadImage, validateImage } from "@/lib/media/imagekit";
-import { currentImageProfile, profileImageCookie } from "@/lib/media/profile-images";
+import { currentImageProfile } from "@/lib/media/profile-images";
 
 export async function saveProfileImage(form: FormData) {
-  if (!isDevelopment()) return { error: "Profile photo changes are available in local development." };
+  await requireStaff();
+  if (!workspaceConfigured()) return { error: "Profile photo settings are unavailable." };
   const file = form.get("image");
   if (!(file instanceof File)) return { error: "Choose a profile image." };
 
@@ -18,8 +19,8 @@ export async function saveProfileImage(form: FormData) {
   try {
     if (routeFeatureState("/settings/profile", (await readFeatureSettings()).policies) !== "available") return { error: "Contact your administrator for profile access." };
     const extension = await validateImage(file);
-    const { store, profileId } = await currentImageProfile();
-    const id = profileId ?? randomUUID();
+    const { profileId: id } = await currentImageProfile();
+    if (!id) return { error: "Profile access is unavailable." };
     const distributorId = await currentDistributorId();
     const { sql } = developmentConnection();
     asset = await uploadImage(file, extension, `/pharmadev/distributors/${distributorId}/profiles/${id}/avatar`);
@@ -29,7 +30,6 @@ export async function saveProfileImage(form: FormData) {
       ON CONFLICT (distributor_id, profile_id) DO UPDATE
         SET imagekit_file_id = EXCLUDED.imagekit_file_id, url = EXCLUDED.url
     `;
-    if (!store.has(profileImageCookie)) store.set(profileImageCookie, id, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 365 });
     revalidatePath("/", "layout");
     return { url: asset.url };
   } catch (error) {
@@ -41,7 +41,8 @@ export async function saveProfileImage(form: FormData) {
 }
 
 export async function removeProfileImage() {
-  if (!isDevelopment()) return "Profile photo changes are available in local development.";
+  await requireStaff();
+  if (!workspaceConfigured()) return "Profile photo settings are unavailable.";
   try {
     if (routeFeatureState("/settings/profile", (await readFeatureSettings()).policies) !== "available") return "Contact your administrator for profile access.";
     const { profileId } = await currentImageProfile();
@@ -59,20 +60,15 @@ export async function removeProfileImage() {
 }
 
 export async function saveOperator(form: FormData) {
-  if (!isDevelopment()) return "Profile settings are unavailable.";
-  const values = ["name","email","phone","title"].map(key=>String(form.get(key)??"").trim());
-  const [name,email,phone,title] = values;
-  if (!name || name.length>160 || email.length>160 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-    || phone.length>30 || (phone&&!validPhone(phone)) || title.length>100) return "Check the name and contact details. Phone numbers need 7 to 15 digits.";
+  const {id,name,email} = await requireStaff();
+  const [phone,title] = ["phone","title"].map(key=>String(form.get(key)??"").trim());
+  if (phone.length>30 || (phone&&!validPhone(phone)) || title.length>100) return "Check the name and contact details. Phone numbers need 7 to 15 digits.";
   try {
     if (routeFeatureState("/settings/profile",(await readFeatureSettings()).policies)!=="available") return "Profile settings are unavailable.";
-    const {store,profileId}=await currentImageProfile();
-    const id=profileId??randomUUID();
     const {sql,distributor}=developmentConnection();
     await sql`INSERT INTO operator_profiles(distributor_id,profile_id,name,email,phone,title)
       SELECT id,${id},${name},${email},${phone},${title} FROM distributors WHERE code=${distributor}
       ON CONFLICT(distributor_id,profile_id) DO UPDATE SET name=excluded.name,email=excluded.email,phone=excluded.phone,title=excluded.title`;
-    if (!store.has(profileImageCookie)) store.set(profileImageCookie,id,{httpOnly:true,sameSite:"lax",path:"/",maxAge:31536000});
     revalidatePath("/", "layout");
     return null;
   } catch { return "Could not save the profile."; }

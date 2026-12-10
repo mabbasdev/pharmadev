@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { ArrowLeft, History } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { readCatalogFeatures } from "@/lib/features/settings";
 import { readCatalog, readMedicineHistory, readMedicineImages } from "@/lib/inventory/catalog";
 import { formatCurrency, formatDateTime } from "@/lib/utils";
@@ -22,7 +22,7 @@ const eventLabels: Record<string, string> = {
 
 export default async function HistoryDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  if (!isDevelopment() || !z.uuid().safeParse(id).success) notFound();
+  if (!workspaceConfigured() || !z.uuid().safeParse(id).success) notFound();
   const flags = await readCatalogFeatures();
   if (!flags.medicine_history) notFound();
   const { medicines: [medicine] } = await readCatalog(id, true);

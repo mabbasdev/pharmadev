@@ -1,9 +1,9 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { routeFeatureState } from "@/lib/features/definitions";
-import { readOperator } from "@/lib/operator-profile";
 import { readFeatureSettings } from "@/lib/features/settings";
 
 const rate=z.coerce.number().min(0).max(100);
@@ -12,19 +12,19 @@ const revision=z.object({id:z.uuid(),replacement:z.uuid(),credit:z.uuid(),balanc
   items:z.array(z.object({medicineId:z.uuid(),quantity:z.coerce.number().int().min(1).max(1000000),discount:rate})).min(1).max(100)})
   .refine(data=>new Set(data.items.map(item=>item.medicineId)).size===data.items.length);
 async function allowed(path:string){
-  return isDevelopment()&&routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
+  return workspaceConfigured()&&routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
 }
 function refreshSale() {
   for(const path of ["/sales","/inventory","/reports","/customers","/dashboard"])revalidatePath(path,"layout");
 }
 export async function reviseSale(raw:unknown) {
+  const { name: issuer } = await requireStaff();
   const parsed=revision.safeParse(raw);
   if(!parsed.success)return {error:"Check the reason, rates and quantities. Each medicine can appear once."};
   if(!await allowed("/sales/all"))return {error:"Contact your administrator for access."};
   const {id,replacement,credit,balance,reason,...quote}=parsed.data;
   const {sql,distributor}=developmentConnection();
   try{
-    const issuer=(await readOperator())?.name??"";
     await sql.transaction([
       sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
       sql`SELECT revise_open_sale(${distributor},${id},${replacement},${credit},${reason},${balance}::numeric,${JSON.stringify(quote)}::jsonb)`,
@@ -38,6 +38,7 @@ export async function reviseSale(raw:unknown) {
   }
 }
 export async function setShipmentStatus(id:string,status:unknown) {
+  await requireStaff();
   const state=z.enum(["collection","pending","picked_up","delivered"]).safeParse(status);
   if(!state.success||!z.uuid().safeParse(id).success||!await allowed("/sales/all"))return "Shipment editing is unavailable.";
   const {sql,distributor}=developmentConnection();

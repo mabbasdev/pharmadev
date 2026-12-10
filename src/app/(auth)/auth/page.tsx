@@ -1,6 +1,5 @@
-import { redirect } from "next/navigation";
-import { moduleLanding } from "@/lib/features/landing";
+import { notFound } from "next/navigation";
 
-export default async function AuthIndex() {
-  redirect(await moduleLanding("/auth", "/login"));
+export default function Page() {
+  notFound();
 }

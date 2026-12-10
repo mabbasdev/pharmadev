@@ -25,7 +25,7 @@
   --color-lime: var(--lime);
   --color-lime-foreground: var(--lime-foreground);
   --color-soft-bg: var(--soft-bg);
-  --font-sans: var(--font-plus-jakarta);
+  --font-sans: "Plus Jakarta Sans Variable", sans-serif;
 }
 
 :root {

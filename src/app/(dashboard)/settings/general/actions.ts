@@ -1,9 +1,10 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
 import { validPhone } from "@/lib/phone";
 import { z } from "zod";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { currentDistributorId,uploadImage,validateImage,discardUploads,ImageUploadError } from "@/lib/media/imagekit";
@@ -18,9 +19,10 @@ const identity=z.object({
 });
 
 export async function saveGeneral(form:FormData) {
+  await requireStaff();
   const parsed=identity.safeParse(Object.fromEntries(form));
   if(!parsed.success)return "Check the organization name, contact fields, and website URL.";
-  if(!isDevelopment())return "General settings are unavailable.";
+  if(!workspaceConfigured())return "General settings are unavailable.";
   let asset:Awaited<ReturnType<typeof uploadImage>>|undefined;
   try{
     if(routeFeatureState("/settings/general",(await readFeatureSettings()).policies)!=="available")return "General settings are unavailable.";

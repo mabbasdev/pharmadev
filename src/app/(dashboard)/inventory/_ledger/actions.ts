@@ -1,11 +1,11 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
-import { readOperator } from "@/lib/operator-profile";
 import type { SaleQuote } from "@/lib/inventory/ledger-types";
 
 const id = z.uuid();
@@ -60,7 +60,7 @@ const entities = {
 } as const;
 
 async function access(path: string) {
-  if (!isDevelopment()) return false;
+  if (!workspaceConfigured()) return false;
   return routeFeatureState(path, (await readFeatureSettings()).policies) === "available";
 }
 
@@ -82,6 +82,7 @@ function refresh() {
 }
 
 export async function saveInventoryDocument(kind: keyof typeof documents, request: string, raw: unknown) {
+  const { name: issuer } = await requireStaff();
   const operation = Object.hasOwn(documents, kind) ? documents[kind] : null;
   const data = operation?.schema.safeParse(raw);
   if (!operation || !data?.success || !id.safeParse(request).success) return { error: "Check all required document fields." };
@@ -99,7 +100,6 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
       }
       payload = { ...data.data, quantity: Number(delta), reference: reference || `ADJ-${request.slice(0, 12).toUpperCase()}` };
     }
-    const issuer = kind === "sale" ? (await readOperator())?.name ?? "" : "";
     const [row] = kind==="sale"
       ? (await sql.transaction([
         sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
@@ -118,6 +118,7 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
 }
 
 export async function saveInventoryEntity(kind: keyof typeof entities, key: string, raw: unknown) {
+  await requireStaff();
   const entity = Object.hasOwn(entities, kind) ? entities[kind] : null;
   const data = entity?.schema.safeParse(raw);
   if (!entity || !data?.success || !id.safeParse(key).success) return { error: "Check the required fields. Template medicines must be unique." };
@@ -134,6 +135,7 @@ export async function saveInventoryEntity(kind: keyof typeof entities, key: stri
 }
 
 export async function quoteSale(raw: unknown) {
+  await requireStaff();
   const data = cart.safeParse(raw);
   if (!data.success) return { error: "Select an active warehouse and at least one valid cart line." };
   try {
@@ -147,6 +149,7 @@ export async function quoteSale(raw: unknown) {
 }
 
 export async function saveGoodsReceiptDraft(request:string,raw:unknown){
+  await requireStaff();
   const data=documents.receipt.schema.safeParse(raw);
   if(!data.success||!id.safeParse(request).success)return {error:"Check all required receipt fields."};
   const {payment,...draft}=data.data;

@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { z } from "zod";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readRange } from "@/lib/business-period";
@@ -31,7 +31,7 @@ function reportOrigin(request:Request) {
 
 export async function GET(request:Request,{params}:{params:Promise<{report:string}>}) {
   const {report}=await params;
-  if(!isDevelopment()||(!Object.hasOwn(reportNames,report)&&report!=="expiry"&&report!=="customer-audit"&&report!=="tax"&&report!=="profit-loss"))return new Response(null,{status:404});
+  if(!workspaceConfigured()||(!Object.hasOwn(reportNames,report)&&report!=="expiry"&&report!=="customer-audit"&&report!=="tax"&&report!=="profit-loss"))return new Response(null,{status:404});
   const kind=report as ReportKind|"expiry"|"customer-audit"|"tax"|"profit-loss";
   const search=new URL(request.url).searchParams;
   const profile=search.get("customer");

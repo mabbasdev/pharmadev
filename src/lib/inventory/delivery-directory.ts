@@ -1,5 +1,5 @@
 import "server-only";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { createHash } from "node:crypto";
@@ -16,7 +16,7 @@ export type DeliveryRow={
 };
 
 export async function deliveryAccess(path:string){
-  return isDevelopment()&&routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
+  return workspaceConfigured()&&routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
 }
 
 export async function readRiders(id?:string) {

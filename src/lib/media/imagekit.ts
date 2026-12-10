@@ -1,19 +1,27 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { cache } from "react";
+import { decryptCredential } from "@/lib/auth/credentials";
 import { developmentConnection } from "@/lib/db/development";
 
 export const maxImageBytes = 4 * 1024 * 1024;
 
 export class ImageUploadError extends Error {}
 
-export function imageKitConfigured() {
-  return Boolean(process.env.IMAGEKIT_PRIVATE_KEY?.trim());
+const imageKitKey = cache(async () => {
+  const { sql } = developmentConnection();
+  const [record] = await sql`SELECT encrypted_value FROM pharmadev_deployment_credentials WHERE service='imagekit'`;
+  return record?.encrypted_value ? decryptCredential("imagekit", record.encrypted_value) : process.env.IMAGEKIT_PRIVATE_KEY?.trim();
+});
+
+export async function imageKitConfigured() {
+  return Boolean(await imageKitKey().catch(() => null));
 }
 
-function authorization() {
-  const key = process.env.IMAGEKIT_PRIVATE_KEY?.trim();
-  if (!key) throw new ImageUploadError("Set IMAGEKIT_PRIVATE_KEY in .env.local to upload images.");
+async function authorization() {
+  const key = await imageKitKey();
+  if (!key) throw new ImageUploadError("Configure the deployment’s ImageKit private key to upload images.");
   return `Basic ${Buffer.from(`${key}:`).toString("base64")}`;
 }
 
@@ -41,7 +49,7 @@ export async function uploadImage(file: File, extension: string, folder: string)
 
   try {
     const response = await fetch("https://upload.imagekit.io/api/v1/files/upload", {
-      method: "POST", headers: { Authorization: authorization() }, body, signal: AbortSignal.timeout(20_000),
+      method: "POST", headers: { Authorization: await authorization() }, body, signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) throw new Error("Upload rejected.");
     const result = await response.json();
@@ -56,8 +64,8 @@ export async function uploadImage(file: File, extension: string, folder: string)
 }
 
 export async function discardUploads(fileIds: string[]) {
-  await Promise.allSettled(fileIds.map((fileId) => fetch(
+  await Promise.allSettled(fileIds.map(async (fileId) => fetch(
     `https://api.imagekit.io/v1/files/${encodeURIComponent(fileId)}`,
-    { method: "DELETE", headers: { Authorization: authorization() }, signal: AbortSignal.timeout(8_000) },
+    { method: "DELETE", headers: { Authorization: await authorization() }, signal: AbortSignal.timeout(8_000) },
   )));
 }

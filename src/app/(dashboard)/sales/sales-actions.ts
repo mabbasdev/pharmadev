@@ -1,19 +1,20 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { featureState, routeFeatureState } from "@/lib/features/definitions";
 import { saleColumns, type SaleColumn } from "@/lib/inventory/invoices";
-import { readOperator } from "@/lib/operator-profile";
 import { writeSaleColumns } from "@/lib/inventory/sales";
 
 async function allowed(path: string) {
-  return isDevelopment() && routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
+  return workspaceConfigured() && routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
 }
 
 export async function saveSaleColumns(keys: SaleColumn[]) {
+  await requireStaff();
   if (!Array.isArray(keys) || keys.length > Object.keys(saleColumns).length || !keys.every(key=>Object.hasOwn(saleColumns,key)))
     return "Invalid columns.";
   try {
@@ -29,6 +30,7 @@ const operation = z.object({
 });
 
 export async function changeSale(raw: unknown) {
+  await requireStaff();
   const parsed = operation.safeParse(raw);
   if (!parsed.success) return "Enter a reason to continue.";
   try {
@@ -54,6 +56,7 @@ const invoiceStyle = z.object({
   thermalWidth:z.enum(["58","80"]),
 });
 export async function saveInvoiceSettings(raw: unknown) {
+  await requireStaff();
   const parsed = invoiceStyle.safeParse(raw);
   if (!parsed.success) return "Check the invoice field lengths.";
   try {
@@ -72,13 +75,13 @@ const refundSchema=z.object({saleId:z.uuid(),requestId:z.uuid(),reason:z.string(
   items:z.array(z.object({lineId:z.string().regex(/^\d{1,19}$/),quantity:z.number().int().min(1).max(1000000),restock:z.boolean()})).min(1).max(500)});
 
 export async function refundSaleItems(raw:unknown) {
+  const { name: issuer } = await requireStaff();
   const request=refundSchema.safeParse(raw);
   if(!request.success)return {error:"Select the items and enter a reason."};
   try {
     if(!await allowed("/sales/returns"))return {error:"Sales returns are unavailable."};
     const {sql,distributor}=developmentConnection();
     const {saleId,requestId,reason,method,items}=request.data;
-    const issuer=(await readOperator())?.name??"";
     await sql.transaction([
       sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
       sql`SELECT post_item_refund(${distributor},${requestId},${saleId},${reason},${method},${JSON.stringify(items)}::jsonb)`,
@@ -92,9 +95,10 @@ export async function refundSaleItems(raw:unknown) {
 }
 
 export async function dispatchSale(id:string) {
+  await requireStaff();
   if(!z.uuid().safeParse(id).success)return {error:"Invalid sale."};
   try{
-    if(!isDevelopment())return {error:"Dispatch access is unavailable."};
+    if(!workspaceConfigured())return {error:"Dispatch access is unavailable."};
     const {policies}=await readFeatureSettings();
     if(featureState("rider_dispatch",policies)!=="available"||(routeFeatureState("/sales/all",policies)!=="available"&&routeFeatureState("/sales/invoices",policies)!=="available"))
       return {error:"Dispatch access is unavailable."};

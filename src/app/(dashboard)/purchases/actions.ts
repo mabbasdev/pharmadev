@@ -1,7 +1,8 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 
@@ -23,7 +24,7 @@ const order=z.object({id,version:z.string().max(80),edit:z.discriminatedUnion("o
 
 async function write(path:string,run:(db:ReturnType<typeof developmentConnection>)=>Promise<unknown>){
   try{
-    if(!isDevelopment()||routeFeatureState(path,(await readFeatureSettings()).policies)!=="available")return {error:"Contact your administrator for access."};
+    if(!workspaceConfigured()||routeFeatureState(path,(await readFeatureSettings()).policies)!=="available")return {error:"Contact your administrator for access."};
     await run(developmentConnection());
     for(const section of ["/inventory","/purchases","/reports","/sales","/dashboard"])revalidatePath(section,"layout");
     return {};
@@ -37,6 +38,7 @@ async function write(path:string,run:(db:ReturnType<typeof developmentConnection
 }
 
 export async function savePurchaseSettlement(request:string,raw:unknown){
+  await requireStaff();
   const data=settlement.safeParse(raw);
   if(!data.success||!id.safeParse(request).success)return {error:"Enter a valid amount and payment method."};
   const {document,amount,method,refund}=data.data;
@@ -45,6 +47,7 @@ export async function savePurchaseSettlement(request:string,raw:unknown){
   });
 }
 export async function savePurchaseReturn(request:string,raw:unknown){
+  await requireStaff();
   const data=returned.safeParse(raw);
   if(!data.success||!id.safeParse(request).success)return {error:"Choose quantities and enter a reason."};
   const entry=data.data;
@@ -54,6 +57,7 @@ export async function savePurchaseReturn(request:string,raw:unknown){
   });
 }
 export async function restoreOrder(raw:unknown){
+  await requireStaff();
   const data=z.object({id,version:z.string().min(1).max(80)}).safeParse(raw);
   if(!data.success)return {error:"Select a valid closed order."};
   return write("/purchases/orders",async({sql,distributor})=>{
@@ -62,6 +66,7 @@ export async function restoreOrder(raw:unknown){
 }
 
 export async function saveOrderChange(raw:unknown){
+  await requireStaff();
   const data=order.safeParse(raw);
   if(!data.success)return {error:"Check the required fields and use each medicine once."};
   return write("/purchases/orders",async({sql,distributor})=>{
@@ -70,6 +75,7 @@ export async function saveOrderChange(raw:unknown){
   });
 }
 export async function saveStockExpiry(request:string,raw:unknown){
+  await requireStaff();
   const data=expiry.safeParse(raw);
   if(!data.success||!id.safeParse(request).success)return {error:"Choose a stock line, quantity and expiry date for each entry."};
   return write("/inventory/expiry",async({sql,distributor})=>{
@@ -78,6 +84,7 @@ export async function saveStockExpiry(request:string,raw:unknown){
 }
 
 export async function addPurchaseSupplier(raw:unknown){
+  await requireStaff();
   const name=z.string().trim().min(2).max(160).safeParse(raw);
   if(!name.success)return {error:"Enter a supplier name."};
   return write("/purchases/suppliers",async({sql,distributor})=>{
@@ -88,6 +95,7 @@ export async function addPurchaseSupplier(raw:unknown){
 }
 
 export async function removePurchaseDrafts(raw:unknown){
+  await requireStaff();
   const data=z.object({targets:z.array(z.object({id,version:z.string().max(80)})).min(1).max(100),reason}).safeParse(raw);
   if(!data.success)return {error:"Select up to 100 drafts and enter a reason."};
   return write("/purchases/orders",async({sql,distributor})=>{
@@ -96,6 +104,7 @@ export async function removePurchaseDrafts(raw:unknown){
 }
 
 export async function changeGoodsReceiptDraft(target:string,operation:"post"|"delete",receivedOn?:unknown){
+  await requireStaff();
   if(!id.safeParse(target).success||!(operation==="post"||operation==="delete"))return {error:"Choose a receipt draft."};
   if(operation==="post"&&!z.iso.date().safeParse(receivedOn).success)return {error:"Choose a received date."};
   return write("/purchases/goods-received",async({sql,distributor})=>{
@@ -105,6 +114,7 @@ export async function changeGoodsReceiptDraft(target:string,operation:"post"|"de
 }
 
 export async function correctPurchaseReturnReason(target:string,raw:unknown){
+  await requireStaff();
   const explanation=reason.safeParse(raw);
   if(!id.safeParse(target).success||!explanation.success)return {error:"Enter a reason between 3 and 500 characters."};
   return write("/purchases/returns",async({sql,distributor})=>{

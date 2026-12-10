@@ -19,19 +19,19 @@ export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];gr
   const [filter,setFilter]=useState("all");
   const [search,setSearch]=useState("");
   const query=search.trim().toLowerCase();
-  const rows=customers.filter(c=>Boolean(c.archived_at)===showArchived&&(filter==="all"||c.kind===filter)&&[c.name,c.customer_code??"",c.phone,c.group_name??""].some(v=>v.toLowerCase().includes(query)));
+  const rows=customers.filter(c=>Boolean(c.archived_at)===showArchived&&(filter==="all"||c.kind===filter)&&[c.name,c.customer_code??"",c.phone,c.license_number??"",c.group_name??""].some(v=>v.toLowerCase().includes(query)));
   const router=useRouter();
   return <main className="space-y-5">
     <Header title="Customers" description="Manage individual and pharmacy accounts used at Point of Sale."
       actions={<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button onClick={()=>setDraft("new")}><Plus/> Add customer</Button></>}/>
     <div className="flex flex-wrap gap-3 rounded-xl border border-border bg-card p-4">
-      <SearchInput aria-label="Search customers" placeholder="Search name, ID, phone or group" className="min-w-52 flex-1" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <SearchInput aria-label="Search customers" placeholder="Search name, ID, phone, license or group" className="min-w-52 flex-1" value={search} onChange={e=>setSearch(e.target.value)}/>
       <div className="sm:w-48"><CatalogSelect label="Filter customer type" value={filter} onChange={setFilter}
         items={[{value:"all",label:"All customers"},{value:"individual",label:"Individuals"},{value:"pharmacy",label:"Pharmacies"}]}/></div>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>Show archived</label>
     </div>
-    <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","Phone","Group","Discount","Delivery","Actions"]}
-      rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+    <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
+      rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",c.license_number||"—",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
         !c.archived_at&&<Button key={c.id} size="sm" variant="outline" onClick={()=>setDraft(c)}>Edit</Button>])}/>
     <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>

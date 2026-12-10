@@ -1,13 +1,15 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { readCatalogFeatures } from "@/lib/features/settings";
 import { catalogColumns, type CatalogView, type CatalogColumnKey } from "@/lib/inventory/catalog-columns";
 import { writeCatalogColumns } from "@/lib/inventory/catalog-preferences";
 
 export async function saveCatalogColumns(view: CatalogView, hiddenColumns: unknown) {
-  if (!isDevelopment()) return "Column preferences are unavailable.";
+  await requireStaff();
+  if (!workspaceConfigured()) return "Column preferences are unavailable.";
   if (view !== "medicines" && view !== "stock") return "Invalid inventory view.";
   const allowed = catalogColumns(view);
   if (!Array.isArray(hiddenColumns) || hiddenColumns.length > allowed.length ||

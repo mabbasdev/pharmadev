@@ -2,7 +2,7 @@ import { readPurchaseReturns } from "@/lib/inventory/purchases";
 import { formatCurrency,formatDateTime } from "@/lib/utils";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { readShareKind,validDocumentShare } from "@/lib/inventory/document-share";
 import { readInventoryDocuments,readPurchaseDrafts } from "@/lib/inventory/ledger";
 import { readFeatureSettings } from "@/lib/features/settings";
@@ -19,7 +19,7 @@ export const metadata:Metadata={title:"PharmaDev document",robots:{index:false,f
 export default async function SharedDocument({params}:{params:Promise<{kind:string;id:string;token:string}>}){
   const {kind:value,id,token}=await params;
   const kind=readShareKind(value);
-  if(!isDevelopment()||!kind||!validDocumentShare(kind,id,token))notFound();
+  if(!workspaceConfigured()||!kind||!validDocumentShare(kind,id,token))notFound();
   const path=kind==="purchase-return"?"/purchases/returns":kind==="order"?"/purchases/orders":kind==="credit"?"/sales/returns":"/sales/invoices";
   if(routeFeatureState(path,(await readFeatureSettings()).policies)!=="available")notFound();
   if(kind==="purchase-return"){

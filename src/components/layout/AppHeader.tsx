@@ -1,4 +1,5 @@
 "use client";
+import { SignOutButton } from "@/components/layout/SignOutButton";
 
 import { useFeatureAccess } from "@/components/providers/ProjectSettings";
 import { useState } from "react";
@@ -256,14 +257,9 @@ export default function AppHeader({ operator, onMobileMenuToggle, collapsed, onP
 
               {/* Logout */}
               <div className="border-t border-border py-2">
-                <Link
-                  href="/login"
-                  onClick={() => setUserMenuOpen(false)}
-                  className="flex items-center gap-3 px-4 py-2.5 text-sm text-destructive hover:bg-destructive/5 transition-colors"
-                >
-                  <LogOut className="h-4 w-4" />
-                  Sign Out
-                </Link>
+                <SignOutButton className="flex w-full items-center gap-3 px-4 py-2.5 text-sm text-destructive hover:bg-destructive/5">
+                  <LogOut className="h-4 w-4" />Sign Out
+                </SignOutButton>
               </div>
             </div>
           </>

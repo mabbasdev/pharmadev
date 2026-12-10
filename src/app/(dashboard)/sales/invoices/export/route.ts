@@ -1,4 +1,4 @@
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readInventoryDocuments } from "@/lib/inventory/ledger";
@@ -9,7 +9,7 @@ function csv(value:string|null) {
 }
 
 export async function GET() {
-  if(!isDevelopment()||routeFeatureState("/sales/invoices",(await readFeatureSettings()).policies)!=="available")
+  if(!workspaceConfigured()||routeFeatureState("/sales/invoices",(await readFeatureSettings()).policies)!=="available")
     return new Response("Not found",{status:404});
   const encoder=new TextEncoder();
   let offset=0;

@@ -1,19 +1,15 @@
 import "server-only";
 
-import { cookies } from "next/headers";
-import { z } from "zod";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
-
-export const profileImageCookie = "pharmadev-operator";
+import { currentAccess } from "@/lib/auth/access";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 
 export async function currentImageProfile() {
-  const store = await cookies();
-  const parsed = z.uuid().safeParse(store.get(profileImageCookie)?.value ?? store.get("pharmadev-profile-image")?.value);
-  return { store, profileId: parsed.success ? parsed.data : null };
+  const access = await currentAccess();
+  return { profileId: access?.role === "staff" && access.browserOk && !access.revoked && !access.suspended ? access.user.id : null };
 }
 
 export async function readProfileImage() {
-  if (!isDevelopment()) return null;
+  if (!workspaceConfigured()) return null;
   const { profileId } = await currentImageProfile();
   if (!profileId) return null;
   const { sql, distributor } = developmentConnection();

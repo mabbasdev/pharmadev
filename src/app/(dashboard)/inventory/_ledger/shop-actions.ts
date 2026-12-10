@@ -1,8 +1,9 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 import { revalidatePath } from "next/cache";
 import { readOutstandingSales } from "@/lib/inventory/shop";
 import { z } from "zod";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { featureState, routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 
@@ -24,12 +25,13 @@ function resultError(error:unknown) {
   return "Could not confirm the save. Check the database and retry.";
 }
 async function allowed(path:string){
-  return isDevelopment() && routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
+  return workspaceConfigured() && routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
 }
 function refresh(){
   for(const path of ["/inventory","/sales","/customers","/reports","/dashboard"]) revalidatePath(path,"layout");
 }
 export async function requestShipment(key:string,raw:unknown){
+  await requireStaff();
   const parsed=shipment.safeParse(raw);
   if(!id.safeParse(key).success||!parsed.success)return {error:"Select warehouses and enter valid shipment quantities."};
   try{
@@ -41,6 +43,7 @@ export async function requestShipment(key:string,raw:unknown){
   }catch(e){return {error:resultError(e),uncertain:!(e && typeof e==="object" && "code" in e && /^[0-9A-Z]{5}$/.test(String(e.code)) && !String(e.code).startsWith("08"))};}
 }
 export async function decideShipment(key:string,approve:boolean){
+  await requireStaff();
   if(!id.safeParse(key).success||typeof approve!=="boolean")return {error:"Invalid shipment decision."};
   try{
     if(!await allowed("/inventory/transfers"))return {error:"Shipment access is unavailable."};
@@ -50,6 +53,7 @@ export async function decideShipment(key:string,approve:boolean){
   }catch(e){return {error:resultError(e)};}
 }
 export async function deleteWarehouse(key:string,version:string){
+  await requireStaff();
   if(!id.safeParse(key).success||!z.string().regex(/^[a-f0-9]{32}$/).safeParse(version).success)return {error:"Invalid warehouse record."};
   try{
     if(!await allowed("/inventory/warehouses"))return {error:"Warehouse access is unavailable."};
@@ -60,9 +64,12 @@ export async function deleteWarehouse(key:string,version:string){
 }
 
 const customer=z.object({id,label,phone:z.string().trim().max(80),kind:z.enum(["individual","pharmacy"]),groupId:id.nullable(),create:z.boolean(),license:z.string().trim().max(100).optional(),
+  contactName:z.string().trim().max(160).optional(),contactEmail:z.union([z.literal(""),z.email().max(160)]).optional(),
+  licenseExpiry:z.union([z.literal(""),z.iso.date()]).optional(),
   location:z.object({address:z.string().trim().max(350),lat:z.number().min(-90).max(90).nullable(),lng:z.number().min(-180).max(180).nullable()})
     .refine(value=>(value.lat===null)===(value.lng===null)).optional()});
 export async function savePOSCustomer(raw:unknown){
+  await requireStaff();
   const {data,success}=customer.safeParse(raw);
   if(!success)return {error:"Enter a name and choose a customer type."};
   try{
@@ -71,14 +78,17 @@ export async function savePOSCustomer(raw:unknown){
       return {error:"Delivery location access is unavailable."};
     const location=data.location;
     const license=data.kind==="pharmacy"?data.license??"":"";
+    const expiry = data.kind === "pharmacy" && license ? data.licenseExpiry || null : null;
     const {sql,distributor}=developmentConnection();
     const [,rows]=await sql.transaction([
       sql`SELECT id FROM distributors WHERE code=${distributor} FOR UPDATE`,
-      data.create ? sql`INSERT INTO pos_customers(id,distributor_id,name,phone,kind,group_id,delivery_address,delivery_lat,delivery_lng,license_number)
-        SELECT ${data.id},id,${data.label},${data.phone},${data.kind},${data.groupId},${location?.address??""},${location?.lat??null},${location?.lng??null},${license} FROM distributors WHERE code=${distributor}
-        ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name WHERE (pos_customers.distributor_id,pos_customers.name,pos_customers.phone,pos_customers.kind,pos_customers.group_id,pos_customers.delivery_address,pos_customers.delivery_lat,pos_customers.delivery_lng,pos_customers.license_number)
-          IS NOT DISTINCT FROM (EXCLUDED.distributor_id,EXCLUDED.name,EXCLUDED.phone,EXCLUDED.kind,EXCLUDED.group_id,EXCLUDED.delivery_address,EXCLUDED.delivery_lat,EXCLUDED.delivery_lng,EXCLUDED.license_number) RETURNING id,customer_code` :
+      data.create ? sql`INSERT INTO pos_customers(id,distributor_id,name,phone,kind,group_id,delivery_address,delivery_lat,delivery_lng,license_number,license_expires_on,contact_name,contact_email)
+        SELECT ${data.id},id,${data.label},${data.phone},${data.kind},${data.groupId},${location?.address??""},${location?.lat??null},${location?.lng??null},${license},${expiry}::date,${data.contactName??""},${data.contactEmail??""} FROM distributors WHERE code=${distributor}
+        ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name WHERE (pos_customers.distributor_id,pos_customers.name,pos_customers.phone,pos_customers.kind,pos_customers.group_id,pos_customers.delivery_address,pos_customers.delivery_lat,pos_customers.delivery_lng,pos_customers.license_number,pos_customers.license_expires_on,pos_customers.contact_name,pos_customers.contact_email)
+          IS NOT DISTINCT FROM (EXCLUDED.distributor_id,EXCLUDED.name,EXCLUDED.phone,EXCLUDED.kind,EXCLUDED.group_id,EXCLUDED.delivery_address,EXCLUDED.delivery_lat,EXCLUDED.delivery_lng,EXCLUDED.license_number,EXCLUDED.license_expires_on,EXCLUDED.contact_name,EXCLUDED.contact_email) RETURNING id,customer_code` :
         sql`UPDATE pos_customers c SET name=${data.label},phone=${data.phone},kind=${data.kind},group_id=${data.groupId},license_number=${license},
+          license_expires_on=${expiry}::date,contact_name=coalesce(${data.contactName??null},c.contact_name),
+          contact_email=coalesce(${data.contactEmail??null},c.contact_email),
           delivery_address=CASE WHEN ${!!location} THEN ${location?.address??""} ELSE c.delivery_address END,
           delivery_lat=CASE WHEN ${!!location} THEN ${location?.lat??null}::numeric ELSE c.delivery_lat END,
           delivery_lng=CASE WHEN ${!!location} THEN ${location?.lng??null}::numeric ELSE c.delivery_lng END
@@ -90,6 +100,7 @@ export async function savePOSCustomer(raw:unknown){
 }
 const group=z.object({id,label,discount:z.string().regex(/^\d{1,3}(\.\d{1,3})?$/).refine(n=>Number(n)<=100),create:z.boolean()});
 export async function savePOSGroup(raw:unknown){
+  await requireStaff();
   const {data,success}=group.safeParse(raw);
   if(!success)return {error:"Enter a group name and a discount between 0 and 100%."};
   try{
@@ -108,6 +119,7 @@ export async function savePOSGroup(raw:unknown){
 }
 const payment=z.object({id,saleId:id,customerId:id.optional(),amount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/),method:z.enum(["cash","card","mobile"])});
 export async function outstandingSales(customerId: string) {
+  await requireStaff();
   if (!id.safeParse(customerId).success) return { error: "Select a saved customer." };
   try {
     if (!await allowed("/sales/pos") || !await allowed("/customers/all")) return { error: "Customer balance access is unavailable." };
@@ -116,6 +128,7 @@ export async function outstandingSales(customerId: string) {
 }
 
 export async function addPOSPayment(raw:unknown){
+  await requireStaff();
   const {data,success}=payment.safeParse(raw);
   if(!success)return {error:"Enter a valid payment amount and method."};
   try{

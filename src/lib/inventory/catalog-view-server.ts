@@ -1,7 +1,7 @@
 import "server-only";
 
 import { z } from "zod";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { readCatalogFeatures } from "@/lib/features/settings";
 import { catalogColumns } from "./catalog-columns";
 import { allCatalogOptions } from "./catalog-selection";
@@ -19,5 +19,5 @@ export const catalogViewSchema = z.object({
 export type CatalogViewRequest = z.infer<typeof catalogViewSchema>;
 
 export async function catalogViewAvailable() {
-  return isDevelopment() && (await readCatalogFeatures()).medicine_catalog;
+  return workspaceConfigured() && (await readCatalogFeatures()).medicine_catalog;
 }

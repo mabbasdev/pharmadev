@@ -1,7 +1,7 @@
 import "server-only";
 
 import { cache } from "react";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { featureState, findFeature, type FeaturePolicies } from "./definitions";
 
 export const readFeatureSettings = cache(async () => {
@@ -23,7 +23,7 @@ export const readFeatureSettings = cache(async () => {
 });
 
 export const readProjectSettings = cache(async () => {
-  if (!isDevelopment() || !process.env.DATABASE_URL) return null;
+  if (!workspaceConfigured() || !process.env.DATABASE_URL) return null;
   return readFeatureSettings();
 });
 

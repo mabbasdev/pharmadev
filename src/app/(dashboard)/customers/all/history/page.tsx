@@ -4,7 +4,7 @@ import { requireInventoryProject, pageOffset } from "../../../inventory/_ledger/
 import { ActionLink, Header, LedgerTable } from "../../../inventory/_ledger/ui";
 import { Pagination } from "../../../inventory/_ledger/documents";
 
-const tracked = {name:"Name",phone:"Phone",kind:"Customer type",group_id:"Group ID",notes:"Notes",archived_at:"Archived",deleted_at:"Deleted",delivery_address:"Address",delivery_lat:"Latitude",delivery_lng:"Longitude"};
+const tracked = {name:"Name",phone:"Phone",kind:"Customer type",group_id:"Group ID",notes:"Notes",license_number:"License #",license_expires_on:"License expiry",contact_email:"Contact email",contact_name:"Contact person",archived_at:"Archived",deleted_at:"Deleted",delivery_address:"Address",delivery_lat:"Latitude",delivery_lng:"Longitude"};
 
 export default async function Page({searchParams}:{searchParams:Promise<{page?:string}>}) {
   await requireInventoryProject();

@@ -2,7 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ChevronDown, Pill, SlidersHorizontal, Settings2, ShieldCheck, Store } from "lucide-react";
 import { notFound } from "next/navigation";
-import { isDevelopment } from "@/lib/db/development";
+import { headers } from "next/headers";
+import { hasAdminGate, currentAdmin } from "@/lib/auth/access";
+import PasswordLogin from "@/components/layout/PasswordLogin";
+import { SignOutButton } from "@/components/layout/SignOutButton";
+import ClientAccessPanel from "./client-access-panel";
+import { readClientAccess } from "./client-access-data";
 import { featureGroups, featurePolicy, featureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { qaToolsConfigured } from "@/lib/db/qa-tools";
@@ -24,8 +29,14 @@ const sections = [
   { id:"workspace", label:"Workspace tools", icon:Settings2, paths:["/settings","/notifications","/help"] },
 ];
 
-export default async function SuperAdminPage() {
-  if (!isDevelopment()) notFound();
+export default async function SuperAdminPage({ searchParams }: { searchParams: Promise<{ reset?: string }> }) {
+  if (!hasAdminGate(await headers())) notFound();
+  const { reset } = await searchParams;
+  const admin = await currentAdmin();
+  if (!admin || typeof reset === "string") {
+    return <main className="grid min-h-screen place-items-center p-5"><PasswordLogin admin token={typeof reset === "string" ? reset : ""}/></main>;
+  }
+  const clientAccess = await readClientAccess();
 
   const databaseTools = qaToolsConfigured();
   const dashboard = await readFeatureSettings().catch(() => null);
@@ -43,6 +54,7 @@ export default async function SuperAdminPage() {
           <Link href="/superAdmin#configuration" className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">
             <SlidersHorizontal className="size-4"/>Configuration
           </Link>
+          <Link href="/superAdmin#client-access" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">Client access</Link>
           {databaseTools && <Link href="/superAdmin#database" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">QA database tools</Link>}
         </nav>
       </aside>
@@ -53,9 +65,10 @@ export default async function SuperAdminPage() {
             <h1 className="text-2xl font-bold">Super Admin</h1>
             {dashboard && <p className="mt-1 text-sm text-muted-foreground">Settings for {dashboard.distributorName}</p>}
           </div>
-          <ThemeToggle />
+          <div className="flex items-center gap-3"><ThemeToggle /><SignOutButton admin/></div>
         </header>
         {dashboard && <section id="configuration" aria-label="Configuration"><CurrencySettings currency={dashboard.currency}/></section>}
+        <ClientAccessPanel data={clientAccess}/>
         {databaseTools && <DatabaseTools/>}
         {dashboard ? (
           <section aria-label="Module access" className="space-y-3">

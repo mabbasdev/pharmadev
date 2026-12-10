@@ -1,6 +1,6 @@
 import "server-only";
 
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { featureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 import type { CatalogLookup, CatalogMedicine, MedicineImage } from "./catalog-types";
@@ -94,7 +94,7 @@ export async function readMedicineHistory(id: string) {
 }
 
 export async function readCurrentMedicines() {
-  if (!isDevelopment()) return [];
+  if (!workspaceConfigured()) return [];
   const { medicines } = await readCatalog();
   return medicines;
 }

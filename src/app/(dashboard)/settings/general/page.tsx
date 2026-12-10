@@ -5,5 +5,5 @@ import GeneralForm from "./general-form";
 
 export default async function GeneralSettingsPage() {
   const {currency}=await requireInventoryProject();
-  return <GeneralForm initial={await readInvoiceSettings()} currency={currency} uploadsEnabled={imageKitConfigured()}/>;
+  return <GeneralForm initial={await readInvoiceSettings()} currency={currency} uploadsEnabled={await imageKitConfigured()}/>;
 }

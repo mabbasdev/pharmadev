@@ -1,4 +1,5 @@
 "use client";
+import { SignOutButton } from "@/components/layout/SignOutButton";
 
 import { PanelLeftClose } from "lucide-react";
 import { availableNavigation, routeFeatureState } from "@/lib/features/definitions";
@@ -8,7 +9,7 @@ import { useState, useEffect } from "react";
 import Link from "@/components/ui/feature-link";
 import Image from "next/image";
 import type { HeaderOperator } from "./AppLayout";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { navigation, type NavItem as NavItemType } from "@/config/navigation";
 import { ChevronDown, LogOut, Pill } from "lucide-react";
@@ -89,7 +90,6 @@ function SidebarNavItem({ item, openMenu, setOpenMenu }: SidebarNavItemProps) {
 export default function AppSidebar({onCollapse,overlay,operator}: {onCollapse:()=>void;overlay:boolean;operator:HeaderOperator|null}) {
   const { policies } = useProjectSettings();
   const pathname = usePathname();
-  const router = useRouter();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
 
   // Auto-expand the parent menu of the current route
@@ -152,18 +152,10 @@ export default function AppSidebar({onCollapse,overlay,operator}: {onCollapse:()
               {operator?.title}
             </p>
           </div>
-          {routeFeatureState("/login", policies) !== "hidden" && <button
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              router.push("/login");
-            }}
-            className="text-sidebar-foreground/40 hover:text-red-400 transition-colors"
-            title="Sign Out"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>}
         </Link>
+        <SignOutButton className="ml-2 p-2 text-sidebar-foreground/60 hover:text-red-400">
+          <LogOut className="h-4 w-4"/>
+        </SignOutButton>
       </div>
     </aside>
   );

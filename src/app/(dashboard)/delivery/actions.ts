@@ -1,4 +1,5 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
@@ -15,6 +16,7 @@ function refresh(){
 
 const deliveryChange=z.object({sale:z.uuid(),rider:z.uuid().optional(),status:z.enum(["dispatch","picked_up","delivered"]).optional()});
 export async function changeDelivery(raw:unknown){
+  await requireStaff();
   const result=deliveryChange.safeParse(raw);
   if(!result.success||Boolean(result.data.rider)===Boolean(result.data.status))return "Choose one delivery action.";
   try{
@@ -41,6 +43,7 @@ const riderSchema=z.object({name:short(160).min(1),phone:short(30).refine(validP
   license_expires_on:z.union([z.literal(""),z.iso.date()]),vehicle:short(120),emergency_contact:short(30).refine(value=>!value||validPhone(value)),
   verified:z.boolean(),active:z.boolean(),version:z.string().max(80)});
 export async function saveRider(id:string|null,form:FormData){
+  await requireStaff();
   const data=riderSchema.safeParse({...Object.fromEntries(form),verified:form.get("verified")==="on",active:form.get("active")==="on"});
   if(!data.success||(id&&!z.uuid().safeParse(id).success))return {error:"Check the name, CNIC, license, and contact fields. Phone numbers need 7 to 15 digits."};
   try{
@@ -63,6 +66,7 @@ export async function saveRider(id:string|null,form:FormData){
 }
 
 export async function setRiderShare(id:string,enable:boolean){
+  await requireStaff();
   if(!z.uuid().safeParse(id).success||typeof enable!=="boolean")return {error:"Invalid rider record."};
   try{
     if(!await deliveryAccess("/delivery/riders"))return {error:"Delivery personnel access is unavailable."};

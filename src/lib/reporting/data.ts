@@ -102,7 +102,7 @@ export async function readReportTrend(range:TimeRange) {
 
 export async function readCustomerProfile(id:string,includeAvatar=false) {
   const {sql,distributor}=developmentConnection();
-  const [customer]=await sql`SELECT c.id,c.name,c.phone,c.kind,c.group_id,g.name AS group_name,coalesce(g.discount,0)::text AS discount,
+  const [customer]=await sql`SELECT c.id,c.customer_code,c.license_number,c.license_expires_on::text,c.contact_email,c.contact_name,c.name,c.phone,c.kind,c.group_id,g.name AS group_name,coalesce(g.discount,0)::text AS discount,
     c.delivery_address,c.delivery_lat::text,c.delivery_lng::text,c.archived_at::text,c.deleted_at::text,c.notes,CASE WHEN ${includeAvatar} THEN c.avatar ELSE '' END AS avatar
     FROM pos_customers c JOIN distributors d ON d.id=c.distributor_id
     LEFT JOIN pos_customer_groups g ON g.distributor_id=c.distributor_id AND g.id=c.group_id

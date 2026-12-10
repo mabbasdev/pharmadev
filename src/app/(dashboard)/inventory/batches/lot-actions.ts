@@ -1,8 +1,9 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 
@@ -16,9 +17,10 @@ const change=z.discriminatedUnion("operation",[
 ]);
 
 export async function changeLots(raw:unknown) {
+  await requireStaff();
   const data=change.safeParse(raw);
   if(!data.success)return {error:"Choose the lots and check the destination or expiry."};
-  if(!isDevelopment())return {error:"Lot Management is unavailable."};
+  if(!workspaceConfigured())return {error:"Lot Management is unavailable."};
   try{
     const {policies}=await readFeatureSettings();
     const modulePath=data.data.operation==="warehouse"?"/inventory/transfers":"/inventory/expiry";

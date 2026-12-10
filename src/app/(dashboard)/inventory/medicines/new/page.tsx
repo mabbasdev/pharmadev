@@ -7,5 +7,5 @@ export const metadata = { title: "Add Medicine" };
 
 export default async function AddMedicinePage() {
   const { currency, options, images } = await loadMedicinePage();
-  return <MedicineEditor currency={currency} options={options} images={images} uploadsEnabled={imageKitConfigured()} />;
+  return <MedicineEditor currency={currency} options={options} images={images} uploadsEnabled={await imageKitConfigured()} />;
 }

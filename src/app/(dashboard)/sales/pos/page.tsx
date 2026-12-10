@@ -3,7 +3,7 @@ import { readProjectSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readCurrentMedicines } from "@/lib/inventory/catalog";
 import { readWarehouseStock } from "@/lib/inventory/warehouse-stock";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import POSClient from "./pos-client";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 export default async function POSPage() {
   const project=await readProjectSettings();
   const customerAccess=!!project&&routeFeatureState("/customers/all",project.policies)==="available";
-  const [medicines, stock, directory] = await Promise.all([readCurrentMedicines(), isDevelopment()
+  const [medicines, stock, directory] = await Promise.all([readCurrentMedicines(), workspaceConfigured()
     ? readWarehouseStock() : {warehouses:[],quantities:[]},customerAccess?readCustomerDirectory():{customers:[],groups:[]}]);
   return <POSClient customers={directory.customers} groups={directory.groups} canCreateCustomer={customerAccess} warehouses={stock.warehouses} quantities={stock.quantities}
     products={medicines.filter(m => m.status==="active").map(m=>({

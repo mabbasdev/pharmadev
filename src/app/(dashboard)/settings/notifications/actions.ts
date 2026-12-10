@@ -1,16 +1,18 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { featureState,routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
 
 const schema=z.object({enabled:z.boolean(),recipient:z.string().trim().max(240),lead:z.number().int().min(1).max(259200),repeat:z.number().int().min(1).max(10080),stockEmail:z.boolean(),stockInApp:z.boolean()})
   .refine(value=>!value.enabled&&!value.stockEmail&&!value.recipient||z.email().safeParse(value.recipient).success);
 export async function saveExpiryPreferences(raw:unknown) {
+  await requireStaff();
   const data=schema.safeParse(raw);
   if(!data.success)return "Enter a valid email address and valid alert intervals.";
-  if(!isDevelopment())return "Notification settings are unavailable.";
+  if(!workspaceConfigured())return "Notification settings are unavailable.";
   const {policies}=await readFeatureSettings();
   if(routeFeatureState("/settings/notifications",policies)!=="available"||(data.data.enabled&&featureState("expiry_email_alerts",policies)!=="available"))
     return "Ask your administrator to enable expiry emails.";

@@ -1,8 +1,9 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { readCatalogFeatures } from "@/lib/features/settings";
 
 const count = z.number().int().min(0).max(2147483647);
@@ -16,7 +17,8 @@ const request = z.object({
 });
 
 export async function saveStockLevels(raw: unknown) {
-  if (!isDevelopment()) return "Stock management is unavailable.";
+  await requireStaff();
+  if (!workspaceConfigured()) return "Stock management is unavailable.";
   const parsed = request.safeParse(raw);
   if (!parsed.success) return "Select a warehouse and enter a valid whole-number threshold.";
 

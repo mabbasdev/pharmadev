@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isDevelopment } from "@/lib/db/development";
+import { workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { saleColumns, type SaleColumn } from "@/lib/inventory/invoices";
@@ -9,7 +9,7 @@ import { readReviewRows,reviewColumns,type ReviewKind } from "@/lib/reporting/qa
 const paths={sales:"/sales/all","sales-returns":"/sales/returns","purchase-returns":"/purchases/returns"};
 const titles={sales:"All Sales","sales-returns":"Sales Returns","purchase-returns":"Purchase Returns"};
 export async function reviewDownload(request:Request,kind:ReviewKind){
-  if(!isDevelopment()||routeFeatureState(paths[kind],(await readFeatureSettings()).policies)!=="available")
+  if(!workspaceConfigured()||routeFeatureState(paths[kind],(await readFeatureSettings()).policies)!=="available")
     return new Response(null,{status:404});
   const params=new URL(request.url).searchParams,format=params.get("format");
   if(format!=="pdf"&&format!=="xlsx")return new Response("Select PDF or XLSX.",{status:400});

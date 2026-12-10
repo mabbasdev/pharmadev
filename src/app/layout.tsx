@@ -2,16 +2,10 @@ import { ProjectSettings } from "@/components/providers/ProjectSettings";
 import { readProjectSettings } from "@/lib/features/settings";
 import { defaultCurrency } from "@/lib/settings/currencies";
 import type { Metadata, Viewport } from "next";
-import { Plus_Jakarta_Sans } from "next/font/google";
+import "@fontsource-variable/plus-jakarta-sans";
 import "./globals.css";
 import { Toaster } from "sonner";
 import ThemeProvider from "@/components/providers/ThemeProvider";
-
-const plusJakarta = Plus_Jakarta_Sans({
-  variable: "--font-plus-jakarta",
-  subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700", "800"],
-});
 
 export const metadata: Metadata = {
   title: {
@@ -99,7 +93,7 @@ export default async function RootLayout({
 }) {
   const project = await readProjectSettings().catch(() => null);
   return (
-    <html lang="en" className={`${plusJakarta.variable} h-full`} suppressHydrationWarning>
+    <html lang="en" className="h-full" suppressHydrationWarning>
       <head>
         <link rel="canonical" href="https://pharmadev.net" />
       </head>

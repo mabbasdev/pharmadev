@@ -1,14 +1,16 @@
 "use server";
 
+import { requireAdmin } from "@/lib/auth/access";
 import { revalidatePath } from "next/cache";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection } from "@/lib/db/development";
 import { findFeature } from "@/lib/features/definitions";
 import { currencies } from "@/lib/settings/currencies";
 import { writeFeatureSetting } from "@/lib/features/settings";
 
 export async function setFeaturePolicy(key: unknown, field: unknown, value: unknown) {
+  await requireAdmin();
   const feature = findFeature(key);
-  if (!isDevelopment() || !feature || (field !== "hidden" && field !== "enabled") || typeof value !== "boolean") {
+  if (!feature || (field !== "hidden" && field !== "enabled") || typeof value !== "boolean") {
     return "This setting could not be changed.";
   }
 
@@ -24,7 +26,8 @@ export async function setFeaturePolicy(key: unknown, field: unknown, value: unkn
 }
 
 export async function setProjectCurrency(currency: string) {
-  if (!isDevelopment() || !currencies.some((code) => code === currency)) return "Choose a supported currency.";
+  await requireAdmin();
+  if (!currencies.some((code) => code === currency)) return "Choose a supported currency.";
   try {
     const { sql, distributor } = developmentConnection();
     const rows = await sql`UPDATE distributors SET currency = ${currency} WHERE code = ${distributor} RETURNING code`;

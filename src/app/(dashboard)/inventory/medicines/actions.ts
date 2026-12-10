@@ -1,10 +1,11 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { randomUUID } from "node:crypto";
 import { discardUploads, currentDistributorId, ImageUploadError, uploadImage, validateImage } from "@/lib/media/imagekit";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { developmentConnection, isDevelopment } from "@/lib/db/development";
+import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { readCatalogFeatures } from "@/lib/features/settings";
 
 const money = z.string().trim().regex(/^\d{1,10}(\.\d{1,4})?$/, "Enter a valid nonnegative price with up to four decimal places.");
@@ -38,7 +39,8 @@ function databaseError(error: unknown) {
 }
 
 export async function saveMedicine(form: FormData) {
-  if (!isDevelopment()) return "The development catalog is disabled.";
+  await requireStaff();
+  if (!workspaceConfigured()) return "The development catalog is disabled.";
   const result = medicineInput.safeParse(Object.fromEntries(form));
   if (!result.success) return "Check the required fields, SKU, barcode and selling price.";
   const m = result.data;
@@ -143,7 +145,8 @@ export async function saveMedicine(form: FormData) {
 }
 
 export async function deleteMedicine(id: string) {
-  if (!isDevelopment() || !z.uuid().safeParse(id).success) return "The medicine is unavailable.";
+  await requireStaff();
+  if (!workspaceConfigured() || !z.uuid().safeParse(id).success) return "The medicine is unavailable.";
   try {
     const settings = await readCatalogFeatures();
     if (!settings.medicine_catalog) return "The Medicines catalog is disabled for this distributor.";
@@ -169,7 +172,8 @@ export async function deleteMedicine(id: string) {
 }
 
 export async function recordPurchaseCost(form: FormData) {
-  if (!isDevelopment()) return "The development catalog is disabled.";
+  await requireStaff();
+  if (!workspaceConfigured()) return "The development catalog is disabled.";
   const result = costInput.safeParse(Object.fromEntries(form));
   if (!result.success) return "Select a supplier and enter a valid unit cost.";
   const { medicineId, supplierId, amount, updateReference } = result.data;

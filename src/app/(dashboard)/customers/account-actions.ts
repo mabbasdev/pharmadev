@@ -1,11 +1,12 @@
 "use server";
+import { requireStaff } from "@/lib/auth/access";
 
 import { createHash,randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { featureState,routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
-import { developmentConnection,isDevelopment } from "@/lib/db/development";
+import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
 import { readRange } from "@/lib/business-period";
 import { readAccount,readCustomerProfile } from "@/lib/reporting/data";
 import { accountTable,accountSummary } from "@/lib/reporting/format";
@@ -14,14 +15,15 @@ import { sealStatementToken } from "@/lib/reporting/statement-token";
 import { writeTransactionColumns } from "@/lib/reporting/preferences";
 
 async function profileAllowed(share=false) {
-  if(!isDevelopment())return false;
+  if(!workspaceConfigured())return false;
   const {policies}=await readFeatureSettings();
   return routeFeatureState("/customers/all",policies)==="available"&&(!share||featureState("customer_public_statements",policies)==="available");
 }
 
 export async function saveTransactionColumns(columns:unknown) {
+  await requireStaff();
   const parsed=z.array(z.enum(["Date (PKT)","Reference","Customer","Type","Method","Currency","Debit","Credit","Balance"])).max(9).safeParse(columns);
-  if(!parsed.success||!isDevelopment())return "Invalid column preferences.";
+  if(!parsed.success||!workspaceConfigured())return "Invalid column preferences.";
   const {policies}=await readFeatureSettings();
   if(!["/customers/transactions","/customers/all","/reports/customers"].some(path=>routeFeatureState(path,policies)==="available"))
     return "Transactions are unavailable.";
@@ -29,6 +31,7 @@ export async function saveTransactionColumns(columns:unknown) {
 }
 
 export async function changeCustomerLifecycle(id:string,operation:"archive"|"restore"|"delete") {
+  await requireStaff();
   if(!z.uuid().safeParse(id).success||!["archive","restore","delete"].includes(operation)||!await profileAllowed())return "Customer access is unavailable.";
   const {sql,distributor}=developmentConnection();
   try{
@@ -42,6 +45,7 @@ export async function changeCustomerLifecycle(id:string,operation:"archive"|"res
 }
 
 export async function saveCustomerProfileExtras(id:string,form:FormData) {
+  await requireStaff();
   if(!(form instanceof FormData)||!z.uuid().safeParse(id).success||!await profileAllowed())return "Customer access is unavailable.";
   const notes=z.string().trim().max(2000).safeParse(form.get("notes"));
   if(!notes.success)return "Notes must be 2,000 characters or fewer.";
@@ -74,6 +78,7 @@ export async function saveCustomerProfileExtras(id:string,form:FormData) {
 }
 
 export async function generateStatementLink(id:string,search:unknown) {
+  await requireStaff();
   if(!z.uuid().safeParse(id).success||!await profileAllowed(true))return {error:"Statement sharing is unavailable."};
   const inputs=z.object({period:z.string(),from:z.string(),to:z.string()}).safeParse(search);
   if(!inputs.success)return {error:"Invalid statement dates."};
@@ -105,6 +110,7 @@ export async function generateStatementLink(id:string,search:unknown) {
 }
 
 export async function revokeStatementLink(id:string) {
+  await requireStaff();
   if(!z.uuid().safeParse(id).success||!await profileAllowed())return "Customer access is unavailable.";
   const {sql,distributor}=developmentConnection();
   try{
