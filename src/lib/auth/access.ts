@@ -8,7 +8,8 @@ import { adminEmail, authOrigin, getAuth } from "./config";
 
 export const browserCookie = "pharmadev-browser";
 export const adminGateCookie = "pharmadev-admin-gate";
-export const gateLifetime = 8 * 60 * 60;
+export const pendingGateLifetime = 10 * 60;
+export const signedInGateLifetime = 8 * 60 * 60;
 
 export function cookieValue(source: Headers, name: string) {
   return source.get("cookie")?.split(/;\s*/).find((part) => part.startsWith(name + "="))?.slice(name.length + 1);
@@ -31,15 +32,23 @@ export function secretMatches(value: string, expected: string) {
   return !!expected && timingSafeEqual(createHash("sha256").update(value).digest(), createHash("sha256").update(expected).digest());
 }
 
-export function gateSignature(expiry: string) {
-  return createHmac("sha256", activationSecret()).update("pharmadev-admin:" + expiry).digest("hex");
+function gateSignature(payload: string) {
+  return createHmac("sha256", activationSecret()).update("pharmadev-admin:v2:" + payload).digest("hex");
 }
 
-export function hasAdminGate(source: Headers) {
-  if (!activationSecret()) return false;
-  const [expiry, signature] = (cookieValue(source, adminGateCookie) ?? "").split(".");
-  return /^\d{10}$/.test(expiry) && Number(expiry) > Date.now() / 1000 &&
-    secretMatches(signature ?? "", gateSignature(expiry));
+export function adminGateValue(lifetime: number, session = "pending") {
+  const payload = `${Math.floor(Date.now() / 1000) + lifetime}.${session}`;
+  return `${payload}.${gateSignature(payload)}`;
+}
+
+export function readAdminGate(source: Headers) {
+  if (!activationSecret()) return null;
+  const parts = (cookieValue(source, adminGateCookie) ?? "").split(".");
+  const [expiry, session, signature] = parts;
+  if (parts.length !== 3 || !/^\d{10}$/.test(expiry) || Number(expiry) <= Date.now() / 1000 ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(session) ||
+    !secretMatches(signature, gateSignature(`${expiry}.${session}`))) return null;
+  return session;
 }
 
 export async function readAccess(source: Headers) {
@@ -60,6 +69,7 @@ export async function readAccess(source: Headers) {
   if (!row) return null;
   return {
     user: identity.user,
+    sessionId: identity.session.id,
     role: row.role as "admin" | "staff",
     revoked: Boolean(row.revoked),
     suspended: Boolean(row.suspended),
@@ -71,16 +81,25 @@ export async function readAccess(source: Headers) {
 
 export const currentAccess = cache(async () => readAccess(await headers()));
 
+export function isStaff(access: Awaited<ReturnType<typeof readAccess>>) {
+  return access?.role === "staff" && !access.revoked && !access.suspended && access.browserOk;
+}
+
 export async function requireStaff() {
   const access = await currentAccess();
-  if (access?.role !== "staff" || access.revoked || access.suspended || !access.browserOk) redirect("/login");
+  if (!access || !isStaff(access)) redirect("/login");
   return access.user;
 }
 
+export function isAdmin(access: Awaited<ReturnType<typeof readAccess>>, gate: string | null) {
+  return access?.role === "admin" && !access.revoked && access.user.email === adminEmail() && access.sessionId === gate;
+}
+
 export async function currentAdmin() {
-  if (!hasAdminGate(await headers())) return null;
+  const gate = readAdminGate(await headers());
+  if (!gate || gate === "pending") return null;
   const access = await currentAccess();
-  return access?.role === "admin" && !access.revoked && access.user.email === adminEmail() ? access.user : null;
+  return access && isAdmin(access, gate) ? access.user : null;
 }
 
 export async function requireAdmin() {

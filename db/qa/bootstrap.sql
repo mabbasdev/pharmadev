@@ -1,25 +1,36 @@
--- PharmaDev client bootstrap for schema migrations 001–017.
--- Run after the data-only reset or after applying migrations 001–017.
--- Edit the two client settings below before the first run.
+-- PharmaDev client bootstrap for schema migrations 001–024.
+-- Run after the data-only reset or after applying migrations 001–024.
+-- Edit the three client identity settings below before the first run.
 -- Re-running fills missing defaults and preserves existing client settings.
 
 BEGIN;
 SET LOCAL search_path TO public, pg_catalog;
 
+SELECT set_config('pharmadev.seed_code', 'primary-distributor', true),
+       set_config('pharmadev.seed_name', 'CLIENT LEGAL NAME', true),
+       set_config('pharmadev.seed_currency', 'PKR', true);
+
 DO $pharmadev_client$
 DECLARE
-    client_name text := 'PharmaDev QA';
-    client_currency text := 'PKR';
+    client_code text := current_setting('pharmadev.seed_code');
+    client_name text := current_setting('pharmadev.seed_name');
+    client_currency text := current_setting('pharmadev.seed_currency');
     workspace_id uuid;
 BEGIN
+    IF client_name = 'CLIENT LEGAL NAME' OR btrim(client_name) = '' THEN
+      RAISE EXCEPTION 'Enter the distributor legal name before bootstrapping.';
+    END IF;
+    IF EXISTS (SELECT FROM distributors WHERE code <> client_code) THEN
+      RAISE EXCEPTION 'A different client code already exists in this database.';
+    END IF;
     -- The current application resolves this workspace by its code.
     INSERT INTO public.distributors (code, name, currency)
-    VALUES ('primary-distributor', btrim(client_name), upper(btrim(client_currency)))
+    VALUES (client_code, btrim(client_name), upper(btrim(client_currency)))
     ON CONFLICT (code) DO NOTHING;
 
     SELECT id, name INTO STRICT workspace_id, client_name
     FROM public.distributors
-    WHERE code = 'primary-distributor';
+    WHERE code = client_code;
 
     -- Required form lookups. General and Unspecified are neutral choices.
     INSERT INTO public.medicine_types (code, name) VALUES
@@ -57,12 +68,13 @@ BEGIN
     VALUES (workspace_id, false, '', 30, 43200, 1440, false, true)
     ON CONFLICT (distributor_id) DO NOTHING;
 
-    -- Feature flags and per-browser profile preferences use application
-    -- defaults until a user saves a change.
+    INSERT INTO public.pharmadev_client_access DEFAULT VALUES ON CONFLICT (singleton) DO NOTHING;
+    -- Keep saved module settings. Omitted features use their current application defaults.
+    INSERT INTO public.distributor_feature_flags(distributor_id, feature_key, enabled, hidden)
+    VALUES (workspace_id, 'medicine_history', true, true)
+    ON CONFLICT (distributor_id, feature_key) DO NOTHING;
 END;
 $pharmadev_client$;
-
-COMMIT;
 
 SELECT d.code AS workspace_code, d.name AS workspace_name, d.currency,
        (SELECT count(*) FROM public.medicine_types) AS medicine_types,
@@ -71,4 +83,6 @@ SELECT d.code AS workspace_code, d.name AS workspace_name, d.currency,
        (SELECT count(*) FROM public.pos_customers c WHERE c.distributor_id = d.id) AS customers,
        (SELECT count(*) FROM public.inventory_documents i WHERE i.distributor_id = d.id) AS inventory_documents
 FROM public.distributors d
-WHERE d.code = 'primary-distributor';
+WHERE d.code = current_setting('pharmadev.seed_code');
+
+COMMIT;

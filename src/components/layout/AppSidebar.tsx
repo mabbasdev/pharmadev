@@ -138,24 +138,20 @@ export default function AppSidebar({onCollapse,overlay,operator}: {onCollapse:()
         ))}
       </nav>
 
-      {/* User */}
-      <div className="shrink-0 border-t border-white/10 p-4">
-        <Link href="/settings/profile" className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
-          <div className="w-9 h-9 rounded-full overflow-hidden bg-accent/20 flex items-center justify-center shrink-0">
-            <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={36} height={36} className="w-full h-full object-cover" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-white text-sm font-medium truncate">
-              {operator?.name??"My Profile"}
-            </p>
-            <p className="text-sidebar-foreground/50 text-xs truncate">
-              {operator?.title}
-            </p>
-          </div>
-        </Link>
-        <SignOutButton className="ml-2 p-2 text-sidebar-foreground/60 hover:text-red-400">
-          <LogOut className="h-4 w-4"/>
-        </SignOutButton>
+      <div className="shrink-0 border-t border-white/10 p-3">
+        <div className="flex items-center gap-1.5 rounded-xl bg-white/5 p-1.5">
+          <Link href="/settings/profile" className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 hover:bg-white/10 transition-colors">
+            <Image src={operator?.photo ?? "/img/avatar/default.jpg"} alt="" unoptimized width={36} height={36}
+              className="size-9 shrink-0 rounded-full object-cover ring-1 ring-white/15"/>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-white">{operator?.name ?? "My profile"}</span>
+              <span className="block truncate text-xs text-sidebar-foreground/65">{operator?.title || "My profile"}</span>
+            </span>
+          </Link>
+          <SignOutButton className="grid size-11 shrink-0 place-items-center rounded-lg text-sidebar-foreground/70 hover:bg-red-500/15 hover:text-red-300 focus-visible:outline-2 focus-visible:outline-accent">
+            <LogOut className="size-4" aria-hidden="true"/>
+          </SignOutButton>
+        </div>
       </div>
     </aside>
   );

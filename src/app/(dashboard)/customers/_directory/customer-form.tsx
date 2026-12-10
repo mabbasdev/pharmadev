@@ -3,13 +3,15 @@ import { useRef,useState,useTransition,type FormEvent } from "react";
 import { useProjectSettings } from "@/components/providers/ProjectSettings";
 import { featureState } from "@/lib/features/definitions";
 import { mapsDirections } from "@/lib/inventory/delivery";
+import Link from "next/link";
+import { BadgeCheck, MapPin, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
 import { Field,inputStyle } from "../../inventory/_ledger/ui";
 import { savePOSCustomer } from "../../inventory/_ledger/shop-actions";
 import type { CustomerGroup,POSCustomer } from "@/lib/inventory/shop-types";
 
-export function CustomerForm({groups,customer,onSaved}:{groups:CustomerGroup[];customer?:POSCustomer;onSaved:(customer:POSCustomer)=>void}){
+export function CustomerForm({groups,customer,onSaved,standalone=false}:{groups:CustomerGroup[];customer?:POSCustomer;standalone?:boolean;onSaved:(customer:POSCustomer)=>void}){
   const {policies}=useProjectSettings();
   const locationEnabled=featureState("customer_delivery_locations",policies)==="available";
   const [location,setLocation]=useState({address:customer?.delivery_address??"",lat:customer?.delivery_lat??"",lng:customer?.delivery_lng??""});
@@ -35,7 +37,10 @@ export function CustomerForm({groups,customer,onSaved}:{groups:CustomerGroup[];c
       }catch{setError("Could not confirm the customer save.");}
     });
   }
+  const card = standalone ? "space-y-4 rounded-2xl border bg-card p-5 shadow-sm sm:p-6" : "space-y-4";
   return <form onSubmit={save}><fieldset disabled={pending} className="space-y-4">
+    <section className={card}>
+      {standalone && <h2 className="flex items-center gap-2 font-semibold"><UserRound className="size-5 text-primary"/>Account details</h2>}
     <Field label={kind==="pharmacy"?"Pharmacy name":"Customer name"}><input name="name" className={inputStyle} defaultValue={customer?.name} required maxLength={160}/></Field>
     <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Phone"><input name="phone" type="tel" className={inputStyle} placeholder="+92 300 1234567" defaultValue={customer?.phone} maxLength={80}/></Field>
@@ -47,12 +52,16 @@ export function CustomerForm({groups,customer,onSaved}:{groups:CustomerGroup[];c
       <div className="grid gap-2"><span className="text-sm font-medium">Customer group</span><CatalogSelect label="Customer group" value={group} onChange={setGroup} items={[{value:"none",label:"No group"},...groups.map(g=>({value:g.id,label:`${g.name} · ${Number(g.discount)}%`}))]}/></div>
     </div>
     {customer?.customer_code&&<p className="text-sm text-muted-foreground">Customer ID {customer.customer_code}</p>}
-    {kind==="pharmacy"&&<div className="grid gap-3 rounded-xl border p-3 sm:grid-cols-2">
+    </section>
+    {kind==="pharmacy"&&<section className={card}>
+      <h2 className="flex items-center gap-2 font-semibold"><BadgeCheck className="size-5 text-primary"/>Pharmacy license</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Pharmacy license number"><input name="license" className={inputStyle} placeholder="License number" defaultValue={customer?.license_number} maxLength={100}/></Field>
       <Field label="License expiry"><input name="licenseExpiry" type="date" min="1900-01-01" max="2199-12-31" className={inputStyle} defaultValue={customer?.license_expires_on??""}/></Field>
-    </div>}
-    {locationEnabled&&<div className="space-y-3 rounded-xl border p-3">
-      <div className="flex flex-wrap justify-between gap-2"><p className="text-sm font-semibold">Google Maps delivery location</p>
+      </div>
+    </section>}
+    {locationEnabled&&<section className={standalone ? card : "space-y-3 rounded-xl border p-3"}>
+      <div className="flex flex-wrap justify-between gap-2"><h2 className="flex items-center gap-2 font-semibold"><MapPin className="size-5 text-primary"/>Delivery location</h2>
         {previewMap&&<a href={previewMap} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary underline">Preview in Maps</a>}</div>
       <Field label="Delivery address"><input className={inputStyle} value={location.address} maxLength={350} onChange={e=>setLocation({...location,address:e.target.value})}/></Field>
       <div className="grid grid-cols-2 gap-2">
@@ -60,8 +69,11 @@ export function CustomerForm({groups,customer,onSaved}:{groups:CustomerGroup[];c
         <Field label="Longitude"><input type="number" className={inputStyle} placeholder="73.047900" value={location.lng} min={-180} max={180} step="0.000001" required={!!location.lat} onChange={e=>setLocation({...location,lng:e.target.value})}/></Field>
       </div>
       <p className="text-xs text-muted-foreground">Paste coordinates from a Google Maps pin for a precise drop-off.</p>
-    </div>}
+    </section>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-    <Button type="submit" disabled={pending}>{pending?"Saving…":"Save customer"}</Button>
+    <div className={standalone ? "flex flex-wrap justify-end gap-2 border-t pt-4" : ""}>
+      {standalone && <Button variant="outline" asChild><Link href="/customers/all">Cancel</Link></Button>}
+      <Button type="submit" disabled={pending}>{pending?"Saving…":"Save customer"}</Button>
+    </div>
   </fieldset></form>;
 }

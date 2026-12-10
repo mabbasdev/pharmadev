@@ -1,37 +1,51 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { featureState, routeFeatureFor } from "@/lib/features/definitions";
 import { readProjectSettings } from "@/lib/features/settings";
-import { activationSecret, clientSuspended, hasAdminGate, readAccess } from "@/lib/auth/access";
+import { missingPageMarkup } from "@/lib/ui/missing-page";
+import { activationSecret, clientSuspended, isAdmin, isStaff, readAccess, readAdminGate } from "@/lib/auth/access";
 
 const privateHeaders = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
 
-function lostPage() {
-  const devKey = process.env.NODE_ENV === "development" ? activationSecret() : "";
-  return new NextResponse(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found</title>
-    <meta name="robots" content="noindex"><main style="max-width:34rem;margin:15vh auto;padding:1rem;font:1rem system-ui">
-    <h1>404 · Page not found</h1><p>The page you’re looking for is unavailable.</p><a href="/">Go home</a>
-    ${devKey ? `<p><a href="/access/activate#${devKey}">Open admin sign-in (development)</a></p>` : ""}</main></html>`,
-    { status: 404, headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8" } });
+function lostPage(request: NextRequest, showAdminHint = false) {
+  if (!["GET", "HEAD"].includes(request.method)) return new NextResponse(null, { status: 404, headers: privateHeaders });
+  const key = showAdminHint && process.env.NODE_ENV === "development" ? activationSecret() : "";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex"><title>Page Not Found | PharmaDev</title>
+    <style>body{margin:0}</style></head><body>${missingPageMarkup(key)}</body></html>`;
+  return new NextResponse(request.method === "HEAD" ? null : html, {
+    status: 404, headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8" },
+  });
 }
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
   if (/^\/superadmin(?:\/|$)/i.test(path)) {
-    if (path !== "/superAdmin" && !path.startsWith("/superAdmin/")) return lostPage();
-    return hasAdminGate(request.headers) ? NextResponse.next({ headers: privateHeaders }) : lostPage();
+    const gate = readAdminGate(request.headers);
+    if (path === "/superAdmin" && gate === "pending") return NextResponse.next({ headers: privateHeaders });
+    if ((path === "/superAdmin" || path.startsWith("/superAdmin/")) && gate && gate !== "pending") {
+      const access = await readAccess(request.headers).catch(() => null);
+      if (isAdmin(access, gate)) return NextResponse.next({ headers: privateHeaders });
+    }
+    return lostPage(request, path === "/superAdmin");
   }
+  if (path === "/access/missing") return lostPage(request);
   if (/^\/(?:documents|shared|statement)\//.test(path)) {
-    if (await clientSuspended().catch(() => true)) return lostPage();
+    if (await clientSuspended().catch(() => true)) return lostPage(request);
     return NextResponse.next({ headers: privateHeaders });
   }
-  if (path === "/login" || path === "/access/activate" || path.startsWith("/api/auth/") || path === "/api/expiry-email") {
+  if (path === "/access/activate" || path.startsWith("/api/auth/") || path === "/api/expiry-email") {
     return NextResponse.next({ headers: privateHeaders });
   }
-  if (["/auth", "/register", "/forgot-password", "/reset-password"].includes(path)) return lostPage();
+  if (["/auth", "/register", "/forgot-password", "/reset-password"].includes(path)) return lostPage(request);
 
   const access = await readAccess(request.headers).catch(() => undefined);
   if (access === undefined) return new NextResponse("Access is temporarily unavailable.", { status: 503, headers: privateHeaders });
-  if (access?.role !== "staff" || access.revoked || access.suspended || !access.browserOk) {
+  if (path === "/login") {
+    if (isStaff(access)) return NextResponse.redirect(new URL("/dashboard", request.url), { headers: privateHeaders });
+    return NextResponse.next({ headers: privateHeaders });
+  }
+  if (!isStaff(access)) {
     if (path.startsWith("/api/") || !["GET", "HEAD"].includes(request.method)) {
       return new NextResponse(null, { status: access ? 403 : 401, headers: privateHeaders });
     }
@@ -47,7 +61,7 @@ export async function proxy(request: NextRequest) {
   const state = featureState(feature.key, project?.policies ?? {});
   if (state === "available") return NextResponse.next({ headers: privateHeaders });
 
-  if (state === "hidden") return lostPage();
+  if (state === "hidden") return lostPage(request);
   if (!["GET", "HEAD"].includes(request.method)) {
     return new NextResponse("Please contact your administrator for access.", { status: 403, headers: privateHeaders });
   }

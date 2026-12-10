@@ -3,15 +3,14 @@ import Link from "next/link";
 import { ChevronDown, Pill, SlidersHorizontal, Settings2, ShieldCheck, Store } from "lucide-react";
 import { notFound } from "next/navigation";
 import { headers } from "next/headers";
-import { hasAdminGate, currentAdmin } from "@/lib/auth/access";
+import { readAdminGate, currentAdmin } from "@/lib/auth/access";
 import PasswordLogin from "@/components/layout/PasswordLogin";
 import { SignOutButton } from "@/components/layout/SignOutButton";
 import ClientAccessPanel from "./client-access-panel";
 import { readClientAccess } from "./client-access-data";
 import { featureGroups, featurePolicy, featureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
-import { qaToolsConfigured } from "@/lib/db/qa-tools";
-import DatabaseTools from "./database-tools";
+import DistributorSettings from "./distributor-settings";
 import CurrencySettings from "./currency-settings";
 import FeatureToggle from "./feature-toggle";
 import ThemeToggle from "./theme-toggle";
@@ -30,7 +29,7 @@ const sections = [
 ];
 
 export default async function SuperAdminPage({ searchParams }: { searchParams: Promise<{ reset?: string }> }) {
-  if (!hasAdminGate(await headers())) notFound();
+  if (!readAdminGate(await headers())) notFound();
   const { reset } = await searchParams;
   const admin = await currentAdmin();
   if (!admin || typeof reset === "string") {
@@ -38,7 +37,6 @@ export default async function SuperAdminPage({ searchParams }: { searchParams: P
   }
   const clientAccess = await readClientAccess();
 
-  const databaseTools = qaToolsConfigured();
   const dashboard = await readFeatureSettings().catch(() => null);
 
   return (
@@ -55,7 +53,7 @@ export default async function SuperAdminPage({ searchParams }: { searchParams: P
             <SlidersHorizontal className="size-4"/>Configuration
           </Link>
           <Link href="/superAdmin#client-access" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">Client access</Link>
-          {databaseTools && <Link href="/superAdmin#database" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">QA database tools</Link>}
+          <Link href="/superAdmin/help" className="rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/10">Database help book</Link>
         </nav>
       </aside>
 
@@ -67,9 +65,8 @@ export default async function SuperAdminPage({ searchParams }: { searchParams: P
           </div>
           <div className="flex items-center gap-3"><ThemeToggle /><SignOutButton admin/></div>
         </header>
-        {dashboard && <section id="configuration" aria-label="Configuration"><CurrencySettings currency={dashboard.currency}/></section>}
+        {dashboard && <section id="configuration" aria-label="Configuration" className="space-y-4"><DistributorSettings name={dashboard.distributorName}/><CurrencySettings currency={dashboard.currency}/></section>}
         <ClientAccessPanel data={clientAccess}/>
-        {databaseTools && <DatabaseTools/>}
         {dashboard ? (
           <section aria-label="Module access" className="space-y-3">
             <p className="text-sm leading-relaxed text-muted-foreground">Hide removes a feature from navigation and blocks its URL. Disable leaves the entry visible and directs users to their administrator. Module settings apply to their subfeatures.</p>

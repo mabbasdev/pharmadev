@@ -14,7 +14,7 @@ import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
 import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
 
 export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];groups:CustomerGroup[]}){
-  const [draft,setDraft]=useState<POSCustomer|"new"|null>(null);
+  const [draft,setDraft]=useState<POSCustomer|null>(null);
   const [showArchived,setShowArchived]=useState(false);
   const [filter,setFilter]=useState("all");
   const [search,setSearch]=useState("");
@@ -23,7 +23,7 @@ export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];gr
   const router=useRouter();
   return <main className="space-y-5">
     <Header title="Customers" description="Manage individual and pharmacy accounts used at Point of Sale."
-      actions={<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button onClick={()=>setDraft("new")}><Plus/> Add customer</Button></>}/>
+      actions={<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button asChild><Link href="/customers/all/new"><Plus/> Add customer</Link></Button></>}/>
     <div className="flex flex-wrap gap-3 rounded-xl border border-border bg-card p-4">
       <SearchInput aria-label="Search customers" placeholder="Search name, ID, phone, license or group" className="min-w-52 flex-1" value={search} onChange={e=>setSearch(e.target.value)}/>
       <div className="sm:w-48"><CatalogSelect label="Filter customer type" value={filter} onChange={setFilter}
@@ -35,8 +35,8 @@ export function CustomerDirectory({customers,groups}:{customers:POSCustomer[];gr
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
         !c.archived_at&&<Button key={c.id} size="sm" variant="outline" onClick={()=>setDraft(c)}>Edit</Button>])}/>
     <Dialog open={!!draft} onOpenChange={v=>{if(!v)setDraft(null);}}><DialogContent>
-      <DialogHeader><DialogTitle>{draft==="new"?"Add customer":"Edit customer"}</DialogTitle><DialogDescription>Set the customer type and optional discount group.</DialogDescription></DialogHeader>
-      {draft&&<CustomerForm key={draft==="new"?"new":draft.id} groups={groups} customer={draft==="new"?undefined:draft} onSaved={()=>{setDraft(null);router.refresh();}}/>}
+      <DialogHeader><DialogTitle>Edit customer</DialogTitle><DialogDescription>Set the customer type and optional discount group.</DialogDescription></DialogHeader>
+      {draft&&<CustomerForm key={draft.id} groups={groups} customer={draft} onSaved={()=>{setDraft(null);router.refresh();}}/>}
     </DialogContent></Dialog>
   </main>;
 }

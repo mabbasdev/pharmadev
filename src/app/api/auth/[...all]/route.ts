@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { adminEmail, authOrigin, getAuth } from "@/lib/auth/config";
 import {
-  activationSecret, adminGateCookie, browserCookie, cookieValue, fingerprint, gateLifetime,
-  gateSignature, hasAdminGate, privateCookie, secretMatches,
+  activationSecret, adminGateCookie, adminGateValue, browserCookie, cookieValue, fingerprint,
+  isAdmin, pendingGateLifetime, privateCookie, readAccess, readAdminGate, secretMatches, signedInGateLifetime,
 } from "@/lib/auth/access";
 import { developmentConnection } from "@/lib/db/development";
 
@@ -29,14 +29,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ all
       if (typeof data.key !== "string" || data.key.length > 128 || !secretMatches(data.key, activationSecret())) {
         return reply("Not found.", 404);
       }
-      const expires = String(Math.floor(Date.now() / 1000) + gateLifetime);
       const response = reply("Continue to sign in.", 200);
-      response.cookies.set(adminGateCookie, `${expires}.${gateSignature(expires)}`, privateCookie(gateLifetime));
+      response.cookies.set(adminGateCookie, adminGateValue(pendingGateLifetime), privateCookie(pendingGateLifetime));
       return response;
     }
 
     const admin = data.admin === true;
-    if (admin && !hasAdminGate(request.headers)) return reply("Not found.", 404);
+    const gate = readAdminGate(request.headers);
+    if (admin && path !== "sign-out" && gate !== "pending" &&
+      (!gate || !isAdmin(await readAccess(request.headers), gate))) return reply("Not found.", 404);
     if (path === "request-password-reset" || path === "reset-password") {
       if (!admin) return reply("Not found.", 404);
       if (path === "request-password-reset" && String(data.email).trim().toLowerCase() !== adminEmail()) {
@@ -47,14 +48,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ all
       if (!result.ok) return reply(path === "reset-password"
         ? "This reset link is invalid or expired, or the password is too short."
         : "Recovery is temporarily unavailable.", result.status >= 500 ? 503 : 400);
-      return reply(path === "reset-password" ? "Password updated. You can now sign in."
+      const response = reply(path === "reset-password" ? "Password updated. You can now sign in."
         : "If the address matches, a reset link will arrive by email.", 200);
+      if (path === "reset-password") {
+        response.cookies.set(adminGateCookie, adminGateValue(pendingGateLifetime), privateCookie(pendingGateLifetime));
+      }
+      return response;
     }
 
     if (path === "sign-out") {
       const result = await getAuth().handler(request);
       const response = reply(result.ok ? "Signed out." : "Could not sign out. Try again.", result.ok ? 200 : 503);
-      if (admin && result.ok) response.cookies.set(adminGateCookie, "", privateCookie(0));
+      response.cookies.set(adminGateCookie, "", privateCookie(0));
       return copyCookies(result, response);
     }
 
@@ -81,7 +86,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ all
     }
 
     const response = reply("Signed in.", 200);
-    if (!admin) {
+    if (admin) {
+      response.cookies.set(adminGateCookie, adminGateValue(signedInGateLifetime, session.id), privateCookie(signedInGateLifetime));
+    } else {
       const current = cookieValue(request.headers, browserCookie);
       const browser = current && fingerprint(current) ? current : randomUUID();
       const [binding] = await sql`SELECT pharmadev_bind_browser(${session.id},${fingerprint(browser)},${request.headers.get("user-agent") ?? "Browser"}) AS state`;

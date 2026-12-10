@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { ArrowRight, Eye, EyeOff, Pill } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 type Mode = "login" | "request" | "reset";
@@ -10,6 +11,7 @@ export default function PasswordLogin({ admin = false, token = "" }: { admin?: b
   const [mode, setMode] = useState<Mode>(admin && token ? "reset" : "login");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [visible, setVisible] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -41,20 +43,30 @@ export default function PasswordLogin({ admin = false, token = "" }: { admin?: b
     }
   }
 
-  return <section className="mx-auto w-full max-w-md space-y-4 rounded-2xl border bg-card p-6 text-card-foreground shadow-xl">
-    <header><p className="text-sm font-semibold text-primary">PharmaDev</p>
-      <h1 className="mt-1 text-2xl font-bold">{mode === "request" ? "Recover admin access" : mode === "reset" ? "Set a new password" : "Sign in"}</h1>
+  return <section className="mx-auto w-full max-w-md space-y-6 rounded-3xl border bg-card p-6 sm:p-9 text-card-foreground shadow-xl">
+    <header className="space-y-3">
+      <div className="flex items-center gap-2.5 font-bold">
+        <span className="grid size-10 place-items-center rounded-xl bg-[#C9F15A] text-[#003032]"><Pill className="size-5" aria-hidden="true"/></span>
+        PharmaDev
+      </div>
+      <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{mode === "request" ? "Recover admin access" : mode === "reset" ? "Set a new password" : admin ? "Administrator sign-in" : "Sign in to your workspace"}</h1>
     </header>
     <form key={mode} className="grid gap-4" onSubmit={submit}>
       {mode !== "reset" && <label className="grid gap-1.5 text-sm font-medium">Email
         <input className={field} name="email" type="email" autoComplete="username" maxLength={160} required placeholder="name@example.com"/>
       </label>}
       {mode !== "request" && <label className="grid gap-1.5 text-sm font-medium">{mode === "reset" ? "New password" : "Password"}
-        <input className={field} name="password" type="password" autoComplete={mode === "reset" ? "new-password" : "current-password"}
+        <div className="relative">
+        <input className={`${field} pr-12`} name="password" type={visible ? "text" : "password"} autoComplete={mode === "reset" ? "new-password" : "current-password"}
           minLength={mode === "reset" ? 12 : undefined} maxLength={128} required/>
+        <button type="button" className="absolute inset-y-0 right-0 grid w-11 place-items-center text-muted-foreground hover:text-foreground"
+          aria-label={visible ? "Hide password" : "Show password"} onClick={() => setVisible(!visible)}>
+          {visible ? <EyeOff className="size-4"/> : <Eye className="size-4"/>}
+        </button>
+        </div>
       </label>}
       {status && <p role="status" className="rounded-lg bg-muted p-3 text-sm">{status}</p>}
-      <Button disabled={busy}>{busy ? "Please wait…" : mode === "request" ? "Email reset link" : mode === "reset" ? "Save new password" : "Sign in"}</Button>
+      <Button size="lg" disabled={busy}>{busy ? "Please wait…" : mode === "request" ? "Email reset link" : mode === "reset" ? "Save new password" : "Sign in"}{mode === "login" && !busy && <ArrowRight className="size-4"/>}</Button>
     </form>
     {admin && <button className="text-sm text-primary underline underline-offset-4" type="button" disabled={busy}
       onClick={() => { setMode(mode === "login" ? "request" : "login"); setStatus(""); }}>
