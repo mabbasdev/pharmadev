@@ -206,7 +206,7 @@ Use a staging branch to test two seller logins, both owners’ and sellers’ sa
 
 ## Seller operations and sale alerts
 
-Apply `db/migrations/027_seller_operations.sql` after 026. Sellers can use the active customer directory and create customers. Their delivery lists, exports and status updates are scoped to shipments for their sales. Rider assignment and personnel records remain distributor-managed.
+Apply `db/migrations/027_seller_operations.sql` after 026. Sellers can use the active customer directory and create customers. Their delivery lists, exports, rider assignments and status updates are scoped to shipments for their sales. The distributor manages delivery personnel records.
 
 Configure the existing SMTP settings for sale emails. On a posted sale, PharmaDev queues one email and one in-app notification for each active distributor account and for the seller who posted it. Owner checkouts notify active distributor accounts. Revisions and checkout retries do not add new sale alerts. Pending email attempts are retried while someone uses the workspace. Email includes the invoice reference and sale ID. Walk-in notes appear on internal sale details.
 

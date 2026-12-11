@@ -23,15 +23,14 @@ export async function changeDelivery(raw:unknown){
     if(!await deliveryAccess("/delivery/orders"))return "Delivery access is unavailable.";
     const {sale,rider,status}=result.data;
     const {sql,distributor}=developmentConnection();
-    if(rider){
-      if(seller)return "Only the distributor can assign a rider.";
-      if(!await deliveryAccess("/delivery/riders"))return "Delivery personnel access is unavailable.";
-      await sql`SELECT assign_sale_rider(${distributor},${sale},${rider})`;
+    if(rider&&!await deliveryAccess("/delivery/riders"))return "Delivery personnel access is unavailable.";
+    const mutation=rider
+      ?sql`SELECT assign_sale_rider(${distributor},${sale},${rider})`
+      :sql`SELECT advance_rider_delivery(${distributor},${sale},${status})`;
+    if(seller){
+      await sql.transaction([sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${sale})`,mutation]);
     }else{
-      await sql.transaction([
-        ...(seller?[sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${sale})`]:[]),
-        sql`SELECT advance_rider_delivery(${distributor},${sale},${status})`,
-      ]);
+      await mutation;
     }
     refresh();
     return null;

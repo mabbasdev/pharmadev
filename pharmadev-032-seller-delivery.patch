@@ -1,0 +1,214 @@
+diff --git a/db/README.md b/db/README.md
+index 5aaa6819c50ae35d66ff73390c463f184dfea776..a6620c460a2c3c99b5b30c0e56e75ab2e6c5feae 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -206,7 +206,7 @@ Use a staging branch to test two seller logins, both owners’ and sellers’ sa
+ 
+ ## Seller operations and sale alerts
+ 
+-Apply `db/migrations/027_seller_operations.sql` after 026. Sellers can use the active customer directory and create customers. Their delivery lists, exports and status updates are scoped to shipments for their sales. Rider assignment and personnel records remain distributor-managed.
++Apply `db/migrations/027_seller_operations.sql` after 026. Sellers can use the active customer directory and create customers. Their delivery lists, exports, rider assignments and status updates are scoped to shipments for their sales. The distributor manages delivery personnel records.
+ 
+ Configure the existing SMTP settings for sale emails. On a posted sale, PharmaDev queues one email and one in-app notification for each active distributor account and for the seller who posted it. Owner checkouts notify active distributor accounts. Revisions and checkout retries do not add new sale alerts. Pending email attempts are retried while someone uses the workspace. Email includes the invoice reference and sale ID. Walk-in notes appear on internal sale details.
+ 
+diff --git a/src/app/(dashboard)/delivery/actions.ts b/src/app/(dashboard)/delivery/actions.ts
+index d750a88d59d387615c3a8051e3d1fbc063f5563c..1141e06ca58c0c1d6f63a7516f39552e26a904a6 100644
+--- a/src/app/(dashboard)/delivery/actions.ts
++++ b/src/app/(dashboard)/delivery/actions.ts
+@@ -23,15 +23,14 @@ export async function changeDelivery(raw:unknown){
+     if(!await deliveryAccess("/delivery/orders"))return "Delivery access is unavailable.";
+     const {sale,rider,status}=result.data;
+     const {sql,distributor}=developmentConnection();
+-    if(rider){
+-      if(seller)return "Only the distributor can assign a rider.";
+-      if(!await deliveryAccess("/delivery/riders"))return "Delivery personnel access is unavailable.";
+-      await sql`SELECT assign_sale_rider(${distributor},${sale},${rider})`;
++    if(rider&&!await deliveryAccess("/delivery/riders"))return "Delivery personnel access is unavailable.";
++    const mutation=rider
++      ?sql`SELECT assign_sale_rider(${distributor},${sale},${rider})`
++      :sql`SELECT advance_rider_delivery(${distributor},${sale},${status})`;
++    if(seller){
++      await sql.transaction([sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${sale})`,mutation]);
+     }else{
+-      await sql.transaction([
+-        ...(seller?[sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${sale})`]:[]),
+-        sql`SELECT advance_rider_delivery(${distributor},${sale},${status})`,
+-      ]);
++      await mutation;
+     }
+     refresh();
+     return null;
+diff --git a/src/app/(dashboard)/delivery/deliveries-table.tsx b/src/app/(dashboard)/delivery/deliveries-table.tsx
+index 57ee9fee39cd0bfa290dc3b38b60b75c8e3ced35..d4565e6b686cbb291daae768ce12058b2bc8436d 100644
+--- a/src/app/(dashboard)/delivery/deliveries-table.tsx
++++ b/src/app/(dashboard)/delivery/deliveries-table.tsx
+@@ -12,8 +12,7 @@ import { ActionLink, Header, tableTheme } from "../inventory/_ledger/ui";
+ import { deliveryCell,deliveryColumns,deliveryStatuses,selectedDeliveryColumns,type DeliveryColumn } from "@/lib/inventory/delivery-table";
+ import { shipmentLabel } from "@/lib/inventory/sales-invoice-display";
+ import type { DeliveryRow,Rider } from "@/lib/inventory/delivery-directory";
+-import { changeDelivery } from "./actions";
+-import { RiderAssignment } from "./rider-assignment";
++import { DeliveryActions } from "./delivery-actions";
+ 
+ const preferenceKey="pharmadev-delivery-columns";
+ function subscribe(listener:()=>void){
+@@ -23,32 +22,9 @@ function subscribe(listener:()=>void){
+ const readColumns=()=>localStorage.getItem(preferenceKey);
+ const serverColumns=()=>null;
+ 
+-function DeliveryActions({row,riders}:{row:DeliveryRow;riders:Pick<Rider,"id"|"name"|"verified">[]}){
+-  const [pending,start]=useTransition();
+-  const [error,setError]=useState("");
+-  const router=useRouter();
+-  function update(status:string){
+-    setError("");
+-    start(async()=>{
+-      try{const result=await changeDelivery({sale:row.id,status});if(result)setError(result);else router.refresh();}
+-      catch{setError("Could not update this delivery.");}
+-    });
+-  }
+-  const next=row.status==="pending"?"dispatch":row.status==="dispatched"?"picked_up":row.status==="picked_up"?"delivered":null;
+-  return <div className="grid min-w-44 gap-2">
+-    {(row.status==="pending"||row.status==="dispatched")&&riders.length>0&&
+-      <RiderAssignment sale={row.id} reference={row.reference} riders={riders}
+-        current={row.rider_id?{id:row.rider_id,name:row.rider??"Assigned rider"}:null}/>}
+-    {next&&row.rider_id&&<Button size="sm" variant="outline" disabled={pending} onClick={()=>update(next)}>
+-      {next==="dispatch"?"Dispatch":next==="picked_up"?"Mark picked up":"Mark delivered"}
+-    </Button>}
+-    {error&&<p className="max-w-56 whitespace-normal text-xs text-destructive" role="alert">{error}</p>}
+-  </div>;
+-}
+-
+ const pageSize=20;
+-export default function DeliveriesTable({rows,riders=[],riderId,status,query,restricted=false}:{
+-  rows:DeliveryRow[];riders?:Pick<Rider,"id"|"name"|"verified">[];riderId?:string;restricted?:boolean;status:string;query:string;
++export default function DeliveriesTable({rows,riders=[],riderId,status,query,restricted=false,canAssign=true}:{
++  rows:DeliveryRow[];riders?:Pick<Rider,"id"|"name"|"verified">[];riderId?:string;restricted?:boolean;canAssign?:boolean;status:string;query:string;
+ }){
+   const router=useRouter(),pathname=usePathname(),params=useSearchParams();
+   const [search,setSearch]=useState(query);
+@@ -72,7 +48,7 @@ export default function DeliveriesTable({rows,riders=[],riderId,status,query,res
+     <Button asChild variant="outline"><a href={`/delivery/orders/export?format=xlsx&${exportParams}`}>Download Excel</a></Button>
+   </>;
+   return <section className="space-y-4" aria-busy={pending}>
+-    {!riderId&&<Header title="Deliveries" description={restricted?"Track shipments for your sales.":"Assign riders and track customer shipments."} actions={<>
++    {!riderId&&<Header title="Deliveries" description={restricted?"Assign riders and track shipments for your sales.":"Assign riders and track customer shipments."} actions={<>
+       {exportActions}
+       <ActionLink href="/delivery/riders">Delivery personnel</ActionLink>
+     </>}/>}
+@@ -105,7 +81,7 @@ export default function DeliveriesTable({rows,riders=[],riderId,status,query,res
+             {rows.slice((page-1)*pageSize,page*pageSize).map(row=><tr key={row.id} className={tableTheme.row}>
+               <td className="px-4 py-3 font-semibold"><Link href={`/sales/invoices/${row.id}/receipt`} className="whitespace-nowrap underline-offset-4 hover:underline">{row.reference}</Link></td>
+               {columns.map(key=><td key={key} className="px-4 py-3">{deliveryCell(row,key)}</td>)}
+-              {!riderId&&<td className="px-4 py-3">{row.status!=="delivered"?<DeliveryActions key={row.rider_id??"unassigned"} row={row} riders={riders}/>:"—"}</td>}
++              {!riderId&&<td className="px-4 py-3">{row.status!=="delivered"?<DeliveryActions key={row.rider_id??"unassigned"} row={row} riders={riders} canAssign={canAssign}/>:"—"}</td>}
+             </tr>)}
+             {!rows.length&&<tr><td className="p-6 text-center text-muted-foreground" colSpan={columns.length+(riderId?1:2)}>No matching deliveries.</td></tr>}
+           </tbody>
+diff --git a/src/app/(dashboard)/delivery/delivery-actions.tsx b/src/app/(dashboard)/delivery/delivery-actions.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d224789166102b033133467b8b93e0588760059
+--- /dev/null
++++ b/src/app/(dashboard)/delivery/delivery-actions.tsx
+@@ -0,0 +1,31 @@
++"use client";
++
++import { useState,useTransition } from "react";
++import { useRouter } from "next/navigation";
++import { Button } from "@/components/ui/button";
++import type { DeliveryRow,Rider } from "@/lib/inventory/delivery-directory";
++import { changeDelivery } from "./actions";
++import { RiderAssignment } from "./rider-assignment";
++
++export function DeliveryActions({row,riders,canAssign=true}:{row:Pick<DeliveryRow,"id"|"status"|"reference"|"rider_id"|"rider">;riders:Pick<Rider,"id"|"name"|"verified">[];canAssign?:boolean}){
++  const [pending,start]=useTransition();
++  const [error,setError]=useState("");
++  const router=useRouter();
++  function update(status:string){
++    setError("");
++    start(async()=>{
++      try{const result=await changeDelivery({sale:row.id,status});if(result)setError(result);else router.refresh();}
++      catch{setError("Could not update this delivery.");}
++    });
++  }
++  const next=row.status==="pending"?"dispatch":row.status==="dispatched"?"picked_up":row.status==="picked_up"?"delivered":null;
++  return <div className="grid min-w-44 gap-2">
++    {canAssign&&(row.status==="pending"||row.status==="dispatched")&&
++      <RiderAssignment sale={row.id} reference={row.reference} riders={riders}
++        current={row.rider_id?{id:row.rider_id,name:row.rider??"Assigned rider"}:null}/>}
++    {next&&row.rider_id&&<Button size="sm" variant="outline" disabled={pending} onClick={()=>update(next)}>
++      {next==="dispatch"?"Dispatch":next==="picked_up"?"Mark picked up":"Mark delivered"}
++    </Button>}
++    {error&&<p className="max-w-56 whitespace-normal text-xs text-destructive" role="alert">{error}</p>}
++  </div>;
++}
+diff --git a/src/app/(dashboard)/delivery/orders/page.tsx b/src/app/(dashboard)/delivery/orders/page.tsx
+index a2239416656d689c055bd8717ad18524200a9de0..f08f82475133cd208077015980bc32313f10059a 100644
+--- a/src/app/(dashboard)/delivery/orders/page.tsx
++++ b/src/app/(dashboard)/delivery/orders/page.tsx
+@@ -10,8 +10,9 @@ export default async function Page({searchParams}:{searchParams:Promise<{q?:stri
+   const params=await searchParams;
+   const query=typeof params.q==="string"?params.q.slice(0,160).trim():"";
+   const status=deliveryStatuses.find(value=>value===params.status)??"";
+-  const [rows,riders]=await Promise.all([readDeliveries({query,status}),(seller?Promise.resolve(false):deliveryAccess("/delivery/riders")).then(allowed=>allowed?readDeliveryRoster():[])]);
++  const canAssign=await deliveryAccess("/delivery/riders");
++  const [rows,riders]=await Promise.all([readDeliveries({query,status}),canAssign?readDeliveryRoster():[]]);
+   return <main className="space-y-5">
+-    <DeliveriesTable restricted={seller} rows={rows} riders={riders} query={query} status={status}/>
++    <DeliveriesTable canAssign={canAssign} restricted={seller} rows={rows} riders={riders} query={query} status={status}/>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/sales/sale-detail.tsx b/src/app/(dashboard)/sales/sale-detail.tsx
+index b289f0d9ce33868cc83948965651cc0fcf7faa3e..801fcd4acaf4a72f21e1817539d7f2af9039f4be 100644
+--- a/src/app/(dashboard)/sales/sale-detail.tsx
++++ b/src/app/(dashboard)/sales/sale-detail.tsx
+@@ -4,6 +4,7 @@ import { CalendarDays, CreditCard, FileText, Package, Store, Truck, UserRound }
+ import { readInventoryDocuments } from "@/lib/inventory/ledger";
+ import { readDelivery,readItemRefunds } from "@/lib/inventory/sales";
+ import { readDeliveryRoster, readSaleRiderAssignment } from "@/lib/inventory/delivery-directory";
++import { DeliveryActions } from "../delivery/delivery-actions";
+ import { RiderAssignment } from "../delivery/rider-assignment";
+ import { featureState,routeFeatureState } from "@/lib/features/definitions";
+ import { ShipmentStatusForm } from "./shipment-status-form";
+@@ -32,11 +33,16 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
+   const data=await invoiceData(sale);
+   const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
+   const canEdit=!history&&!invoices&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded";
+-  const canAssign=!seller&&!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
+-    &&(sale.shipment_status==="pending"||sale.shipment_status==="dispatched")
+-    &&routeFeatureState("/delivery/orders",project.policies)==="available"
++  const deliveryAvailable=routeFeatureState("/delivery/orders",project.policies)==="available";
++  const shipmentStatus=sale.shipment_status??"";
++  const canManageDelivery=!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
++    &&deliveryAvailable&&["pending","dispatched","picked_up"].includes(shipmentStatus);
++  const canAssign=canManageDelivery&&["pending","dispatched"].includes(shipmentStatus)
+     &&routeFeatureState("/delivery/riders",project.policies)==="available";
+-  const [riders,assignment]=canAssign?await Promise.all([readDeliveryRoster(),readSaleRiderAssignment(id)]):[[],undefined];
++  const [riders,assignment]=await Promise.all([
++    canAssign?readDeliveryRoster():[],
++    canAssign||(seller&&canManageDelivery)?readSaleRiderAssignment(id):undefined,
++  ]);
+   const open=canEdit&&Number(data.balance)>0;
+   const canRevise=!seller&&open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
+   const money=(amount:string)=>formatCurrency(amount,sale.currency);
+@@ -78,7 +84,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
+     </section>}
+     {seller&&!history&&routeFeatureState("/delivery/orders",project.policies)==="available"&&["pending","dispatched","picked_up","delivered"].includes(sale.shipment_status??"")&&<ActionLink href={`/delivery/orders?q=${encodeURIComponent(sale.reference)}`}>Track delivery</ActionLink>}
+     {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
+-      {canAssign&&<div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
++      {!seller&&canAssign&&<div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
+         <div className="flex items-center gap-3">
+           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Truck className="size-[18px]" aria-hidden/></span>
+           <div><h2 className="text-sm font-semibold">Delivery assignment</h2>
+@@ -86,6 +92,11 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
+         </div>
+         <RiderAssignment key={assignment?.id??"unassigned"} sale={id} reference={sale.reference} current={assignment??null} riders={riders}/>
+       </div>}
++      {seller&&canManageDelivery&&<div className="space-y-2 border-b border-border p-4">
++        <h2 className="text-sm font-semibold">Delivery</h2>
++        <DeliveryActions key={`${shipmentStatus}:${assignment?.id??""}`} canAssign={canAssign} riders={riders}
++          row={{id,reference:sale.reference,status:shipmentStatus,rider_id:assignment?.id??null,rider:assignment?.name??null}}/>
++      </div>}
+       {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} editable={!seller&&canEdit}/>}
+       <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
+         {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}

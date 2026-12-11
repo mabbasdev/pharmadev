@@ -12,8 +12,7 @@ import { ActionLink, Header, tableTheme } from "../inventory/_ledger/ui";
 import { deliveryCell,deliveryColumns,deliveryStatuses,selectedDeliveryColumns,type DeliveryColumn } from "@/lib/inventory/delivery-table";
 import { shipmentLabel } from "@/lib/inventory/sales-invoice-display";
 import type { DeliveryRow,Rider } from "@/lib/inventory/delivery-directory";
-import { changeDelivery } from "./actions";
-import { RiderAssignment } from "./rider-assignment";
+import { DeliveryActions } from "./delivery-actions";
 
 const preferenceKey="pharmadev-delivery-columns";
 function subscribe(listener:()=>void){
@@ -23,32 +22,9 @@ function subscribe(listener:()=>void){
 const readColumns=()=>localStorage.getItem(preferenceKey);
 const serverColumns=()=>null;
 
-function DeliveryActions({row,riders}:{row:DeliveryRow;riders:Pick<Rider,"id"|"name"|"verified">[]}){
-  const [pending,start]=useTransition();
-  const [error,setError]=useState("");
-  const router=useRouter();
-  function update(status:string){
-    setError("");
-    start(async()=>{
-      try{const result=await changeDelivery({sale:row.id,status});if(result)setError(result);else router.refresh();}
-      catch{setError("Could not update this delivery.");}
-    });
-  }
-  const next=row.status==="pending"?"dispatch":row.status==="dispatched"?"picked_up":row.status==="picked_up"?"delivered":null;
-  return <div className="grid min-w-44 gap-2">
-    {(row.status==="pending"||row.status==="dispatched")&&riders.length>0&&
-      <RiderAssignment sale={row.id} reference={row.reference} riders={riders}
-        current={row.rider_id?{id:row.rider_id,name:row.rider??"Assigned rider"}:null}/>}
-    {next&&row.rider_id&&<Button size="sm" variant="outline" disabled={pending} onClick={()=>update(next)}>
-      {next==="dispatch"?"Dispatch":next==="picked_up"?"Mark picked up":"Mark delivered"}
-    </Button>}
-    {error&&<p className="max-w-56 whitespace-normal text-xs text-destructive" role="alert">{error}</p>}
-  </div>;
-}
-
 const pageSize=20;
-export default function DeliveriesTable({rows,riders=[],riderId,status,query,restricted=false}:{
-  rows:DeliveryRow[];riders?:Pick<Rider,"id"|"name"|"verified">[];riderId?:string;restricted?:boolean;status:string;query:string;
+export default function DeliveriesTable({rows,riders=[],riderId,status,query,restricted=false,canAssign=true}:{
+  rows:DeliveryRow[];riders?:Pick<Rider,"id"|"name"|"verified">[];riderId?:string;restricted?:boolean;canAssign?:boolean;status:string;query:string;
 }){
   const router=useRouter(),pathname=usePathname(),params=useSearchParams();
   const [search,setSearch]=useState(query);
@@ -72,7 +48,7 @@ export default function DeliveriesTable({rows,riders=[],riderId,status,query,res
     <Button asChild variant="outline"><a href={`/delivery/orders/export?format=xlsx&${exportParams}`}>Download Excel</a></Button>
   </>;
   return <section className="space-y-4" aria-busy={pending}>
-    {!riderId&&<Header title="Deliveries" description={restricted?"Track shipments for your sales.":"Assign riders and track customer shipments."} actions={<>
+    {!riderId&&<Header title="Deliveries" description={restricted?"Assign riders and track shipments for your sales.":"Assign riders and track customer shipments."} actions={<>
       {exportActions}
       <ActionLink href="/delivery/riders">Delivery personnel</ActionLink>
     </>}/>}
@@ -105,7 +81,7 @@ export default function DeliveriesTable({rows,riders=[],riderId,status,query,res
             {rows.slice((page-1)*pageSize,page*pageSize).map(row=><tr key={row.id} className={tableTheme.row}>
               <td className="px-4 py-3 font-semibold"><Link href={`/sales/invoices/${row.id}/receipt`} className="whitespace-nowrap underline-offset-4 hover:underline">{row.reference}</Link></td>
               {columns.map(key=><td key={key} className="px-4 py-3">{deliveryCell(row,key)}</td>)}
-              {!riderId&&<td className="px-4 py-3">{row.status!=="delivered"?<DeliveryActions key={row.rider_id??"unassigned"} row={row} riders={riders}/>:"—"}</td>}
+              {!riderId&&<td className="px-4 py-3">{row.status!=="delivered"?<DeliveryActions key={row.rider_id??"unassigned"} row={row} riders={riders} canAssign={canAssign}/>:"—"}</td>}
             </tr>)}
             {!rows.length&&<tr><td className="p-6 text-center text-muted-foreground" colSpan={columns.length+(riderId?1:2)}>No matching deliveries.</td></tr>}
           </tbody>

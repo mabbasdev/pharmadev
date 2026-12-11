@@ -10,8 +10,9 @@ export default async function Page({searchParams}:{searchParams:Promise<{q?:stri
   const params=await searchParams;
   const query=typeof params.q==="string"?params.q.slice(0,160).trim():"";
   const status=deliveryStatuses.find(value=>value===params.status)??"";
-  const [rows,riders]=await Promise.all([readDeliveries({query,status}),(seller?Promise.resolve(false):deliveryAccess("/delivery/riders")).then(allowed=>allowed?readDeliveryRoster():[])]);
+  const canAssign=await deliveryAccess("/delivery/riders");
+  const [rows,riders]=await Promise.all([readDeliveries({query,status}),canAssign?readDeliveryRoster():[]]);
   return <main className="space-y-5">
-    <DeliveriesTable restricted={seller} rows={rows} riders={riders} query={query} status={status}/>
+    <DeliveriesTable canAssign={canAssign} restricted={seller} rows={rows} riders={riders} query={query} status={status}/>
   </main>;
 }

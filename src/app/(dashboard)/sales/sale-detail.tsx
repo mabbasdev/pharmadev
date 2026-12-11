@@ -4,6 +4,7 @@ import { CalendarDays, CreditCard, FileText, Package, Store, Truck, UserRound } 
 import { readInventoryDocuments } from "@/lib/inventory/ledger";
 import { readDelivery,readItemRefunds } from "@/lib/inventory/sales";
 import { readDeliveryRoster, readSaleRiderAssignment } from "@/lib/inventory/delivery-directory";
+import { DeliveryActions } from "../delivery/delivery-actions";
 import { RiderAssignment } from "../delivery/rider-assignment";
 import { featureState,routeFeatureState } from "@/lib/features/definitions";
 import { ShipmentStatusForm } from "./shipment-status-form";
@@ -32,11 +33,16 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
   const data=await invoiceData(sale);
   const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
   const canEdit=!history&&!invoices&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded";
-  const canAssign=!seller&&!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
-    &&(sale.shipment_status==="pending"||sale.shipment_status==="dispatched")
-    &&routeFeatureState("/delivery/orders",project.policies)==="available"
+  const deliveryAvailable=routeFeatureState("/delivery/orders",project.policies)==="available";
+  const shipmentStatus=sale.shipment_status??"";
+  const canManageDelivery=!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
+    &&deliveryAvailable&&["pending","dispatched","picked_up"].includes(shipmentStatus);
+  const canAssign=canManageDelivery&&["pending","dispatched"].includes(shipmentStatus)
     &&routeFeatureState("/delivery/riders",project.policies)==="available";
-  const [riders,assignment]=canAssign?await Promise.all([readDeliveryRoster(),readSaleRiderAssignment(id)]):[[],undefined];
+  const [riders,assignment]=await Promise.all([
+    canAssign?readDeliveryRoster():[],
+    canAssign||(seller&&canManageDelivery)?readSaleRiderAssignment(id):undefined,
+  ]);
   const open=canEdit&&Number(data.balance)>0;
   const canRevise=!seller&&open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
   const money=(amount:string)=>formatCurrency(amount,sale.currency);
@@ -78,13 +84,18 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
     </section>}
     {seller&&!history&&routeFeatureState("/delivery/orders",project.policies)==="available"&&["pending","dispatched","picked_up","delivered"].includes(sale.shipment_status??"")&&<ActionLink href={`/delivery/orders?q=${encodeURIComponent(sale.reference)}`}>Track delivery</ActionLink>}
     {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
-      {canAssign&&<div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
+      {!seller&&canAssign&&<div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
         <div className="flex items-center gap-3">
           <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Truck className="size-[18px]" aria-hidden/></span>
           <div><h2 className="text-sm font-semibold">Delivery assignment</h2>
             <p className="text-sm text-muted-foreground">{assignment?assignment.name:"Awaiting rider assignment"}</p></div>
         </div>
         <RiderAssignment key={assignment?.id??"unassigned"} sale={id} reference={sale.reference} current={assignment??null} riders={riders}/>
+      </div>}
+      {seller&&canManageDelivery&&<div className="space-y-2 border-b border-border p-4">
+        <h2 className="text-sm font-semibold">Delivery</h2>
+        <DeliveryActions key={`${shipmentStatus}:${assignment?.id??""}`} canAssign={canAssign} riders={riders}
+          row={{id,reference:sale.reference,status:shipmentStatus,rider_id:assignment?.id??null,rider:assignment?.name??null}}/>
       </div>}
       {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} editable={!seller&&canEdit}/>}
       <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
