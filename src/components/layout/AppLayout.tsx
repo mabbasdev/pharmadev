@@ -6,7 +6,7 @@ import AppSidebar from "./AppSidebar";
 import AppHeader from "./AppHeader";
 import MobileSidebar from "./MobileSidebar";
 
-export type HeaderOperator = { name:string; title:string; email:string; photo:string|null };
+export type HeaderOperator = { name:string; title:string; email:string; photo:string|null; seller?:boolean };
 
 export default function AppLayout({ children, operator }: { children: React.ReactNode; operator:HeaderOperator|null }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);

@@ -1,5 +1,5 @@
 "use server";
-import { requireStaff } from "@/lib/auth/access";
+import { requireStaff,requireWorkspace } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -82,10 +82,12 @@ function refresh() {
 }
 
 export async function saveInventoryDocument(kind: keyof typeof documents, request: string, raw: unknown) {
-  const { name: issuer } = await requireStaff();
+  const {user,seller}=await requireWorkspace();
+  if(seller&&kind!=="sale")return {error:"Document access is unavailable."};
   const operation = Object.hasOwn(documents, kind) ? documents[kind] : null;
   const data = operation?.schema.safeParse(raw);
   if (!operation || !data?.success || !id.safeParse(request).success) return { error: "Check all required document fields." };
+  if(seller&&"items" in data.data&&data.data.items.some(i=>"rememberPrice" in i&&i.rememberPrice))return {error:"Only the distributor can save catalog prices."};
   try {
     if (!await access(operation.path)) return { error: "Contact your administrator for access." };
     if (kind==="dispatch") return {error:"Submit shipment requests from Stock Transfers."};
@@ -102,14 +104,20 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
     }
     const [row] = kind==="sale"
       ? (await sql.transaction([
-        sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
+        sql`SELECT set_config('pharmadev.invoice_issuer',${user.name},true),set_config('pharmadev.document_operator',${user.id},true)`,
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${request}::text,1))`,
+        ...(seller ? [
+          sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${request},true)`,
+          ...("previousPayments" in data.data ? (data.data.previousPayments??[]).map(payment=>
+            sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${payment.saleId})`) : []),
+        ] : []),
         sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`,
-      ]))[1]
+      ])).at(-1)!
       : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(payload)}::jsonb)::text AS result`;
     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
     refresh();
-    return { posted };
+    return { posted:seller?{...posted,cost:null,profit:null}:posted };
   } catch (error) {
     const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
     const uncertain = !/^[0-9A-Z]{5}$/.test(code) || code.startsWith("08") || code==="40003";
@@ -135,7 +143,7 @@ export async function saveInventoryEntity(kind: keyof typeof entities, key: stri
 }
 
 export async function quoteSale(raw: unknown) {
-  await requireStaff();
+  const {seller}=await requireWorkspace();
   const data = cart.safeParse(raw);
   if (!data.success) return { error: "Select an active warehouse and at least one valid cart line." };
   try {
@@ -144,7 +152,8 @@ export async function quoteSale(raw: unknown) {
     if (data.data.customerId && !await access("/customers/all")) return {error:"Customer access is unavailable."};
     const [row] = await sql`SELECT quote_inventory_sale(d.id,${data.data.warehouseId},${JSON.stringify(data.data)}::jsonb)::text AS quote
       FROM distributors d WHERE d.code=${distributor}`;
-    return { quote: JSON.parse(row.quote) as SaleQuote };
+    const quote=JSON.parse(row.quote) as SaleQuote;
+    return {quote:seller?{...quote,cost:null,profit:null}:quote};
   } catch (error) { return { error: message(error) }; }
 }
 

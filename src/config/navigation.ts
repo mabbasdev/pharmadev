@@ -110,6 +110,7 @@ export const navigation: NavItem[] = [
       { title: "Goods Received", href: "/purchases/goods-received", icon: PackageCheck },
     ],
   },
+  { title:"Sellers",href:"/sellers",icon:UserCog },
   {
     title: "Customers",
     href: "/customers",

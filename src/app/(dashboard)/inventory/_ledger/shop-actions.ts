@@ -1,5 +1,5 @@
 "use server";
-import { requireStaff } from "@/lib/auth/access";
+import { requireStaff,requireWorkspace } from "@/lib/auth/access";
 import { revalidatePath } from "next/cache";
 import { readOutstandingSales } from "@/lib/inventory/shop";
 import { z } from "zod";
@@ -119,7 +119,7 @@ export async function savePOSGroup(raw:unknown){
 }
 const payment=z.object({id,saleId:id,customerId:id.optional(),amount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/),method:z.enum(["cash","card","mobile"])});
 export async function outstandingSales(customerId: string) {
-  await requireStaff();
+  await requireWorkspace();
   if (!id.safeParse(customerId).success) return { error: "Select a saved customer." };
   try {
     if (!await allowed("/sales/pos") || !await allowed("/customers/all")) return { error: "Customer balance access is unavailable." };
@@ -128,7 +128,7 @@ export async function outstandingSales(customerId: string) {
 }
 
 export async function addPOSPayment(raw:unknown){
-  await requireStaff();
+  const {user,seller}=await requireWorkspace();
   const {data,success}=payment.safeParse(raw);
   if(!success)return {error:"Enter a valid payment amount and method."};
   try{
@@ -137,7 +137,10 @@ export async function addPOSPayment(raw:unknown){
       : await allowed("/sales/invoices") || await allowed("/sales/all");
     if (!permitted) return { error: "Sales access is unavailable." };
     const {sql,distributor}=developmentConnection();
-    await sql`SELECT record_pos_payment(${distributor},${data.id},${data.saleId},${data.amount},${data.method},${data.customerId??null}::uuid)`;
+    await sql.transaction([
+      ...(seller?[sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${data.saleId})`]:[]),
+      sql`SELECT record_pos_payment(${distributor},${data.id},${data.saleId},${data.amount},${data.method},${data.customerId??null}::uuid)`,
+    ]);
     refresh();return {id:data.id};
   }catch(e){return {error:resultError(e)};}
 }

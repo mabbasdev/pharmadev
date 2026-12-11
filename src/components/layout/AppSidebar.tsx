@@ -2,7 +2,8 @@
 import { SignOutButton } from "@/components/layout/SignOutButton";
 
 import { PanelLeftClose } from "lucide-react";
-import { availableNavigation, routeFeatureState } from "@/lib/features/definitions";
+import { sellerRoute } from "@/lib/auth/seller-routes";
+import { availableNavigation } from "@/lib/features/definitions";
 
 import { useProjectSettings } from "@/components/providers/ProjectSettings";
 import { useState, useEffect } from "react";
@@ -128,7 +129,7 @@ export default function AppSidebar({onCollapse,overlay,operator}: {onCollapse:()
 
       {/* Navigation */}
       <nav className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1 scrollbar-thin">
-        {availableNavigation(navigation, policies).map((item) => (
+        {availableNavigation(navigation, policies).filter(item=>!operator?.seller||sellerRoute(item.href)).map(item=>operator?.seller?{...item,children:item.children?.filter(child=>sellerRoute(child.href))}:item).map((item) => (
           <SidebarNavItem
             key={item.href}
             item={item}
@@ -140,7 +141,7 @@ export default function AppSidebar({onCollapse,overlay,operator}: {onCollapse:()
 
       <div className="shrink-0 border-t border-white/10 p-3">
         <div className="flex items-center gap-1.5 rounded-xl bg-white/5 p-1.5">
-          <Link href="/settings/profile" className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 hover:bg-white/10 transition-colors">
+          <Link href={operator?.seller?"/seller-profile":"/settings/profile"} className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 hover:bg-white/10 transition-colors">
             <Image src={operator?.photo ?? "/img/avatar/default.jpg"} alt="" unoptimized width={36} height={36}
               className="size-9 shrink-0 rounded-full object-cover ring-1 ring-white/15"/>
             <span className="min-w-0 flex-1">

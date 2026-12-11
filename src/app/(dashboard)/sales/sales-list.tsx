@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
-import { Columns3, Download, Eye, FileText } from "lucide-react";
+import { Columns3, Eye, FileText } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { SearchInput } from "@/components/ui/search-input";
 import Link from "@/components/ui/feature-link";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -23,12 +24,13 @@ import { saveSaleColumns } from "./sales-actions";
 const statuses = ["Paid","Partial","Unpaid","Partially refunded","Refunded","Revised"];
 const currencyFields=new Set<SaleColumn>(["net","tax","total","paid","balance"]);
 
-export function SalesList({rows,invoices,history=false,hidden:initialHidden,query,status,page,more}: {
-  rows:InventoryDocument[];invoices:boolean;history?:boolean;hidden:SaleColumn[];query:string;status:string;page:number;more:boolean;
+export function SalesList({rows,invoices,history=false,hidden:initialHidden,query,status,page,more,seller,sellers,restricted}: {
+  rows:InventoryDocument[];invoices:boolean;history?:boolean;hidden:SaleColumn[];query:string;status:string;page:number;more:boolean;seller:string;restricted?:boolean;sellers:{id:string;name:string}[];
 }) {
   const router=useRouter();
   const [text,setText]=useState(query);
   const [hidden,setHidden]=useState(initialHidden);
+  const [selected,setSelected]=useState<string[]>([]);
   const [feedback,setFeedback]=useState("");
   const [pending,start]=useTransition();
   const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
@@ -39,24 +41,32 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
       const params=new URLSearchParams();
       if(next)params.set("q",next);
       if(status)params.set("status",status);
+      if(seller)params.set("seller",seller);
       router.replace(params.size?`${path}?${params}`:path,{scroll:false});
     },250);
     return ()=>window.clearTimeout(task);
-  },[text,query,path,status,router]);
-  function url(next:{query?:string;status?:string;page?:number}) {
+  },[text,query,path,status,seller,router]);
+  function url(next:{query?:string;status?:string;page?:number;seller?:string}) {
     const params=new URLSearchParams();
     const q=next.query??query,s=next.status??status,p=next.page??1;
     if(q)params.set("q",q);
     if(s&&s!=="all")params.set("status",s);
+    const person=next.seller??seller;
+    if(person&&person!=="all")params.set("seller",person);
     if(p>1)params.set("page",String(p));
     return params.size?`${path}?${params}`:path;
   }
   const visible=(Object.keys(saleColumns) as SaleColumn[]).filter(key=>!hidden.includes(key));
+  const selectedOnPage=rows.filter(row=>selected.includes(row.id)).map(row=>row.id);
+  const exportQuery=new URLSearchParams({q:query,status,columns:visible.join(",")});
+  if(seller)exportQuery.set("seller",seller);
+  if(history)exportQuery.set("history","1");
+  if(selectedOnPage.length)exportQuery.set("ids",selectedOnPage.join(","));
   function cell(row:InventoryDocument,key:SaleColumn) {
     if(currencyFields.has(key))return formatCurrency(String(key==="net"?row.subtotal??row.net??0:row[key]??0),row.currency);
     switch(key){
       case "posted_at":return formatDateTime(row.posted_at);
-      case "customer":return row.customer_id?<Link className="text-primary hover:underline" href={`/customers/all/${row.customer_id}`}>{row.customer||"Customer"}</Link>:row.customer||"Walk-in";
+      case "customer":return row.customer_id&&!restricted?<Link className="text-primary hover:underline" href={`/customers/all/${row.customer_id}`}>{row.customer||"Customer"}</Link>:row.customer||"Walk-in";
       case "payment_status":return <SaleStatus status={row.payment_status}/>;
       case "shipment_status":return shipmentLabels[row.shipment_status as keyof typeof shipmentLabels]??"—";
       case "payment":return <span className="capitalize">{row.payment||"—"}</span>;
@@ -65,14 +75,16 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
   }
   return <main className="space-y-5">
     <Header title={history?"Sales History":invoices?"Invoices":"All Sales"} description={history?"Review posted and archived sales, invoices and refunds.":invoices?"Find, view and print sales invoices.":"Review orders, payments and refunds."}
-      actions={!invoices&&!history?<ExportButtons path="/sales/all/export" query={new URLSearchParams({q:query,status,columns:visible.join(",")}).toString()}/>:invoices&&<Button variant="outline" asChild><Link href="/sales/invoices/export" download><Download/>Export All</Link></Button>}/>
-    <div className="grid gap-2 rounded-xl border bg-card p-3 md:grid-cols-[1fr_auto_auto]">
+      actions={<div className="flex flex-wrap items-center gap-2">{selectedOnPage.length>0&&<Button variant="ghost" onClick={()=>setSelected([])}>Clear {selectedOnPage.length} selected</Button>}<ExportButtons path={invoices?"/sales/invoices/export":"/sales/all/export"} query={exportQuery.toString()}/></div>}/>
+    <div className="grid gap-2 rounded-xl border bg-card p-3 md:grid-cols-[1fr_auto_auto_auto]">
       <div className="min-w-0">
-        <SearchInput aria-label={invoices?"Search invoices":"Search sales"} value={text} onChange={event=>setText(event.target.value)}
+        <SearchInput aria-label={invoices?"Search invoices":"Search sales"} value={text} onChange={event=>{setSelected([]);setText(event.target.value);}}
           placeholder="Search invoice, customer or warehouse" maxLength={160} className="min-w-0"/>
       </div>
-      <CatalogSelect label="Payment status" value={status||"all"} onChange={value=>router.push(url({status:value,query:text.trim()}))}
+      <CatalogSelect label="Payment status" value={status||"all"} onChange={value=>{setSelected([]);router.push(url({status:value,query:text.trim()}));}}
         items={[{value:"all",label:"All payment statuses"},...statuses.map(value=>({value,label:value}))]}/>
+      {sellers.length>0&&<CatalogSelect label="Seller" value={seller||"all"} onChange={value=>{setSelected([]);router.push(url({seller:value}));}}
+        items={[{value:"all",label:"All sellers"},...sellers.map(s=>({value:s.id,label:s.name}))]}/>}
       {!invoices&&!history&&<DropdownMenu>
         <DropdownMenuTrigger asChild><Button variant="outline" className="border-border bg-background text-foreground hover:bg-muted dark:text-foreground" aria-label="Sales columns"><Columns3/>Columns</Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className={`${popupSurface} ${motion.popup} min-w-56`}>
@@ -110,8 +122,9 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
       </div>
       {!rows.length&&<p className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">No invoices found.</p>}
     </> :
-      <LedgerTable title="Sales" columns={["Invoice",...visible.map(key=>saleColumns[key]),...(history?["Record"]:["Actions"])]}
+      <LedgerTable title="Sales" columns={["Select","Invoice",...visible.map(key=>saleColumns[key]),...(history?["Record"]:["Actions"])]}
         rows={rows.map(row=>[
+          <Checkbox key="selection" aria-label={`Select ${row.reference}`} checked={selected.includes(row.id)} onCheckedChange={checked=>setSelected(current=>checked?[...current,row.id]:current.filter(id=>id!==row.id))}/>,
           <Link key="invoice" href={`${path}/${row.id}`} className="font-semibold text-primary underline-offset-4 hover:underline">{row.reference}</Link>,
           ...visible.map(key=>cell(row,key)),
           history ? (row.archived_at?"Archived":"Active") : <SaleActionsMenu key="actions" id={row.id} invoice={row.reference} paid={row.paid} status={row.payment_status} archived={!!row.archived_at}/>,

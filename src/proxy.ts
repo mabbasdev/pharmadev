@@ -1,3 +1,4 @@
+import { sellerRoute } from "@/lib/auth/seller-routes";
 import { NextResponse, type NextRequest } from "next/server";
 import { featureState, routeFeatureFor } from "@/lib/features/definitions";
 import { readProjectSettings } from "@/lib/features/settings";
@@ -53,6 +54,8 @@ export async function proxy(request: NextRequest) {
     if (access?.role === "staff") login.searchParams.set("denied", "1");
     return NextResponse.redirect(login, { headers: privateHeaders });
   }
+
+  if (access?.seller && !sellerRoute(path)) return lostPage(request);
 
   const feature = routeFeatureFor(path);
   if (!feature) return NextResponse.next({ headers: privateHeaders });

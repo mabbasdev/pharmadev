@@ -1,4 +1,6 @@
 import "server-only";
+import { businessZone,type TimeRange } from "@/lib/business-period";
+import { currentAccess,sellerScope } from "@/lib/auth/access";
 import { developmentConnection } from "@/lib/db/development";
 import type { Batch, InventoryDocument, Layer, Movement, OrderTemplate, Warehouse } from "./ledger-types";
 
@@ -24,18 +26,20 @@ export async function readBatches(id?: string,connection=developmentConnection()
     SELECT b.id, b.medicine_id, m.name AS medicine, m.sku, b.lot_number,b.expires_on::text,b.expires_time::text,b.expiry_cutoff::text,b.selling_price::text,
            coalesce(b.selling_price,m.selling_price)::text AS effective_price, b.held,b.notes,b.updated_at::text AS version,
            coalesce(p.physical,0)::text AS physical, coalesce(p.saleable,0)::text AS saleable, coalesce(t.in_transit,0)::text AS in_transit,
+           ARRAY(SELECT DISTINCT name FROM unnest(coalesce(p.names,ARRAY[]::text[])||coalesce(t.names,ARRAY[]::text[])) AS x(name) ORDER BY name) AS warehouse_names,
            coalesce(c.received,0)::text AS received, c.cost_min::text, c.cost_max::text
     FROM inventory_batches b JOIN distributors d ON d.id=b.distributor_id
     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
-    LEFT JOIN LATERAL (SELECT sum(s.quantity) AS physical,
+    LEFT JOIN LATERAL (SELECT sum(s.quantity) AS physical,array_agg(DISTINCT w.name) FILTER(WHERE s.quantity>0) AS names,
              sum(s.quantity) FILTER (WHERE m.status='active' AND m.archived_at IS NULL AND NOT b.held AND b.expiry_cutoff > now() AND w.active) AS saleable
       FROM inventory_layer_balances s JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(s.distributor_id,s.layer_id)
       JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id) WHERE l.distributor_id=d.id AND l.batch_id=b.id AND (${warehouse??null}::uuid IS NULL OR s.warehouse_id=${warehouse??null}::uuid)) p ON true
     LEFT JOIN LATERAL (SELECT sum(l.quantity_received) AS received,min(l.unit_cost) AS cost_min,max(l.unit_cost) AS cost_max
       FROM inventory_cost_layers l WHERE l.distributor_id=d.id AND l.batch_id=b.id) c ON true
-    LEFT JOIN LATERAL (SELECT sum(-g.quantity_delta) AS in_transit
+    LEFT JOIN LATERAL (SELECT sum(-g.quantity_delta) AS in_transit,array_agg(DISTINCT w.name) AS names
       FROM inventory_documents a JOIN inventory_ledger g ON (g.distributor_id,g.document_id)=(a.distributor_id,a.id)
       JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
+      JOIN warehouses w ON (w.distributor_id,w.id)=(a.distributor_id,a.destination_id)
       WHERE a.distributor_id=d.id AND a.kind='dispatch' AND l.batch_id=b.id AND (${warehouse??null}::uuid IS NULL OR a.destination_id=${warehouse??null}::uuid) AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id)) t ON true
     WHERE d.code=${distributor} AND NOT b.unbatched AND (${id ?? null}::uuid IS NULL OR b.id=${id ?? null}::uuid)
     ORDER BY b.expiry_cutoff,m.name,b.lot_number
@@ -62,11 +66,16 @@ export async function readLayers(batchId?: string) {
   ` as Layer[];
 }
 
-export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean; limit?:number }) {
+export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean; limit?:number; seller?:string; ids?:string[]; range?:TimeRange }) {
   const { sql, distributor } = developmentConnection();
+  const scope=kind==="sale"?await sellerScope():null;
+  const viewer=kind==="sale"?(await currentAccess())?.user.id:null;
+  const seller=scope??filters?.seller??null;
   return await sql`
     SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,coalesce(nullif(a.details->>'vendorName',''),supplier.name) AS supplier,nullif(a.details->>'customer','') AS customer,
       a.details->>'customerId' AS customer_id,
+      CASE WHEN a.kind='sale' THEN coalesce(a.operator_name,number.sales_snapshot->>'issuer',operator.name,'Unassigned')
+        ||CASE WHEN a.operator_user_id=${viewer} AND ${scope}::text IS NULL THEN ' (You)' ELSE '' END END AS seller_name,
       (SELECT sum((l->>'unitPrice')::numeric*(l->>'quantity')::numeric)::text FROM jsonb_array_elements(CASE WHEN a.kind='sale' AND jsonb_typeof(a.result->'lines')='array' THEN a.result->'lines' ELSE '[]'::jsonb END) l) AS subtotal,
       movement.units::text,returned.units::text AS units_returned,(movement.units-returned.units)::text AS net_units,
       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
@@ -86,6 +95,7 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
     LEFT JOIN warehouses v ON (v.distributor_id,v.id)=(a.distributor_id,a.destination_id)
     LEFT JOIN pos_adjusted_accounts account ON (account.distributor_id,account.id)=(a.distributor_id,a.id)
     LEFT JOIN sale_invoice_numbers number ON number.sale_id=a.id
+    LEFT JOIN pharmadev_auth_user operator ON operator.id=a.operator_user_id
     LEFT JOIN sale_reversals reversal ON reversal.sale_id=a.id
     LEFT JOIN sale_revisions revision ON revision.old_sale_id=a.id
     LEFT JOIN sale_revisions prior ON prior.replacement_id=a.id
@@ -100,9 +110,13 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
     LEFT JOIN suppliers supplier ON supplier.distributor_id=a.distributor_id AND supplier.id=(a.details->>'supplierId')::uuid
     WHERE d.code=${distributor} AND (${kind ?? null}::text IS NULL OR a.kind=${kind ?? null})
       AND (${id ?? null}::uuid IS NULL OR a.id=${id ?? null}::uuid)
+      AND (${seller}::text IS NULL OR a.operator_user_id=${seller})
+      AND (${filters?.ids??null}::uuid[] IS NULL OR a.id=ANY(${filters?.ids??null}::uuid[]))
+      AND (${filters?.range?.from??null}::date IS NULL OR a.posted_at >= (${filters?.range?.from??null}::date::timestamp AT TIME ZONE ${businessZone}))
+      AND (${filters?.range?.to??null}::date IS NULL OR a.posted_at < ((${filters?.range?.to??null}::date+1)::timestamp AT TIME ZONE ${businessZone}))
       AND (number.archived_at IS NULL OR ${!!filters?.history} OR ${id ?? null}::uuid IS NOT NULL)
       AND (${filters?.status ?? ""}='' OR status.label=${filters?.status ?? ""})
-      AND (${filters?.query ?? ""}='' OR strpos(lower(concat_ws(' ',number.invoice_number,a.reference,a.details->>'customer',supplier.name,a.details->>'vendorName',a.details->>'supplierReference',w.name,w.code)),lower(${filters?.query ?? ""}))>0)
+      AND (${filters?.query ?? ""}='' OR strpos(lower(concat_ws(' ',number.invoice_number,a.reference,a.details->>'customer',supplier.name,a.details->>'vendorName',a.details->>'supplierReference',w.name,w.code,a.operator_name,number.sales_snapshot->>'issuer',operator.name)),lower(${filters?.query ?? ""}))>0)
     ORDER BY a.posted_at DESC,a.id DESC LIMIT ${filters?.limit??51} OFFSET ${offset}
   ` as InventoryDocument[];
 }
@@ -133,6 +147,7 @@ export async function readMovements(target: { batch?: string; document?: string;
     FROM inventory_ledger g JOIN distributors d ON d.id=g.distributor_id
     JOIN inventory_documents a ON (a.distributor_id,a.id)=(g.distributor_id,g.document_id)
     LEFT JOIN sale_invoice_numbers number ON number.sale_id=a.id
+    LEFT JOIN pharmadev_auth_user operator ON operator.id=a.operator_user_id
     JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
     JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)

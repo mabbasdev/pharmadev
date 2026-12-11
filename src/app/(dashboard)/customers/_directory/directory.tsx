@@ -1,15 +1,16 @@
 "use client";
 import { useRef,useState,useTransition,type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Eye,Plus,Users } from "lucide-react";
+import { Ellipsis,ExternalLink,Eye,Pencil,Plus,Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "@/components/ui/dialog";
-import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
+import { DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { CatalogSelect,popupItem,popupSurface } from "../../inventory/medicines/catalog-fields";
 import { mapsDirections } from "@/lib/inventory/delivery";
 import { CustomerQuickView } from "./customer-quick-view";
 import Link from "@/components/ui/feature-link";
-import { Header,Field,inputStyle,LedgerTable,ActionLink } from "../../inventory/_ledger/ui";
+import { Header,Field,inputStyle,LedgerTable,ActionLink,tableTheme } from "../../inventory/_ledger/ui";
 import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
 import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
 
@@ -32,9 +33,17 @@ export function CustomerDirectory({customers}:{customers:POSCustomer[]}){
     <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
       rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",c.license_number||"—",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
-        <div key={c.id} className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={()=>setQuickView(c)}><Eye className="size-4"/>Quick view</Button>
-          {!c.archived_at&&<Button size="sm" variant="outline" asChild><Link href={`/customers/all/${c.id}/edit`}>Edit</Link></Button>}
+        <div key={c.id} className="flex items-center gap-1">
+          <Button size="icon" variant="ghost" title="Quick view" aria-label={`Quick view ${c.name}`} onClick={()=>setQuickView(c)}><Eye className="size-4"/></Button>
+          {!c.archived_at&&<Button size="icon" variant="ghost" asChild><Link title="Edit" aria-label={`Edit ${c.name}`} href={`/customers/all/${c.id}/edit`}><Pencil className="size-4"/></Link></Button>}
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className={tableTheme.trigger} aria-label={`More actions for ${c.name}`}><Ellipsis/></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className={popupSurface}>
+              <DropdownMenuItem asChild className={popupItem}><Link href={`/customers/all/${c.id}`}><ExternalLink/>Open customer profile</Link></DropdownMenuItem>
+              <DropdownMenuItem className={popupItem} onSelect={()=>setQuickView(c)}><Eye/>Quick view</DropdownMenuItem>
+              {!c.archived_at&&<DropdownMenuItem asChild className={popupItem}><Link href={`/customers/all/${c.id}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>])}/>
     <CustomerQuickView customer={quickView} onClose={()=>setQuickView(null)}/>
   </main>;

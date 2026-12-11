@@ -1,3 +1,4 @@
+import { reviewDownload } from "../../../reports/review-download";
 import { workspaceConfigured } from "@/lib/db/development";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
@@ -8,9 +9,10 @@ function csv(value:string|null) {
   return '"' + (/^[\s]*[=+@-]/.test(text)?"'":"") + text.replaceAll('"','""') + '"';
 }
 
-export async function GET() {
+export async function GET(request:Request) {
   if(!workspaceConfigured()||routeFeatureState("/sales/invoices",(await readFeatureSettings()).policies)!=="available")
     return new Response("Not found",{status:404});
+  if(new URL(request.url).searchParams.has("format"))return reviewDownload(request,"sales", "/sales/invoices");
   const encoder=new TextEncoder();
   let offset=0;
   const stream=new ReadableStream<Uint8Array>({

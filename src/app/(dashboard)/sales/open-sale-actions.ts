@@ -18,7 +18,7 @@ function refreshSale() {
   for(const path of ["/sales","/inventory","/reports","/customers","/dashboard"])revalidatePath(path,"layout");
 }
 export async function reviseSale(raw:unknown) {
-  const { name: issuer } = await requireStaff();
+  const {id:operator,name:issuer} = await requireStaff();
   const parsed=revision.safeParse(raw);
   if(!parsed.success)return {error:"Check the reason, rates and quantities. Each medicine can appear once."};
   if(!await allowed("/sales/all"))return {error:"Contact your administrator for access."};
@@ -26,7 +26,12 @@ export async function reviseSale(raw:unknown) {
   const {sql,distributor}=developmentConnection();
   try{
     await sql.transaction([
-      sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
+      sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true),
+        set_config('pharmadev.document_operator',${operator},true),set_config('pharmadev.replacement_id',${replacement},true),
+        set_config('pharmadev.replacement_operator',coalesce(i.operator_user_id,''),true),
+        set_config('pharmadev.replacement_operator_name',coalesce(i.operator_name,n.sales_snapshot->>'issuer',''),true)
+        FROM inventory_documents i JOIN distributors d ON d.id=i.distributor_id
+        JOIN sale_invoice_numbers n ON n.sale_id=i.id WHERE d.code=${distributor} AND i.id=${id}`,
       sql`SELECT revise_open_sale(${distributor},${id},${replacement},${credit},${reason},${balance}::numeric,${JSON.stringify(quote)}::jsonb)`,
     ]);
     refreshSale();

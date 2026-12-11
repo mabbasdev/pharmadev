@@ -64,8 +64,8 @@ const categoryColors: Record<string, string> = {
   Vitamins: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
 };
 
-export default function POSClient({ products, warehouses, quantities,customers,groups,canCreateCustomer }: {
-  customers:POSCustomer[];groups:CustomerGroup[];canCreateCustomer:boolean;
+export default function POSClient({ products, warehouses, quantities,customers,groups,canCreateCustomer,canSavePrice }: {
+  customers:POSCustomer[];groups:CustomerGroup[];canCreateCustomer:boolean;canSavePrice:boolean;
   products: (PosMedicine & { threshold: number })[];
   warehouses: { id: string; name: string }[];
   quantities: { medicine_id: string; warehouse_id: string; quantity: number }[];
@@ -562,11 +562,11 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                             if(/^\d{0,10}(\.\d{0,4})?$/.test(value))setCart(items=>items.map(i=>i.id===item.id?{...i,unitPrice:value,rememberPrice:!!value&&i.rememberPrice}:i));
                           }}/>
                       </label>
-                      <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                      {canSavePrice&&<label className="flex items-start gap-2 text-xs text-muted-foreground">
                         <Checkbox checked={item.rememberPrice??false} disabled={!item.unitPrice}
                           onCheckedChange={checked=>setCart(items=>items.map(i=>i.id===item.id?{...i,rememberPrice:checked===true}:i))}/>
                         Save for allocated lots or the catalog if untracked stock is used
-                      </label>
+                      </label>}
                     </div>
 
                     {/* Quantity & Price Row */}

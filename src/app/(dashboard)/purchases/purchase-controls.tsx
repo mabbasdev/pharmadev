@@ -75,7 +75,7 @@ export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore}
     </DropdownMenuContent>
   </DropdownMenu>{deleting&&draft&&<DraftDelete targets={[draft]} onClose={()=>setDeleting(false)}/>}</>;
 }
-export function PurchaseColumnsTable({columns,rows,selection,query,defaults=columns,title="Purchases",preference="pharmadev_purchase_columns",preferencePath="/purchases",drafts,required=[]}:{required?:string[];drafts?:(Draft|null)[];title?:string;preference?:string;preferencePath?:string;defaults?:string[];columns:string[];rows:ReactNode[][];selection:string;query:string}){
+export function PurchaseColumnsTable({columns,rows,selection,query,defaults=columns,title="Purchases",preference="pharmadev_purchase_columns",preferencePath="/purchases",drafts,required=[],toolbar}:{toolbar?:ReactNode;required?:string[];drafts?:(Draft|null)[];title?:string;preference?:string;preferencePath?:string;defaults?:string[];columns:string[];rows:ReactNode[][];selection:string;query:string}){
   const router=useRouter();
   const [draftIds,setDraftIds]=useState<string[]>([]);
   const [deleting,setDeleting]=useState(false);
@@ -85,7 +85,8 @@ export function PurchaseColumnsTable({columns,rows,selection,query,defaults=colu
   const keys=selection?selection.split(","):defaults;
   const selected=columns.map((column,index)=>({column,index})).filter(({column,index})=>index===0||column==="Actions"||required.includes(column)||keys.includes(column));
   return <div className="space-y-3">
-    <div className="flex flex-wrap items-center justify-end gap-3">
+    <div className={cn("flex flex-wrap items-center justify-end gap-3",toolbar&&"rounded-xl border bg-card p-3")}>
+      {toolbar}
       {eligible.length>0&&<label className="mr-auto flex items-center gap-2 text-sm"><Checkbox checked={selectedDrafts.length===eligible.length?true:selectedDrafts.length?"indeterminate":false}
         onCheckedChange={checked=>setDraftIds(checked?eligible.map(d=>d.id):[])}/> Select all eligible drafts</label>}
       {selectedDrafts.length>0&&<Button type="button" variant="outline" className="text-destructive" disabled={selectedDrafts.length>100} onClick={()=>setDeleting(true)}><Trash2/>Delete selected ({selectedDrafts.length})</Button>}

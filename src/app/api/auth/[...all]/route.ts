@@ -77,8 +77,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ all
     const signedIn = await result.json() as { token?: string };
     const { sql } = developmentConnection();
     const [session] = await sql`
-      SELECT s.id,a.role,a.revoked_at,a.reason,settings.reason AS client_reason
+      SELECT s.id,a.role,coalesce(a.revoked_at,seller.archived_at) AS revoked_at,a.reason,settings.reason AS client_reason
       FROM pharmadev_auth_session s JOIN pharmadev_access_account a ON a.user_id=s."userId"
+      LEFT JOIN pharmadev_sellers seller ON seller.user_id=a.user_id
       CROSS JOIN pharmadev_client_access settings WHERE s.token=${signedIn.token ?? ""} AND settings.singleton`;
     if (!session || session.role !== (admin ? "admin" : "staff") || session.revoked_at) {
       await sql`DELETE FROM pharmadev_auth_session WHERE token=${signedIn.token ?? ""}`;

@@ -1,3 +1,4 @@
+import { requireWorkspace } from "@/lib/auth/access";
 import { notFound } from "next/navigation";
 import { CalendarDays, CreditCard, FileText, Package, Store, Truck, UserRound } from "lucide-react";
 import { readInventoryDocuments } from "@/lib/inventory/ledger";
@@ -20,23 +21,24 @@ import { SaleActionsMenu } from "./sale-actions-menu";
 import styles from "./receipt.module.css";
 
 export async function SaleDetail({id,invoices,history=false}: {id:string;invoices:boolean;history?:boolean}) {
+  const {seller}=await requireWorkspace();
   const project=await requireInventoryProject(id);
-  const dispatchEnabled=featureState("rider_dispatch",project.policies)==="available";
-  const [rows,payments,delivery,refunds]=await Promise.all([
-    readInventoryDocuments("sale",id),readSalePayments(id),dispatchEnabled?readDelivery(id):null,readItemRefunds({saleId:id}),
-  ]);
-  const sale=rows[0];
+  const dispatchEnabled=!seller&&featureState("rider_dispatch",project.policies)==="available";
+  const [sale]=await readInventoryDocuments("sale",id);
   if(!sale)notFound();
+  const [payments,delivery,refunds]=await Promise.all([
+    readSalePayments(id),dispatchEnabled?readDelivery(id):null,readItemRefunds({saleId:id}),
+  ]);
   const data=await invoiceData(sale);
   const path=history?"/sales/history":invoices?"/sales/invoices":"/sales/all";
   const canEdit=!history&&!invoices&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded";
-  const canAssign=!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
+  const canAssign=!seller&&!history&&!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"
     &&(sale.shipment_status==="pending"||sale.shipment_status==="dispatched")
     &&routeFeatureState("/delivery/orders",project.policies)==="available"
     &&routeFeatureState("/delivery/riders",project.policies)==="available";
   const [riders,assignment]=canAssign?await Promise.all([readDeliveryRoster(),readSaleRiderAssignment(id)]):[[],undefined];
   const open=canEdit&&Number(data.balance)>0;
-  const canRevise=open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
+  const canRevise=!seller&&open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
   const money=(amount:string)=>formatCurrency(amount,sale.currency);
   return <main className="max-w-5xl space-y-5">
     <Header title={invoices?sale.reference:`Sale ${sale.reference}`}
@@ -49,7 +51,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
       <div className="flex flex-wrap items-center gap-2"><SaleStatus status={sale.payment_status}/>
         <span className="rounded-full border bg-muted px-2.5 py-1 text-xs">{sale.archived_at?"Archived":sale.reversal_reason?"Reversed":"Sale completed"}</span></div>
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
-        {([{label:"Invoice",value:sale.reference,icon:FileText},{label:"Payment method",value:data.payment||"—",icon:CreditCard},
+        {([{label:"Invoice",value:sale.reference,icon:FileText},{label:"Issued by",value:data.issuer||"—",icon:UserRound},{label:"Payment method",value:data.payment||"—",icon:CreditCard},
           {label:"Customer",value:data.customer,icon:UserRound},{label:"Units sold",value:sale.units,icon:Package},{label:"Units returned",value:sale.units_returned??"0",icon:Package},{label:"Net units",value:sale.net_units??sale.units,icon:Package},
           {label:"Date",value:formatDateTime(sale.posted_at),icon:CalendarDays},{label:"Warehouse",value:sale.warehouse,icon:Store}]).map(({label,value,icon:Icon})=>
             <div key={label} className="flex flex-wrap items-center gap-2"><Icon className="size-4 text-primary"/>
@@ -80,7 +82,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
         </div>
         <RiderAssignment key={assignment?.id??"unassigned"} sale={id} reference={sale.reference} current={assignment??null} riders={riders}/>
       </div>}
-      {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} editable={canEdit}/>}
+      {sale.shipment_status&&<ShipmentStatusForm key={sale.shipment_status} id={id} status={sale.shipment_status} editable={!seller&&canEdit}/>}
       <div className="[&>section]:rounded-none [&>section]:border-0 [&>section]:border-t">
         {!history&&delivery?.hasCustomer&&<DispatchCard id={id} location={delivery.location}
       canDispatch={!sale.archived_at&&!sale.reversal_reason&&sale.payment_status!=="Refunded"&&sale.shipment_status==="pending"}/>}

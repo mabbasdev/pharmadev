@@ -90,6 +90,8 @@ const breadcrumbMap: Record<string, string> = {
   invoice: "Invoice",
   security: "Security",
   appearance: "Appearance",
+  sellers: "Sellers",
+  "seller-profile": "My Profile",
   help: "Help & Support",
 };
 
@@ -99,9 +101,9 @@ export default function AppHeader({ operator, onMobileMenuToggle, collapsed, onP
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   const access = useFeatureAccess();
-  const notifications = access("/notifications");
-  const profile = access("/settings/profile");
-  const userMenuVisible = ["/settings/profile", "/settings/general", "/settings/payment", "/help", "/login"].some((path) => access(path) !== "hidden");
+  const notifications = operator?.seller ? "hidden" : access("/notifications");
+  const profile = operator?.seller ? "available" : access("/settings/profile");
+  const userMenuVisible = operator?.seller || ["/settings/profile", "/settings/general", "/settings/payment", "/help", "/login"].some((path) => access(path) !== "hidden");
 
   const segments = pathname.split("/").filter(Boolean);
   const breadcrumbs = segments.map((segment, index) => ({
@@ -222,14 +224,14 @@ export default function AppHeader({ operator, onMobileMenuToggle, collapsed, onP
               {/* Menu items */}
               <div className="py-2">
                 <Link
-                  href="/settings/profile"
+                  href={operator?.seller?"/seller-profile":"/settings/profile"}
                   onClick={() => setUserMenuOpen(false)}
                   className="flex items-center gap-3 px-4 py-2.5 text-sm text-foreground hover:bg-muted transition-colors"
                 >
                   <User className="h-4 w-4 text-muted-foreground" />
                   My Profile
                 </Link>
-                <Link
+                {!operator?.seller&&<><Link
                   href="/settings/general"
                   onClick={() => setUserMenuOpen(false)}
                   className="flex items-center gap-3 px-4 py-2.5 text-sm text-foreground hover:bg-muted transition-colors"
@@ -252,7 +254,7 @@ export default function AppHeader({ operator, onMobileMenuToggle, collapsed, onP
                 >
                   <HelpCircle className="h-4 w-4 text-muted-foreground" />
                   Help & Support
-                </Link>
+                </Link></>}
               </div>
 
               {/* Logout */}

@@ -195,3 +195,11 @@ Apply `db/migrations/023_invoices_settings_delivery.sql` after 022 on your exist
 4. In **Delivery**, create a rider, assign a pending delivery, then dispatch, mark picked up, and mark delivered. Delivery personnel PDFs and delivery exports use the workspace controls. Public rider links only show name, vehicle and verification and can be revoked or replaced. CNIC and license images are kept in the local-development workspace and excluded from shared pages and PDFs.
 
 Set `APP_PUBLIC_URL` to the working workspace origin for share links. Existing signed sales invoice links include the customer and delivery details printed on the invoice when available. Share them with the intended recipient.
+
+## Seller workspace
+
+Apply `db/migrations/026_seller_workspace.sql` after 025 and before starting the updated app. The distributor creates seller logins from **Sellers** and resets their passwords from **Settings → Security**. Existing workspace accounts keep distributor-level access. The existing device limit is shared across the deployment.
+
+New sales record the signed-in operator. The original seller keeps attribution when the distributor revises an invoice. Older sales without an operator ID appear as historical activity. Archiving a seller preserves sales and returns. Expiring read-only history links require the deployment’s `APP_PUBLIC_URL`.
+
+Use a staging branch to test two seller logins, both owners’ and sellers’ sales, previous-balance payments, partial refunds, invoice revisions, session revocation, branded documents, and public-link expiry or revocation before deploying.

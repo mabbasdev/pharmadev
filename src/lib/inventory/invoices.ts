@@ -23,7 +23,7 @@ export type InvoiceSettings = typeof invoiceDefaults;
 
 export const saleColumns = {
   posted_at: "Date",
-  customer: "Customer",
+  customer: "Customer", seller_name: "Seller",
   warehouse: "Warehouse",
   units: "Units sold",
   units_returned: "Units returned",

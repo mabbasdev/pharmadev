@@ -18,7 +18,8 @@ export default async function GettingStartedPage() {
       <h2 className="font-semibold">Register a client</h2>
       <ol className="list-decimal space-y-2 pl-5 text-sm">
         <li>Create a Neon project, an ImageKit account if the workspace uses images, and a hosting deployment for the client. Configure the domain and environment values from <code>client.env.example</code>. Use a unique access secret and activation key.</li>
-        <li>Run migrations 001–025 in order on a new database. For an existing patch 027 database, apply only migration 025. Run <code>db/qa/bootstrap.sql</code> to fill missing basic settings.</li>
+        <li>Run migrations 001–026 in order on a new database. If migration 025 is already applied, run only migration 026. Run <code>db/qa/bootstrap.sql</code> to fill missing basic settings.</li>
+        <li>The distributor creates seller logins from <strong>Sellers</strong> in the workspace. Use <strong>Settings → Security</strong> to reset a seller password.</li>
         <li>Set <code>PHARMADEV_ADMIN_EMAIL</code> in the environment. Run the admin SQL generator below, then execute its output in the client’s database.</li>
         <li>Open the private activation link <code>/access/activate#YOUR_ACTIVATION_KEY</code> and sign in. In local development, the exact <code>/superAdmin</code> route shows the activation link before sign-in. You have ten minutes after activation to sign in.</li>
         <li>Open <Link href="/superAdmin#configuration" className="text-primary underline">Configuration</Link>, register the legal distributor name, and select its currency. The form initializes the required workspace settings.</li>

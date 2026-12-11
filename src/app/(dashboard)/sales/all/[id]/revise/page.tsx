@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/access";
 import { notFound } from "next/navigation";
 import { developmentConnection } from "@/lib/db/development";
 import { readCurrentMedicines } from "@/lib/inventory/catalog";
@@ -6,6 +7,7 @@ import { ActionLink,Header } from "../../../../inventory/_ledger/ui";
 import { RevisionForm,type RevisionLine } from "./revision-form";
 
 export default async function Page({params}:{params:Promise<{id:string}>}) {
+  await requireStaff();
   const {id}=await params;await requireInventoryProject(id);
   const {sql,distributor}=developmentConnection();
   const [[sale],medicines]=await Promise.all([

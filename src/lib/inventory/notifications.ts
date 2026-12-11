@@ -8,7 +8,7 @@ import { formatCurrency } from "@/lib/utils";
 type Connection=ReturnType<typeof developmentConnection>;
 export type WorkspaceNotice={
   id:string;title:string;message:string;href:string;kind:"expiry"|"stock"|"sale"|"purchase";
-  tone:"critical"|"warning"|"neutral";read:boolean;postedAt?:string;
+  tone:"critical"|"warning"|"neutral";read:boolean;postedAt?:string;warehouses?:string[];
 };
 export async function readExpirySettings(connection=developmentConnection()) {
   const {sql,distributor}=connection;
@@ -16,8 +16,8 @@ export async function readExpirySettings(connection=developmentConnection()) {
     FROM distributors d LEFT JOIN expiry_notification_settings n ON n.distributor_id=d.id WHERE d.code=${distributor}`;
   return (row??{enabled:false,recipient:"",lead_minutes:43200,repeat_minutes:1440,stock_email:false,stock_in_app:true}) as {enabled:boolean;recipient:string;lead_minutes:number;repeat_minutes:number;stock_email:boolean;stock_in_app:boolean};
 }
-export async function readExpiryNotices(lead:number,connection:Connection=developmentConnection()):Promise<WorkspaceNotice[]> {
-  const batches=await readBatches(undefined,connection);
+export async function readExpiryNotices(lead:number,connection?:Connection,knownBatches?:Awaited<ReturnType<typeof readBatches>>):Promise<WorkspaceNotice[]> {
+  const batches=knownBatches??await readBatches(undefined,connection);
   return batches.filter(batch=>Number(batch.physical)>0||Number(batch.in_transit)>0).flatMap(batch=>{
     const expiry=lotExpiryStatus(batch.expiry_cutoff,lead);
     if(expiry.minutes>lead)return [];
@@ -25,7 +25,7 @@ export async function readExpiryNotices(lead:number,connection:Connection=develo
     return [{id:`expiry:${batch.id}:${batch.expiry_cutoff}:${expiry.level}`,title:`${batch.medicine} · ${batch.lot_number}`,
       message:`${expiry.message} · ${available} on hand${transit?` · ${transit} in transit`:""}`,
       postedAt:new Date(Date.parse(batch.expiry_cutoff)-(expiry.level==="expired"?0:Math.min(expiry.level==="critical"?1440:lead,lead))*60000).toISOString(),
-      href:`/inventory/expiry/${batch.id}`,kind:"expiry",tone:expiry.level==="soon"?"warning":"critical",read:false} satisfies WorkspaceNotice];
+      warehouses:batch.warehouse_names,href:`/inventory/expiry/${batch.id}`,kind:"expiry",tone:expiry.level==="soon"?"warning":"critical",read:false} satisfies WorkspaceNotice];
   });
 }
 
@@ -59,16 +59,26 @@ export async function readStockNotices(repeat:number,connection:Connection=devel
   const {sql,distributor}=connection;
   const rows=trackInApp?await sql`SELECT tick.medicine_id AS id,tick.name,tick.quantity,tick.threshold AS low_stock_threshold,tick.started_at::text
     FROM distributors d CROSS JOIN LATERAL refresh_stock_alert_cycles(d.id,${repeat}) tick WHERE d.code=${distributor}`:
-    await sql`SELECT m.id,m.name,m.low_stock_threshold,coalesce(sum(s.quantity),0)::int AS quantity
-    FROM medicines m JOIN distributors d ON d.id=m.distributor_id LEFT JOIN inventory_saleable_stock s
-    ON s.distributor_id=m.distributor_id AND s.medicine_id=m.id
-    WHERE d.code=${distributor} AND m.archived_at IS NULL AND m.status='active'
-    GROUP BY m.id HAVING coalesce(sum(s.quantity),0)<=m.low_stock_threshold
-    ORDER BY quantity,m.name`;
+    await sql`WITH totals AS (
+      SELECT m.id,m.distributor_id,m.name,m.low_stock_threshold,coalesce(sum(s.quantity),0)::int AS quantity
+      FROM medicines m JOIN distributors d ON d.id=m.distributor_id LEFT JOIN inventory_saleable_stock s
+        ON s.distributor_id=m.distributor_id AND s.medicine_id=m.id
+      WHERE d.code=${distributor} AND m.archived_at IS NULL AND m.status='active'
+      GROUP BY m.id HAVING coalesce(sum(s.quantity),0)<=m.low_stock_threshold
+    )
+    SELECT t.*,ARRAY(
+      SELECT DISTINCT w.name FROM warehouses w
+      WHERE w.distributor_id=t.distributor_id AND w.active AND (
+        EXISTS(SELECT 1 FROM medicine_warehouse_stock mws WHERE mws.distributor_id=t.distributor_id AND mws.medicine_id=t.id AND mws.warehouse_id=w.id)
+        OR EXISTS(SELECT 1 FROM inventory_ledger g JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
+          JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
+          WHERE g.distributor_id=t.distributor_id AND g.warehouse_id=w.id AND b.medicine_id=t.id)
+      ) ORDER BY w.name
+    ) AS warehouses FROM totals t ORDER BY quantity,name`;
   return rows.map(row=>{
     const empty=row.quantity===0;
     return {id:`stock:${row.id}:${empty?"out":"low"}:${row.started_at??"digest"}`,title:row.name,
       message:empty?"Out of stock":`Low stock · ${row.quantity} saleable units (threshold ${row.low_stock_threshold})`,
-      postedAt:row.started_at??undefined,href:"/inventory/stock",kind:"stock",tone:empty?"critical":"warning",read:false};
+      warehouses:row.warehouses,postedAt:row.started_at??undefined,href:"/inventory/stock",kind:"stock",tone:empty?"critical":"warning",read:false};
   });
 }

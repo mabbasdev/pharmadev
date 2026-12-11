@@ -1,4 +1,5 @@
 import "server-only";
+import { sellerScope } from "@/lib/auth/access";
 import { developmentConnection } from "@/lib/db/development";
 import type { CustomerGroup,POSCustomer,ShipmentRequest } from "./shop-types";
 
@@ -38,12 +39,13 @@ export async function readSalePayments(id:string) {
 }
 
 export async function readOutstandingSales(customerId: string) {
+  const seller=await sellerScope();
   const { sql, distributor } = developmentConnection();
   return await sql`SELECT a.id,n.invoice_number AS reference,i.posted_at::text,i.currency,a.total::text,a.paid::text,(a.total-a.paid)::text AS balance
     FROM pos_adjusted_accounts a JOIN inventory_documents i ON i.id=a.id JOIN distributors d ON d.id=a.distributor_id
     JOIN sale_invoice_numbers n ON n.sale_id=i.id
     LEFT JOIN sale_reversals reversal ON reversal.sale_id=i.id
-    WHERE n.archived_at IS NULL AND reversal.sale_id IS NULL AND d.code=${distributor} AND i.details->>'customerId'=${customerId} AND NOT a.fully_returned AND a.total>a.paid
+    WHERE n.archived_at IS NULL AND reversal.sale_id IS NULL AND d.code=${distributor} AND i.details->>'customerId'=${customerId} AND NOT a.fully_returned AND a.total>a.paid AND (${seller}::text IS NULL OR i.operator_user_id=${seller})
     ORDER BY i.posted_at,i.id` as import("./shop-types").OutstandingSale[];
 }
 

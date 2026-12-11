@@ -1,5 +1,6 @@
 "use client";
 
+import { sellerRoute } from "@/lib/auth/seller-routes";
 import { availableNavigation } from "@/lib/features/definitions";
 
 import { useProjectSettings } from "@/components/providers/ProjectSettings";
@@ -169,7 +170,7 @@ export default function MobileSidebar({ open, onClose, operator }: MobileSidebar
 
         {/* Navigation — scrollable */}
         <nav className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1 scrollbar-thin">
-          {availableNavigation(navigation, policies).map((item) => (
+          {availableNavigation(navigation, policies).filter(item=>!operator?.seller||sellerRoute(item.href)).map(item=>operator?.seller?{...item,children:item.children?.filter(child=>sellerRoute(child.href))}:item).map((item) => (
             <MobileNavItem
               key={item.href}
               item={item}
@@ -182,7 +183,7 @@ export default function MobileSidebar({ open, onClose, operator }: MobileSidebar
 
         {/* User — pinned at bottom */}
         <div className="shrink-0 border-t border-white/10 p-4">
-          <Link href="/settings/profile" onClick={onClose} className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
+          <Link href={operator?.seller?"/seller-profile":"/settings/profile"} onClick={onClose} className="flex items-center gap-3 hover:bg-white/5 rounded-lg p-1.5 transition-colors">
             <div className="w-9 h-9 rounded-full overflow-hidden bg-accent/20 flex items-center justify-center shrink-0">
               <Image src={operator?.photo??"/img/avatar/default.jpg"} alt="Profile photo" unoptimized width={36} height={36} className="w-full h-full object-cover" />
             </div>

@@ -60,9 +60,11 @@ export async function readAccess(source: Headers) {
   const { sql } = developmentConnection();
   const [row] = await sql`
     SELECT a.role,a.revoked_at IS NOT NULL AS revoked,a.reason AS account_reason,
-      s.suspended,s.reason AS client_reason,
+      s.suspended,s.reason AS client_reason,seller.user_id IS NOT NULL AS seller,
+      seller.archived_at IS NOT NULL AS seller_archived,
       coalesce(b.revoked_at IS NULL AND b.fingerprint=${fingerprint(cookieValue(source, browserCookie))},false) AS browser_ok
     FROM pharmadev_access_account a CROSS JOIN pharmadev_client_access s
+    LEFT JOIN pharmadev_sellers seller ON seller.user_id=a.user_id
     LEFT JOIN pharmadev_browser_session binding ON binding.session_id=${identity.session.id}
     LEFT JOIN pharmadev_access_browser b ON b.fingerprint=binding.fingerprint
     WHERE a.user_id=${identity.user.id} AND s.singleton`;
@@ -71,7 +73,8 @@ export async function readAccess(source: Headers) {
     user: identity.user,
     sessionId: identity.session.id,
     role: row.role as "admin" | "staff",
-    revoked: Boolean(row.revoked),
+    seller: Boolean(row.seller),
+    revoked: Boolean(row.revoked || row.seller_archived),
     suspended: Boolean(row.suspended),
     browserOk: Boolean(row.browser_ok),
     accountReason: String(row.account_reason),
@@ -85,10 +88,22 @@ export function isStaff(access: Awaited<ReturnType<typeof readAccess>>) {
   return access?.role === "staff" && !access.revoked && !access.suspended && access.browserOk;
 }
 
-export async function requireStaff() {
+export async function requireWorkspace() {
   const access = await currentAccess();
   if (!access || !isStaff(access)) redirect("/login");
+  return access;
+}
+
+export async function requireStaff() {
+  const access = await requireWorkspace();
+  if (access.seller) notFound();
   return access.user;
+}
+
+export async function sellerScope() {
+  const access = await currentAccess();
+  if (access?.seller && !isStaff(access)) notFound();
+  return access?.seller ? access.user.id : null;
 }
 
 export function isAdmin(access: Awaited<ReturnType<typeof readAccess>>, gate: string | null) {

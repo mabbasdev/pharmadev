@@ -1,5 +1,5 @@
 "use server";
-import { requireStaff } from "@/lib/auth/access";
+import { requireStaff,requireWorkspace } from "@/lib/auth/access";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -14,7 +14,7 @@ async function allowed(path: string) {
 }
 
 export async function saveSaleColumns(keys: SaleColumn[]) {
-  await requireStaff();
+  await requireWorkspace();
   if (!Array.isArray(keys) || keys.length > Object.keys(saleColumns).length || !keys.every(key=>Object.hasOwn(saleColumns,key)))
     return "Invalid columns.";
   try {
@@ -30,7 +30,7 @@ const operation = z.object({
 });
 
 export async function changeSale(raw: unknown) {
-  await requireStaff();
+  const {user,seller}=await requireWorkspace();
   const parsed = operation.safeParse(raw);
   if (!parsed.success) return "Enter a reason to continue.";
   try {
@@ -38,7 +38,11 @@ export async function changeSale(raw: unknown) {
       return "Contact your administrator for access.";
     const { sql, distributor } = developmentConnection();
     const { saleId, requestId, action, reason, method, restock } = parsed.data;
-    await sql`SELECT manage_pos_sale(${distributor},${requestId},${saleId},${action},${reason},${method},${restock})`;
+    await sql.transaction([
+      ...(seller?[sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${saleId})`]:[]),
+      sql`SELECT set_config('pharmadev.document_operator',${user.id},true),set_config('pharmadev.invoice_issuer',${user.name},true)`,
+      sql`SELECT manage_pos_sale(${distributor},${requestId},${saleId},${action},${reason},${method},${restock})`,
+    ]);
     for (const path of ["/inventory","/sales","/dashboard","/reports"]) revalidatePath(path,"layout");
     return null;
   } catch (error) {
@@ -76,7 +80,7 @@ const refundSchema=z.object({saleId:z.uuid(),requestId:z.uuid(),reason:z.string(
   items:z.array(z.object({lineId:z.string().regex(/^\d{1,19}$/),quantity:z.number().int().min(1).max(1000000),restock:z.boolean()})).min(1).max(500)});
 
 export async function refundSaleItems(raw:unknown) {
-  const { name: issuer } = await requireStaff();
+  const {user,seller}=await requireWorkspace();
   const request=refundSchema.safeParse(raw);
   if(!request.success)return {error:"Select the items and enter a reason."};
   try {
@@ -84,7 +88,8 @@ export async function refundSaleItems(raw:unknown) {
     const {sql,distributor}=developmentConnection();
     const {saleId,requestId,reason,method,items}=request.data;
     await sql.transaction([
-      sql`SELECT set_config('pharmadev.invoice_issuer',${issuer},true)`,
+      ...(seller?[sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${saleId})`]:[]),
+      sql`SELECT set_config('pharmadev.invoice_issuer',${user.name},true),set_config('pharmadev.document_operator',${user.id},true)`,
       sql`SELECT post_item_refund(${distributor},${requestId},${saleId},${reason},${method},${JSON.stringify(items)}::jsonb)`,
     ]);
     for(const path of ["/sales","/inventory","/dashboard","/reports"])revalidatePath(path,"layout");

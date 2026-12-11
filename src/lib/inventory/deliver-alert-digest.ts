@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import nodemailer from "nodemailer";
 import { featureState,routeFeatureState,type FeaturePolicies } from "@/lib/features/definitions";
-import { localDay } from "@/lib/business-period";
 import { readExpiryNotices,readExpirySettings,readStockNotices } from "@/lib/inventory/notifications";
 import { renderAlertDigest } from "@/lib/inventory/alert-digest";
 import { alertMailSettings } from "@/lib/inventory/alert-mail";
@@ -12,7 +11,7 @@ import { alertMailSettings } from "@/lib/inventory/alert-mail";
 export async function deliverAlertDigest(test = false) {
   const mail=alertMailSettings(),url=process.env.DATABASE_URL;
   if(!mail?.sender||!url)return Response.json({state:"missing-email-configuration"},{status:503});
-  const sql=neon(url),distributor="primary-distributor",connection={sql,distributor};
+  const sql=neon(url),distributor=process.env.PHARMADEV_DISTRIBUTOR_CODE?.trim()||"primary-distributor",connection={sql,distributor};
   const [tenant]=await sql`SELECT id,name FROM distributors WHERE code=${distributor}`;
   if(!tenant)return Response.json({state:"disabled"});
   const flags=await sql`SELECT feature_key,hidden,enabled FROM distributor_feature_flags WHERE distributor_id=${tenant.id} AND (hidden OR NOT enabled)`;
@@ -40,7 +39,7 @@ export async function deliverAlertDigest(test = false) {
   const {sender,options}=mail;
   async function sendDigest(){
     const transport=typeof options==="string"?nodemailer.createTransport(options):nodemailer.createTransport(options);
-    const digest=renderAlertDigest({workspace:String(tenant.name),date:localDay(),notices,test});
+    const digest=renderAlertDigest({workspace:String(tenant.name),notices,test});
     await transport.sendMail({from:sender,to:settings.recipient,...digest});
   }
 
