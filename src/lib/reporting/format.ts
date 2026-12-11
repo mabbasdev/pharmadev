@@ -10,8 +10,8 @@ export function accountTable(rows:AccountRow[],formatted=false):ReportTable {
 export function operationTable(kind:Exclude<ReportKind,"customers">,rows:OperationRow[],formatted=false):ReportTable {
   const money=(value:string,currency:string)=>formatted?formatCurrency(value,currency):Number(value);
   const columns=["Date (PKT)","Reference","Type","Warehouse"];
-  if(kind==="inventory")return {columns:[...columns,"Medicine","Lot","Quantity change"],
-    rows:rows.map(r=>[r.posted,r.reference,r.kind.replaceAll("_"," "),r.warehouse,r.detail,r.lot,Number(r.quantity)])};
+  if(kind==="inventory")return {columns:[...columns,"Medicine","Lot","Seller","Quantity change"],
+    rows:rows.map(r=>[r.posted,r.reference,r.kind.replaceAll("_"," "),r.warehouse,r.detail,r.lot,r.seller_name??null,Number(r.quantity)])};
   if(kind==="purchases")return {columns:[...columns,"Supplier","Currency","Purchase amount"],
     rows:rows.map(r=>[r.posted,r.reference,r.kind,r.warehouse,r.detail,r.currency,money(r.purchases,r.currency)])};
   return {columns:[...columns,"Customer","Currency","Net revenue"],

@@ -73,7 +73,7 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
   const seller=scope??filters?.seller??null;
   return await sql`
     SELECT a.id,a.kind,w.name AS warehouse,v.name AS destination,coalesce(nullif(a.details->>'vendorName',''),supplier.name) AS supplier,nullif(a.details->>'customer','') AS customer,
-      a.details->>'customerId' AS customer_id,
+      a.details->>'customerId' AS customer_id,CASE WHEN a.kind='sale' THEN a.details->>'walkInNote' END AS walk_in_note,
       CASE WHEN a.kind='sale' THEN coalesce(a.operator_name,number.sales_snapshot->>'issuer',operator.name,'Unassigned')
         ||CASE WHEN a.operator_user_id=${viewer} AND ${scope}::text IS NULL THEN ' (You)' ELSE '' END END AS seller_name,
       (SELECT sum((l->>'unitPrice')::numeric*(l->>'quantity')::numeric)::text FROM jsonb_array_elements(CASE WHEN a.kind='sale' AND jsonb_typeof(a.result->'lines')='array' THEN a.result->'lines' ELSE '[]'::jsonb END) l) AS subtotal,

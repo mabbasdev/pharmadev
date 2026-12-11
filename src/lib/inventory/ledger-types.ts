@@ -5,6 +5,7 @@ export type Layer = { held: boolean; selling_price: string | null; medicine_id: 
 export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
 export type InventoryDocument = {
   seller_name?: string;
+  walk_in_note?:string|null;
   received_on?:string|null; supplier_reference?:string|null; receipt_mode?:string|null; receipt_revoked?:boolean; order_id?:string|null; id: string; kind: string; supplier: string | null; customer: string | null; customer_id?:string|null; subtotal?:string|null; units_returned?:string; net_units?:string; warehouse: string; destination: string | null; group_code: string | null; outstanding: boolean; completion: string | null; currency: string; reference: string; reason: string | null; posted_at: string; net: string | null; cost: string | null; profit: string | null; total: string | null; tax: string | null; paid:string|null; balance:string|null; payment_status:"Paid"|"Partial"|"Unpaid"|"Refunded"|"Partially refunded"|"Revised"|null;
   replacement_id:string|null; revised_from:string|null; shipment_status:string|null;
   invoice_appearance:string|null; archived_at:string|null; archive_reason:string|null; credited_total:string|null; refunded_amount:string|null; refund_method:string|null; reversal_reason:string|null;

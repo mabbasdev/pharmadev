@@ -9,6 +9,7 @@ import SalesChart from "@/components/charts/SalesChart";
 import InventoryChart from "@/components/charts/InventoryChart";
 import { ActionLink,LedgerTable } from "../inventory/_ledger/ui";
 import type { Batch,InventoryDocument } from "@/lib/inventory/ledger-types";
+import { formatCurrency as formatSaleAmount } from "@/lib/utils";
 import QuickActions from "@/components/dashboard/QuickActions";
 import {
   DollarSign,
@@ -152,8 +153,8 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
             <InventoryChart data={categoryData} />
         )}
         {access("/sales/all") === "available" && <section className="space-y-2"><h2 className="font-semibold">Recent posted sales</h2>
-          <LedgerTable title="Recent posted sales" columns={["Warehouse","Net revenue","Invoice"]}
-            rows={sales.map(s=>[s.warehouse,formatCurrency(Number(s.net)),<ActionLink key={s.id} href={`/sales/all/${s.id}`}>View invoice</ActionLink>])}/></section>}
+          <LedgerTable title="Recent posted sales" columns={["Warehouse","Seller","Net revenue","Invoice"]}
+            rows={sales.map(s=>[s.warehouse,s.seller_name||"—",formatSaleAmount(s.net??"0",s.currency),<ActionLink key={s.id} href={`/sales/all/${s.id}`}>View invoice</ActionLink>])}/></section>}
         {access("/inventory/expiry") !== "hidden" && (
           access("/inventory/expiry") === "disabled" ? <RestrictedCard title="Expiry alerts" /> :
             <section className="space-y-2"><h2 className="font-semibold">Nearest batch expiries</h2>

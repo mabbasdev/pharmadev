@@ -6,8 +6,10 @@ import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readRange,rangeQuery,periods } from "@/lib/business-period";
 import { Button } from "@/components/ui/button";
-import { formatDate,formatDateTime } from "@/lib/utils";
-import { ActionLink,Header,inputStyle,panelStyle } from "../../inventory/_ledger/ui";
+import { SellerDashboard } from "../dashboard";
+import { SellerIdentity } from "../identity";
+import { formatDateTime } from "@/lib/utils";
+import { ActionLink,inputStyle,panelStyle } from "../../inventory/_ledger/ui";
 import { ExportButtons } from "../../reports/report-controls";
 import { SellerAccessForm,SellerForm,SellerShareForm } from "../forms";
 
@@ -23,12 +25,15 @@ export default async function SellerPage({params,searchParams}:{params:Promise<{
     sql`SELECT token_hash,expires_at::text FROM pharmadev_seller_shares WHERE seller_id=${id}
       AND revoked_at IS NULL AND expires_at>now() ORDER BY expires_at DESC`,
   ]);
-  const range=readRange(await searchParams,"all");
+  const search=await searchParams;
+  const range=readRange(search,"all");
   const exportQuery=rangeQuery(range).toString();
   const available=(path:string)=>routeFeatureState(path,policies)==="available";
   return <main className="space-y-5">
-    <Header title={seller.name} description={`${seller.archived_at?"Archived":seller.revoked?"Inactive":"Active"} · Joined ${formatDate(seller.joined_at)}`}
-      actions={<><ActionLink href="/sellers">All sellers</ActionLink><ActionLink href={`/sellers/${id}/dashboard`}>View dashboard</ActionLink><ActionLink href={`/sellers/${id}/export?section=profile&format=pdf`}>Profile PDF</ActionLink></>}/>
+    <SellerIdentity seller={seller}>
+      <ActionLink href="/sellers">All sellers</ActionLink><ActionLink href={`/sellers/${id}/dashboard`}>View dashboard</ActionLink>
+      <ActionLink href={`/sellers/${id}/export?section=profile&format=pdf`}>Profile PDF</ActionLink>
+    </SellerIdentity>
     <div className="grid min-w-0 gap-5 xl:grid-cols-2">
       <section className={panelStyle}><h2 className="font-semibold">Seller profile</h2>
         {seller.archived_at?<p className="text-sm">{seller.email} · {seller.phone||"No phone recorded"}</p>:<><SellerForm seller={seller}/><hr/><SellerAccessForm seller={seller}/></>}
@@ -49,6 +54,7 @@ export default async function SellerPage({params,searchParams}:{params:Promise<{
         {available("/sales/returns")&&<div className="flex flex-wrap items-center gap-2 border-t pt-3"><span>Returns history</span><ExportButtons path={`/sellers/${id}/export`} query={`section=returns&${exportQuery}`}/></div>}
       </section>
     </div>
+    <SellerDashboard seller={seller} search={search} policies={policies} overviewOnly filterPath={`/sellers/${id}`}/>
     {available("/sales/all")&&<section className={panelStyle}><h2 className="font-semibold">Read-only sales links</h2>
       <p className="text-sm text-muted-foreground">Anyone with the link can see this seller’s invoice references, dates, activity and amounts until it expires.</p>
       <SellerShareForm id={id}/>

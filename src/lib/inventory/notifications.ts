@@ -1,8 +1,9 @@
 import "server-only";
+import { requireWorkspace } from "@/lib/auth/access";
 import { developmentConnection } from "@/lib/db/development";
 import { featureState,routeFeatureState,type FeaturePolicies } from "@/lib/features/definitions";
 import { lotExpiryStatus } from "./expiry";
-import { readBatches,readInventoryDocuments } from "./ledger";
+import { readBatches } from "./ledger";
 import { formatCurrency } from "@/lib/utils";
 
 type Connection=ReturnType<typeof developmentConnection>;
@@ -32,27 +33,41 @@ export async function readExpiryNotices(lead:number,connection?:Connection,known
 export async function readWorkspaceNotifications(policies:FeaturePolicies) {
   const {sql,distributor}=developmentConnection();
   const available=(path:string)=>routeFeatureState(path,policies)==="available";
-  const settings=await readExpirySettings();
-  const [expiry,stock,sales,purchases]=await Promise.all([
-    available("/inventory/expiry")?readExpiryNotices(settings.lead_minutes):[],
-    available("/inventory/stock")&&settings.stock_in_app&&featureState("stock_in_app_alerts",policies)==="available"?readStockNotices(settings.repeat_minutes,undefined,true):[],
-    available("/sales/all")?readInventoryDocuments("sale"):[],
-    available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.kind,e.purchases::text,e.currency,e.posted_at::text FROM operations_report_entries e
+  const {user,seller}=await requireWorkspace();
+  const settings=seller?null:await readExpirySettings();
+  const salePath=available("/sales/all")?"/sales/all":available("/sales/invoices")?"/sales/invoices":null;
+  const [expiry,stock,sales,purchases,earlierSales]=await Promise.all([
+    settings&&available("/inventory/expiry")?readExpiryNotices(settings.lead_minutes):[],
+    settings&&available("/inventory/stock")&&settings.stock_in_app&&featureState("stock_in_app_alerts",policies)==="available"?readStockNotices(settings.repeat_minutes,undefined,true):[],
+    salePath?sql`SELECT i.id,n.invoice_number AS reference,i.posted_at::text,i.currency,i.result->>'total' AS total,i.operator_name,
+      notice.read_at IS NOT NULL AS read FROM pharmadev_sale_notices notice JOIN inventory_documents i ON i.id=notice.sale_id
+      JOIN distributors d ON d.id=i.distributor_id JOIN sale_invoice_numbers n ON n.sale_id=i.id
+      WHERE d.code=${distributor} AND notice.recipient_id=${user.id} AND (NOT ${seller} OR i.operator_user_id=${user.id})
+      ORDER BY notice.created_at DESC,notice.sale_id DESC LIMIT 50`:[],
+    !seller&&available("/purchases/goods-received")?sql`SELECT e.document_id,e.reference,e.kind,e.purchases::text,e.currency,e.posted_at::text FROM operations_report_entries e
       JOIN distributors d ON d.id=e.distributor_id WHERE d.code=${distributor} AND e.report='purchases' ORDER BY e.posted_at DESC LIMIT 10`:[],
+    !seller&&salePath?sql`SELECT i.id,n.invoice_number AS reference,i.posted_at::text,i.currency,i.result->>'total' AS total,i.operator_name
+      FROM sale_invoice_numbers n JOIN inventory_documents i ON i.id=n.sale_id JOIN distributors d ON d.id=i.distributor_id
+      WHERE d.code=${distributor} AND n.archived_at IS NULL AND NOT EXISTS(SELECT FROM pharmadev_sale_notices notice WHERE notice.sale_id=i.id)
+      ORDER BY i.posted_at DESC LIMIT 10`:[],
   ]);
   const notices:WorkspaceNotice[]=[
     ...expiry,
     ...stock,
-    ...sales.slice(0,10).map(s=>({id:`sale:${s.id}`,title:s.reference,message:`Sale posted · ${formatCurrency(s.total??"0",s.currency)}`,
-      postedAt:s.posted_at,href:`/sales/all/${s.id}`,kind:"sale",tone:"neutral",read:false} as const)),
+    ...sales.map(s=>({id:`sale:${s.id}`,title:`New sale · ${s.reference}`,
+      message:`${s.operator_name||"PharmaDev"} · ${formatCurrency(s.total??"0",s.currency)} · Sale ID ${s.id}`,
+      postedAt:s.posted_at,href:`${salePath}/${s.id}`,kind:"sale",tone:"neutral",read:Boolean(s.read)} as const)),
+    ...earlierSales.map(s=>({id:`prior-sale:${s.id}`,title:s.reference,
+      message:`Sale posted · ${formatCurrency(s.total??"0",s.currency)} · Sale ID ${s.id}`,
+      postedAt:s.posted_at,href:`${salePath}/${s.id}`,kind:"sale",tone:"neutral",read:false} as const)),
     ...purchases.map(r=>({id:`purchase:${r.document_id}`,title:r.reference,message:`${r.kind==="Purchase receipt"?"Purchase received":r.kind} · ${formatCurrency(r.purchases,r.currency)}`,
       postedAt:r.posted_at,href:r.kind==="Purchase receipt"?`/purchases/goods-received/${r.document_id}`:available("/purchases/returns")?`/purchases/returns/${r.document_id}`:"/purchases/goods-received",kind:"purchase",tone:"neutral",read:false} as const)),
   ];
-  if(!notices.length)return notices;
+  if(seller||!notices.length)return notices;
   const rows=await sql`SELECT n.alert_key FROM workspace_notification_reads n JOIN distributors d ON d.id=n.distributor_id
-    WHERE d.code=${distributor} AND n.alert_key=ANY(${notices.map(notice=>notice.id)}::text[])`;
+    WHERE d.code=${distributor} AND n.alert_key=ANY(${notices.map(notice=>notice.id.replace(/^prior-sale:/,"sale:"))}::text[])`;
   const seen=new Set(rows.map(row=>row.alert_key));
-  return notices.map(notice=>({...notice,read:seen.has(notice.id)}));
+  return notices.map(notice=>({...notice,read:notice.id.startsWith("sale:")?notice.read:seen.has(notice.id.replace(/^prior-sale:/,"sale:"))})).sort((a,b)=>(b.postedAt??"").localeCompare(a.postedAt??""));
 }
 
 export async function readStockNotices(repeat:number,connection:Connection=developmentConnection(),trackInApp=false):Promise<WorkspaceNotice[]> {

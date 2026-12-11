@@ -1,3 +1,4 @@
+import { requireWorkspace } from "@/lib/auth/access";
 import Image from "next/image";
 import { BadgeCheck, Mail, MapPin, Phone, UserRound } from "lucide-react";
 import { statementLinkPath } from "@/lib/reporting/statement-token";
@@ -17,12 +18,13 @@ import { ProfileControls } from "./profile-controls";
 
 export default async function Page({params,searchParams}:{params:Promise<{id:string}>;searchParams:Promise<ReportSearch>}) {
   const [{id},search]=await Promise.all([params,searchParams]);
+  const {seller}=await requireWorkspace();
   const project=await requireInventoryProject(id);
   const {sql,distributor}=developmentConnection();
-  const images=featureState("customer_profile_images",project.policies)==="available";
-  const [customer,shares]=await Promise.all([readCustomerProfile(id,images),sql`SELECT l.encrypted_token FROM customer_statement_links l JOIN distributors d
+  const images=!seller&&featureState("customer_profile_images",project.policies)==="available";
+  const [customer,shares]=await Promise.all([readCustomerProfile(id,images),seller?[]:sql`SELECT l.encrypted_token FROM customer_statement_links l JOIN distributors d
     ON d.id=l.distributor_id WHERE d.code=${distributor} AND l.customer_id=${id} AND l.revoked_at IS NULL AND l.expires_at>now() ORDER BY l.expires_at DESC LIMIT 1`]);
-  if(!customer)notFound();
+  if(!customer||(seller&&(customer.archived_at||customer.deleted_at)))notFound();
   const delivery=featureState("customer_delivery_locations",project.policies)==="available";
   const location=delivery?mapsDirections({address:customer.delivery_address??"",lat:customer.delivery_lat??null,lng:customer.delivery_lng??null}):"";
   const range=readRange(search,"all");
@@ -59,10 +61,10 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
           <dd className="mt-1 flex items-center gap-2">{expires}{expired&&<span className="rounded-full bg-destructive/10 px-2.5 py-1 text-xs font-medium text-destructive">Expired</span>}</dd></div>
       </dl>
     </section>}
-    <ProfileControls customer={delivery?customer:{...customer,delivery_address:"",delivery_lat:null,delivery_lng:null}}
+    {!seller&&<><ProfileControls customer={delivery?customer:{...customer,delivery_address:"",delivery_lat:null,delivery_lng:null}}
       range={range} shareEnabled={featureState("customer_public_statements",project.policies)==="available"} activeShare={shares.length>0}
       initialPath={statementLinkPath(shares[0]?.encrypted_token)} />
     <ProfileExtras id={id} notes={customer.notes} avatar={customer.avatar} imageEnabled={images} uploadConfigured={await imageKitConfigured()} readOnly={!!customer.archived_at}/>
-    <AccountActivity path={`/customers/all/${id}`} customer={id} search={search}/>
+    <AccountActivity path={`/customers/all/${id}`} customer={id} search={search}/></>}
   </main>;
 }

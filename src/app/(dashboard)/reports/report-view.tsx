@@ -1,3 +1,6 @@
+import { requireWorkspace } from "@/lib/auth/access";
+import { readSellers } from "@/lib/sellers/data";
+import { notFound } from "next/navigation";
 import { cookies } from "next/headers";
 import Link from "@/components/ui/feature-link";
 import { PeriodFilter } from "@/components/ui/period-filter";
@@ -16,19 +19,21 @@ export type { ReportSearch } from "./report-controls";
 
 export async function ReportView({kind,search}:{kind:ReportKind;search:ReportSearch}){
   await requireInventoryProject();
+  const {seller}=await requireWorkspace();
+  if(seller&&kind!=="sales")notFound();
   if(kind==="customers")return <AccountActivity path="/reports/customers" search={search}/>;
   const range=readRange(search,"custom"),page=reportPageNumber(search.page),path=`/reports/${kind}`,params=rangeQuery(range);
   if(kind==="sales"){
     const filters=salesFilters(search),columns=readColumnSelection(search.columns??(await cookies()).get("pharmadev-sales-report-columns")?.value);
-    const [{rows,totals},warehouses]=await Promise.all([readSalesReport(range,filters,(page-1)*pageSize,pageSize+1),readReportWarehouses()]);
+    const [{rows,totals},warehouses,sellers]=await Promise.all([readSalesReport(range,filters,(page-1)*pageSize,pageSize+1),readReportWarehouses(),seller?[]:readSellers()]);
     const table=salesTable(rows.slice(0,pageSize),columns,true);
-    for(const [key,value] of Object.entries({q:filters.query,warehouse:filters.warehouse,event:filters.event,shipment:filters.shipment,sort:filters.sort,columns:columns.join(",")}))params.set(key,value);
+    for(const [key,value] of Object.entries({q:filters.query,seller:filters.seller,warehouse:filters.warehouse,event:filters.event,shipment:filters.shipment,sort:filters.sort,columns:columns.join(",")}))params.set(key,value);
     const query=params.toString(),summary=summarizeSales(totals);
     return <main className="space-y-5">
       <Header title="Sales Report" description="Invoices, refunds and revisions by posting date. Revenue excludes sales tax." actions={<ExportButtons path={path+"/download"} query={query}/>}/>
       <ReportStats values={summary}/>
       <section className={panelStyle}><PeriodFilter key={query} path={path} range={range} grouped extra={{columns:columns.join(",")}}>
-        <SalesFilters filters={filters} warehouses={warehouses}/><SalesColumns current={columns} query={query}/>
+        <SalesFilters filters={filters} warehouses={warehouses} sellers={sellers.map(person=>({id:person.id,name:person.name}))}/><SalesColumns current={columns} query={query}/>
       </PeriodFilter></section>
       <LedgerTable title="Sales report" columns={table.columns} rows={table.rows.map((row,index)=>row.map((value,column)=>
         table.columns[column]==="Reference"?<Link key="reference" className="font-medium text-primary underline underline-offset-4" href={table.links![index]}>{value}</Link>:value??"—"))}/>

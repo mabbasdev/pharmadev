@@ -1,3 +1,4 @@
+import { sellerProfilePdf } from "@/lib/sellers/seller-profile-pdf";
 import { requireStaff } from "@/lib/auth/access";
 import { readSellers,sellerIdPattern,sellerSaleLines } from "@/lib/sellers/data";
 import { readFeatureSettings } from "@/lib/features/settings";
@@ -15,6 +16,7 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string}>}
   if(!seller)return new Response(null,{status:404});
   const query=new URL(request.url).searchParams,format=query.get("format"),section=query.get("section");
   if(format!=="pdf"&&format!=="xlsx")return new Response("Choose PDF or Excel.",{status:400});
+  if(section==="profile"&&format==="pdf")return sellerProfilePdf(seller);
   if(section==="profile")return reportDownload(format,"seller-profile",seller.name,"PharmaDev seller profile",{
     columns:["Field","Value"],rows:[["Name",seller.name],["Email",seller.email],["Phone",seller.phone],
       ["Joined",formatDate(seller.joined_at)],["Status",seller.archived_at?"Archived":seller.revoked?"Inactive":"Active"]],

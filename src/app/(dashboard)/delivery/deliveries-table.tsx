@@ -47,8 +47,8 @@ function DeliveryActions({row,riders}:{row:DeliveryRow;riders:Pick<Rider,"id"|"n
 }
 
 const pageSize=20;
-export default function DeliveriesTable({rows,riders=[],riderId,status,query}:{
-  rows:DeliveryRow[];riders?:Pick<Rider,"id"|"name"|"verified">[];riderId?:string;status:string;query:string;
+export default function DeliveriesTable({rows,riders=[],riderId,status,query,restricted=false}:{
+  rows:DeliveryRow[];riders?:Pick<Rider,"id"|"name"|"verified">[];riderId?:string;restricted?:boolean;status:string;query:string;
 }){
   const router=useRouter(),pathname=usePathname(),params=useSearchParams();
   const [search,setSearch]=useState(query);
@@ -72,12 +72,12 @@ export default function DeliveriesTable({rows,riders=[],riderId,status,query}:{
     <Button asChild variant="outline"><a href={`/delivery/orders/export?format=xlsx&${exportParams}`}>Download Excel</a></Button>
   </>;
   return <section className="space-y-4" aria-busy={pending}>
-    {!riderId&&<Header title="Deliveries" description="Assign riders and track customer shipments." actions={<>
+    {!riderId&&<Header title="Deliveries" description={restricted?"Track shipments for your sales.":"Assign riders and track customer shipments."} actions={<>
       {exportActions}
       <ActionLink href="/delivery/riders">Delivery personnel</ActionLink>
     </>}/>}
     <div className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:flex sm:flex-wrap">
-      <SearchInput aria-label="Search deliveries" className="sm:flex-1 sm:basis-52" maxLength={160} placeholder="Search invoice, customer, address or rider"
+      <SearchInput aria-label="Search deliveries" className="sm:flex-1 sm:basis-52" maxLength={160} placeholder="Search invoice, customer, rider or seller"
         value={search} onChange={event=>{setSearch(event.target.value);searchSoon(event.target.value,status);}}/>
       {!riderId&&<div className="sm:w-48"><CatalogSelect label="Filter by delivery status" value={status||"all"}
         onChange={value=>searchSoon(search,value,0)}

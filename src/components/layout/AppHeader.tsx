@@ -101,7 +101,7 @@ export default function AppHeader({ operator, onMobileMenuToggle, collapsed, onP
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   const access = useFeatureAccess();
-  const notifications = operator?.seller ? "hidden" : access("/notifications");
+  const notifications = access("/notifications");
   const profile = operator?.seller ? "available" : access("/settings/profile");
   const userMenuVisible = operator?.seller || ["/settings/profile", "/settings/general", "/settings/payment", "/help", "/login"].some((path) => access(path) !== "hidden");
 

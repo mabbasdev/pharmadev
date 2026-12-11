@@ -1,3 +1,4 @@
+import { requireWorkspace } from "@/lib/auth/access";
 import { readFeatureSettings } from "@/lib/features/settings";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { developmentConnection,workspaceConfigured } from "@/lib/db/development";
@@ -25,10 +26,16 @@ export async function POST(request:Request) {
   if(!parsed.success)return new Response(null,{status:400});
   const visible=await readWorkspaceNotifications(policies);
   const ids=visible.filter(item=>!item.read&&(!parsed.data.id||item.id===parsed.data.id)).map(item=>item.id);
-  if(ids.length){
-    const {sql,distributor}=developmentConnection();
+  const {user}=await requireWorkspace();
+  const saleIds=ids.filter(id=>id.startsWith("sale:")).map(id=>id.slice(5));
+  const otherIds=ids.filter(id=>!id.startsWith("sale:"));
+  const {sql,distributor}=developmentConnection();
+  if(saleIds.length)await sql`UPDATE pharmadev_sale_notices n SET read_at=coalesce(n.read_at,now())
+    FROM inventory_documents i JOIN distributors d ON d.id=i.distributor_id
+    WHERE d.code=${distributor} AND i.id=n.sale_id AND n.recipient_id=${user.id} AND n.sale_id=ANY(${saleIds}::uuid[])`;
+  if(otherIds.length){
     await sql`INSERT INTO workspace_notification_reads(distributor_id,alert_key)
-      SELECT d.id,alert FROM distributors d CROSS JOIN unnest(${ids}::text[]) alert WHERE d.code=${distributor}
+      SELECT d.id,alert FROM distributors d CROSS JOIN unnest(${otherIds.map(id=>id.replace(/^prior-sale:/,"sale:"))}::text[]) alert WHERE d.code=${distributor}
       ON CONFLICT DO NOTHING`;
   }
   return Response.json({updated:ids},{headers});

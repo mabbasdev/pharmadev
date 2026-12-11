@@ -15,7 +15,7 @@ export default async function POSPage() {
   const customerAccess=!!project&&routeFeatureState("/customers/all",project.policies)==="available";
   const [medicines, stock, directory] = await Promise.all([readCurrentMedicines(), workspaceConfigured()
     ? readWarehouseStock() : {warehouses:[],quantities:[]},customerAccess?readCustomerDirectory():{customers:[],groups:[]}]);
-  return <POSClient customers={directory.customers} groups={directory.groups} canCreateCustomer={customerAccess&&!seller} canSavePrice={!seller} warehouses={stock.warehouses} quantities={stock.quantities}
+  return <POSClient customers={directory.customers} groups={directory.groups} canCreateCustomer={customerAccess} canSavePrice={!seller} warehouses={stock.warehouses} quantities={stock.quantities}
     products={medicines.filter(m => m.status==="active").map(m=>({
       id:m.id,name:m.name,sku:m.sku,formula:m.formula??"",barcode:m.barcode??"",price:Number(m.selling_price),
       stock:0,recorded:false,batch:"Allocated at checkout",category:m.category,unit:m.base_unit,

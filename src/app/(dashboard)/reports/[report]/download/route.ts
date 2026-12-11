@@ -1,3 +1,4 @@
+import { requireWorkspace } from "@/lib/auth/access";
 import { cookies } from "next/headers";
 import { z } from "zod";
 import { workspaceConfigured } from "@/lib/db/development";
@@ -31,6 +32,8 @@ function reportOrigin(request:Request) {
 
 export async function GET(request:Request,{params}:{params:Promise<{report:string}>}) {
   const {report}=await params;
+  const {seller}=await requireWorkspace();
+  if(seller&&report!=="sales")return new Response(null,{status:404});
   if(!workspaceConfigured()||(!Object.hasOwn(reportNames,report)&&report!=="expiry"&&report!=="customer-audit"&&report!=="tax"&&report!=="profit-loss"))return new Response(null,{status:404});
   const kind=report as ReportKind|"expiry"|"customer-audit"|"tax"|"profit-loss";
   const search=new URL(request.url).searchParams;

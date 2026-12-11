@@ -203,3 +203,11 @@ Apply `db/migrations/026_seller_workspace.sql` after 025 and before starting the
 New sales record the signed-in operator. The original seller keeps attribution when the distributor revises an invoice. Older sales without an operator ID appear as historical activity. Archiving a seller preserves sales and returns. Expiring read-only history links require the deployment’s `APP_PUBLIC_URL`.
 
 Use a staging branch to test two seller logins, both owners’ and sellers’ sales, previous-balance payments, partial refunds, invoice revisions, session revocation, branded documents, and public-link expiry or revocation before deploying.
+
+## Seller operations and sale alerts
+
+Apply `db/migrations/027_seller_operations.sql` after 026. Sellers can use the active customer directory and create customers. Their delivery lists, exports and status updates are scoped to shipments for their sales. Rider assignment and personnel records remain distributor-managed.
+
+Configure the existing SMTP settings for sale emails. On a posted sale, PharmaDev queues one email and one in-app notification for each active distributor account and for the seller who posted it. Owner checkouts notify active distributor accounts. Revisions and checkout retries do not add new sale alerts. Pending email attempts are retried while someone uses the workspace. Email includes the invoice reference and sale ID. Walk-in notes appear on internal sale details.
+
+On staging, use an owner and two seller logins. Test customer creation, walk-in checkout, notifications and independent read status, scoped delivery transitions, sales report exports, and a profile photo and PDF. Test separate seller comparison, a custom period, and narrow viewport layouts.

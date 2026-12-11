@@ -1,6 +1,8 @@
 "use server";
 import { requireStaff,requireWorkspace } from "@/lib/auth/access";
 
+import { after } from "next/server";
+import { sendPendingSaleNotices } from "@/lib/sellers/sale-notices";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
@@ -42,12 +44,13 @@ const documents = {
   transfer_return: { path: "/inventory/transfers", schema: z.object({ dispatchId: id, reference, reason }) },
   transfer_receipt: { path: "/inventory/transfers", schema: z.object({ dispatchId: id, reference }) },
   sale: { path: "/sales/pos", schema: cart.extend({
+    walkInNote:z.string().trim().max(500).optional(),
     payment: z.enum(["cash", "card", "mobile"]), paidAmount:z.string().regex(/^\d{1,22}(\.\d{1,2})?$/),
     previousPayments:z.array(z.object({saleId:id,amount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/)})).max(50)
       .refine(items=>new Set(items.map(item=>item.saleId)).size===items.length).optional(),
     quotedLines: z.array(z.object({ layerId: id, name: z.string(), lot: z.string(), quantity: count, unitPrice: money, revenue: z.string().regex(/^\d+(\.\d{1,4})?$/) })).min(1),
     quotedTotal: z.string().regex(/^\d+(\.\d{1,4})?$/),
-  }) },
+  }).refine(sale=>!sale.customerId||!sale.walkInNote) },
 } as const;
 const entities = {
   order: { path: "/purchases/orders", schema: z.object({ templateId:id.nullable(), sourceVersion:z.string().nullable(),
@@ -116,6 +119,7 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
       : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(payload)}::jsonb)::text AS result`;
     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
+    if(kind==="sale")after(()=>sendPendingSaleNotices(posted.id).catch(()=>console.error("Sale email queue is temporarily unavailable.")));
     refresh();
     return { posted:seller?{...posted,cost:null,profit:null}:posted };
   } catch (error) {

@@ -5,6 +5,7 @@ import { AlertTriangle,Bell,CheckCheck,Package,ReceiptText } from "lucide-react"
 import { Button } from "@/components/ui/button";
 import { Popover,PopoverContent,PopoverTrigger } from "@/components/ui/popover";
 import Link from "@/components/ui/feature-link";
+import { openWorkspaceChannel } from "@/lib/workspace-sync";
 import { cn } from "@/lib/utils";
 import type { WorkspaceNotice } from "@/lib/inventory/notifications";
 
@@ -25,11 +26,13 @@ function useWorkspaceNotices(initial?:WorkspaceNotice[]) {
   },[]);
   useEffect(()=>{
     const controller=new AbortController();
-    void reload(controller.signal);
-    const timer=window.setInterval(()=>{if(!document.hidden)void reload(controller.signal);},60000);
+    const first=window.setTimeout(()=>void reload(controller.signal),0);
+    const timer=window.setInterval(()=>{if(!document.hidden)void reload(controller.signal);},15000);
     const sync=()=>void reload(controller.signal);
+    const channel=openWorkspaceChannel();
+    if(channel)channel.onmessage=event=>{if(event.data==="workspace-changed"&&!document.hidden)sync();};
     window.addEventListener("pharmadev-notice-read",sync);
-    return ()=>{controller.abort();window.clearInterval(timer);window.removeEventListener("pharmadev-notice-read",sync);};
+    return ()=>{channel?.close();controller.abort();window.clearTimeout(first);window.clearInterval(timer);window.removeEventListener("pharmadev-notice-read",sync);};
   },[reload]);
   async function mark(id?:string){
     try{
@@ -62,7 +65,7 @@ function Notice({item,mark}:{item:WorkspaceNotice;mark:()=>void}) {
   return <div className={cn("flex items-start gap-3 border-b p-3 last:border-b-0",!item.read&&"bg-primary/5")}>
     <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg",item.tone==="critical"?"bg-destructive/10 text-destructive":item.tone==="warning"?"bg-warning/10 text-warning":"bg-primary/10 text-primary")}><Icon className="size-4"/></span>
     <div className="min-w-0 flex-1"><Link href={item.href} className="text-sm font-semibold hover:underline">{item.title}</Link>
-      <p className="mt-0.5 text-xs text-muted-foreground">{item.message}</p>{item.postedAt&&<NoticeTime postedAt={item.postedAt}/>}</div>
+      <p className="mt-0.5 break-words text-xs text-muted-foreground">{item.message}</p>{item.postedAt&&<NoticeTime postedAt={item.postedAt}/>}</div>
     {!item.read&&<button type="button" className="mt-1 rounded-md p-1 text-primary hover:bg-muted" onClick={mark} aria-label={`Mark ${item.title} as read`}><CheckCheck className="size-4"/></button>}
   </div>;
 }
@@ -86,13 +89,13 @@ export function NotificationBell() {
   </Popover>;
 }
 
-export function NotificationsFeed({initial}:{initial:WorkspaceNotice[]}) {
+export function NotificationsFeed({initial,salesOnly=false}:{initial:WorkspaceNotice[];salesOnly?:boolean}) {
   const {items,mark,error}=useWorkspaceNotices(initial);
   const [filter,setFilter]=useState("all");
   const visible=items.filter(item=>filter==="all"||(filter==="unread"?!item.read:item.kind===filter));
   return <div className="space-y-4">
     <div className="flex flex-wrap justify-between gap-2">
-      <div className="flex flex-wrap gap-2">{[["all","All"],["unread","Unread"],["expiry","Expiry"],["stock","Stock"],["sale","Sales"],["purchase","Purchases"]].map(([key,label])=>
+      <div className="flex flex-wrap gap-2">{[["all","All"],["unread","Unread"],["expiry","Expiry"],["stock","Stock"],["sale","Sales"],["purchase","Purchases"]].filter(([key])=>!salesOnly||["all","unread","sale"].includes(key)).map(([key,label])=>
         <Button key={key} size="sm" variant={filter===key?"default":"outline"} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</Button>)}</div>
       <Button variant="outline" onClick={()=>void mark()} disabled={items.every(item=>item.read)}><CheckCheck/>Mark all read</Button>
     </div>

@@ -1,9 +1,9 @@
-export const salesColumns=["Date (PKT)","Reference","Type","Warehouse","Customer","Shipment","Reason","Currency","Net revenue"] as const;
+export const salesColumns=["Date (PKT)","Reference","Type","Warehouse","Customer","Seller","Shipment","Reason","Currency","Net revenue"] as const;
 export type SalesColumn=typeof salesColumns[number];
 export function readColumnSelection(value:unknown):SalesColumn[] {
   if(typeof value!=="string")return [...salesColumns];
   const chosen=value.split(",");
-  return salesColumns.filter(column=>column==="Reference"||chosen.includes(column));
+  return salesColumns.filter(column=>column==="Reference"||column==="Seller"||chosen.includes(column));
 }
 export function exportColumnSelection(columns:SalesColumn[]) {
   return salesColumns.filter(column=>["Date (PKT)","Reference","Type","Currency","Net revenue"].includes(column)||columns.includes(column));

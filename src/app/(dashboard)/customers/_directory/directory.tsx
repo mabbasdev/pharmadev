@@ -14,7 +14,7 @@ import { Header,Field,inputStyle,LedgerTable,ActionLink,tableTheme } from "../..
 import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
 import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
 
-export function CustomerDirectory({customers}:{customers:POSCustomer[]}){
+export function CustomerDirectory({customers,restricted=false}:{customers:POSCustomer[];restricted?:boolean}){
   const [quickView,setQuickView]=useState<POSCustomer|null>(null);
   const [showArchived,setShowArchived]=useState(false);
   const [filter,setFilter]=useState("all");
@@ -23,29 +23,29 @@ export function CustomerDirectory({customers}:{customers:POSCustomer[]}){
   const rows=customers.filter(c=>Boolean(c.archived_at)===showArchived&&(filter==="all"||c.kind===filter)&&[c.name,c.customer_code??"",c.phone,c.license_number??"",c.group_name??""].some(v=>v.toLowerCase().includes(query)));
   return <main className="space-y-5">
     <Header title="Customers" description="Manage individual and pharmacy accounts used at Point of Sale."
-      actions={<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink><Button asChild><Link href="/customers/all/new"><Plus/> Add customer</Link></Button></>}/>
+      actions={<>{!restricted&&<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink></>}<Button asChild><Link href="/customers/all/new"><Plus/> Add customer</Link></Button></>}/>
     <div className="flex flex-wrap gap-3 rounded-xl border border-border bg-card p-4">
       <SearchInput aria-label="Search customers" placeholder="Search name, ID, phone, license or group" className="min-w-52 flex-1" value={search} onChange={e=>setSearch(e.target.value)}/>
       <div className="sm:w-48"><CatalogSelect label="Filter customer type" value={filter} onChange={setFilter}
         items={[{value:"all",label:"All customers"},{value:"individual",label:"Individuals"},{value:"pharmacy",label:"Pharmacies"}]}/></div>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>Show archived</label>
+      {!restricted&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>Show archived</label>}
     </div>
     <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
       rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",c.license_number||"—",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
         <div key={c.id} className="flex items-center gap-1">
           <Button size="icon" variant="ghost" title="Quick view" aria-label={`Quick view ${c.name}`} onClick={()=>setQuickView(c)}><Eye className="size-4"/></Button>
-          {!c.archived_at&&<Button size="icon" variant="ghost" asChild><Link title="Edit" aria-label={`Edit ${c.name}`} href={`/customers/all/${c.id}/edit`}><Pencil className="size-4"/></Link></Button>}
+          {!restricted&&!c.archived_at&&<Button size="icon" variant="ghost" asChild><Link title="Edit" aria-label={`Edit ${c.name}`} href={`/customers/all/${c.id}/edit`}><Pencil className="size-4"/></Link></Button>}
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className={tableTheme.trigger} aria-label={`More actions for ${c.name}`}><Ellipsis/></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className={popupSurface}>
               <DropdownMenuItem asChild className={popupItem}><Link href={`/customers/all/${c.id}`}><ExternalLink/>Open customer profile</Link></DropdownMenuItem>
               <DropdownMenuItem className={popupItem} onSelect={()=>setQuickView(c)}><Eye/>Quick view</DropdownMenuItem>
-              {!c.archived_at&&<DropdownMenuItem asChild className={popupItem}><Link href={`/customers/all/${c.id}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>}
+              {!restricted&&!c.archived_at&&<DropdownMenuItem asChild className={popupItem}><Link href={`/customers/all/${c.id}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>])}/>
-    <CustomerQuickView customer={quickView} onClose={()=>setQuickView(null)}/>
+    <CustomerQuickView restricted={restricted} customer={quickView} onClose={()=>setQuickView(null)}/>
   </main>;
 }
 

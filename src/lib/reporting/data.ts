@@ -1,4 +1,5 @@
 import "server-only";
+import { currentAccess,sellerScope } from "@/lib/auth/access";
 import { developmentConnection } from "@/lib/db/development";
 import { businessZone,dateBucket,type TimeRange } from "@/lib/business-period";
 
@@ -56,18 +57,24 @@ export async function readAccount(range:TimeRange,{customer=null,entry=null,orde
 }
 
 export type OperationRow={entry_id:string;posted:string;reference:string;kind:string;warehouse:string;detail:string;
-  currency:string;net:string;sales:string;purchases:string;quantity:string;lot:string|null};
+  currency:string;net:string;sales:string;purchases:string;quantity:string;lot:string|null;seller_name?:string|null};
 export async function readOperationRows(kind:Exclude<ReportKind,"customers">,range:TimeRange,offset:number,limit:number) {
   const {sql,distributor}=developmentConnection();
   if(kind==="inventory"){
     return await sql`SELECT l.id::text AS entry_id,to_char(i.posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
       coalesce(n.invoice_number,nullif(i.reference,''),left(i.id::text,8)) AS reference,i.kind,w.name AS warehouse,
       m.sku||' · '||m.name AS detail,i.currency,l.quantity_delta::text AS quantity,
+      CASE WHEN i.kind='sale' THEN coalesce(i.operator_name,n.sales_snapshot->>'issuer','Historical activity')
+        WHEN i.kind='sale_reversal' THEN coalesce(original.operator_name,original_number.sales_snapshot->>'issuer','Historical activity') END AS seller_name,
       CASE WHEN NOT b.unbatched THEN b.lot_number END AS lot
       FROM inventory_ledger l JOIN distributors d ON d.id=l.distributor_id JOIN inventory_documents i ON i.id=l.document_id
       JOIN warehouses w ON w.id=l.warehouse_id JOIN inventory_cost_layers c ON c.id=l.layer_id
       JOIN inventory_batches b ON b.id=c.batch_id JOIN medicines m ON m.id=b.medicine_id
       LEFT JOIN sale_invoice_numbers n ON n.sale_id=i.id
+      LEFT JOIN sale_reversals reversal ON reversal.document_id=i.id
+      LEFT JOIN pos_item_refunds refund ON refund.id=i.id
+      LEFT JOIN inventory_documents original ON original.id=coalesce(refund.sale_id,reversal.sale_id)
+      LEFT JOIN sale_invoice_numbers original_number ON original_number.sale_id=original.id
       WHERE d.code=${distributor} AND i.posted_at>=(${range.from}::date::timestamp AT TIME ZONE ${businessZone})
         AND i.posted_at<((${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone})
       ORDER BY i.posted_at DESC,l.id DESC LIMIT ${limit} OFFSET ${offset}` as OperationRow[];
@@ -110,27 +117,36 @@ export async function readCustomerProfile(id:string,includeAvatar=false) {
   return customer as import("@/lib/inventory/shop-types").POSCustomer & {archived_at:string|null;deleted_at:string|null;notes:string;avatar:string} | undefined;
 }
 
-export type SalesReportFilters={query:string;warehouse:string;event:string;shipment:string;sort:"latest"|"earliest"|"warehouse"};
-export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string};
+export type SalesReportFilters={seller:string;query:string;warehouse:string;event:string;shipment:string;sort:"latest"|"earliest"|"warehouse"};
+export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string|null;seller_name:string};
 export async function readSalesReport(range:TimeRange,filters:SalesReportFilters,offset:number,limit:number) {
   const {sql,distributor}=developmentConnection();
+  const scope=await sellerScope(),viewer=(await currentAccess())?.user.id??null;
+  const selected=scope??filters.seller;
   const [result]=await sql`
     WITH scoped AS (
-      SELECT e.* FROM detailed_sales_report e JOIN distributors d ON d.id=e.distributor_id
-      WHERE d.code=${distributor} AND e.posted_at>=${range.from}::date::timestamp AT TIME ZONE ${businessZone}
+      SELECT e.*,CASE WHEN ${scope}::text IS NULL THEN e.cost ELSE NULL END AS visible_cost,
+        coalesce(original.operator_name,n.sales_snapshot->>'issuer',u.name,'Historical activity')
+        ||CASE WHEN ${scope}::text IS NULL AND original.operator_user_id=${viewer} THEN ' (You)' ELSE '' END AS seller_name
+      FROM detailed_sales_report e JOIN distributors d ON d.id=e.distributor_id
+      JOIN inventory_documents original ON (original.distributor_id,original.id)=(e.distributor_id,e.sale_id)
+      LEFT JOIN sale_invoice_numbers n ON n.sale_id=original.id
+      LEFT JOIN pharmadev_auth_user u ON u.id=original.operator_user_id
+      WHERE d.code=${distributor} AND (${selected}='all' OR original.operator_user_id=${selected})
+        AND e.posted_at>=${range.from}::date::timestamp AT TIME ZONE ${businessZone}
         AND e.posted_at<(${range.to}::date+1)::timestamp AT TIME ZONE ${businessZone}
         AND (${filters.warehouse}='all' OR e.warehouse_code=${filters.warehouse})
         AND (${filters.event}='all' OR e.event_type=${filters.event})
         AND (${filters.shipment}='all' OR e.shipment=${filters.shipment})
-        AND (${filters.query}='' OR strpos(lower(concat_ws(' ',e.reference,e.reason,e.customer_name)),lower(${filters.query}))>0)
+        AND (${filters.query}='' OR strpos(lower(concat_ws(' ',e.reference,e.reason,e.customer_name,original.operator_name,n.sales_snapshot->>'issuer',u.name)),lower(${filters.query}))>0)
     ), totals AS (
       SELECT currency,count(*)::int AS entries,coalesce(sum(sales),0)::text AS sales,
-        coalesce(sum(-least(net,0)),0)::text AS credits,sum(net)::text AS net,sum(tax)::text AS tax,sum(net-cost)::text AS profit
+        coalesce(sum(-least(net,0)),0)::text AS credits,sum(net)::text AS net,sum(tax)::text AS tax,sum(net-visible_cost)::text AS profit
       FROM scoped GROUP BY currency ORDER BY currency
     ), page AS (
       SELECT entry_id,to_char(posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
         reference,event_type AS kind,warehouse,customer_name AS detail,currency,net::text,shipment,reason,sale_id,refund_id,
-        tax::text,cost::text FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
+        seller_name,tax::text,visible_cost::text AS cost FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
         CASE WHEN ${filters.sort}='earliest' THEN posted_at END ASC,posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
     )
     SELECT coalesce((SELECT json_agg(totals)::text FROM totals),'[]') AS totals,

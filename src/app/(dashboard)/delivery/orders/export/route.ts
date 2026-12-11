@@ -1,11 +1,14 @@
+import { requireWorkspace } from "@/lib/auth/access";
 import { z } from "zod";
 import { deliveryAccess, readDeliveries } from "@/lib/inventory/delivery-directory";
 import { deliveryCell,deliveryColumns,deliveryStatuses,selectedDeliveryColumns } from "@/lib/inventory/delivery-table";
 import { reportDownload } from "@/lib/reporting/download";
 
 export async function GET(request:Request){
+  const {seller}=await requireWorkspace();
   const params=new URL(request.url).searchParams;
   const riderId=params.get("rider")??undefined;
+  if(seller&&riderId)return new Response(null,{status:404});
   if(!await deliveryAccess(riderId?"/delivery/riders":"/delivery/orders"))return new Response(null,{status:404});
   if(riderId&&!z.uuid().safeParse(riderId).success)return new Response(null,{status:404});
   const format=params.get("format");

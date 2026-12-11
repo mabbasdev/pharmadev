@@ -69,9 +69,10 @@ const customer=z.object({id,label,phone:z.string().trim().max(80),kind:z.enum(["
   location:z.object({address:z.string().trim().max(350),lat:z.number().min(-90).max(90).nullable(),lng:z.number().min(-180).max(180).nullable()})
     .refine(value=>(value.lat===null)===(value.lng===null)).optional()});
 export async function savePOSCustomer(raw:unknown){
-  await requireStaff();
+  const {seller,user}=await requireWorkspace();
   const {data,success}=customer.safeParse(raw);
   if(!success)return {error:"Enter a name and choose a customer type."};
+  if(seller&&!data.create)return {error:"Only the distributor can edit existing customers."};
   try{
     if(!await allowed("/customers/all"))return {error:"Customer access is unavailable."};
     if(data.location&&featureState("customer_delivery_locations",(await readFeatureSettings()).policies)!=="available")
@@ -82,8 +83,8 @@ export async function savePOSCustomer(raw:unknown){
     const {sql,distributor}=developmentConnection();
     const [,rows]=await sql.transaction([
       sql`SELECT id FROM distributors WHERE code=${distributor} FOR UPDATE`,
-      data.create ? sql`INSERT INTO pos_customers(id,distributor_id,name,phone,kind,group_id,delivery_address,delivery_lat,delivery_lng,license_number,license_expires_on,contact_name,contact_email)
-        SELECT ${data.id},id,${data.label},${data.phone},${data.kind},${data.groupId},${location?.address??""},${location?.lat??null},${location?.lng??null},${license},${expiry}::date,${data.contactName??""},${data.contactEmail??""} FROM distributors WHERE code=${distributor}
+      data.create ? sql`INSERT INTO pos_customers(id,distributor_id,name,phone,kind,group_id,delivery_address,delivery_lat,delivery_lng,license_number,license_expires_on,contact_name,contact_email,created_by)
+        SELECT ${data.id},id,${data.label},${data.phone},${data.kind},${data.groupId},${location?.address??""},${location?.lat??null},${location?.lng??null},${license},${expiry}::date,${data.contactName??""},${data.contactEmail??""},${user.id} FROM distributors WHERE code=${distributor}
         ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name WHERE (pos_customers.distributor_id,pos_customers.name,pos_customers.phone,pos_customers.kind,pos_customers.group_id,pos_customers.delivery_address,pos_customers.delivery_lat,pos_customers.delivery_lng,pos_customers.license_number,pos_customers.license_expires_on,pos_customers.contact_name,pos_customers.contact_email)
           IS NOT DISTINCT FROM (EXCLUDED.distributor_id,EXCLUDED.name,EXCLUDED.phone,EXCLUDED.kind,EXCLUDED.group_id,EXCLUDED.delivery_address,EXCLUDED.delivery_lat,EXCLUDED.delivery_lng,EXCLUDED.license_number,EXCLUDED.license_expires_on,EXCLUDED.contact_name,EXCLUDED.contact_email) RETURNING id,customer_code` :
         sql`UPDATE pos_customers c SET name=${data.label},phone=${data.phone},kind=${data.kind},group_id=${data.groupId},license_number=${license},

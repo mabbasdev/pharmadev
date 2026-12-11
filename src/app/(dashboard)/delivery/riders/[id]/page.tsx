@@ -1,3 +1,4 @@
+import { requireStaff } from "@/lib/auth/access";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { deliveryAccess,readDeliveries,readRiders } from "@/lib/inventory/delivery-directory";
@@ -6,6 +7,7 @@ import DeliveriesTable from "../../deliveries-table";
 import { RiderForm,RiderShare } from "../rider-form";
 
 export default async function Page({params,searchParams}:{params:Promise<{id:string}>;searchParams:Promise<{q?:string}>}){
+  await requireStaff();
   const {id}=await params;
   if(!z.uuid().safeParse(id).success||!await deliveryAccess("/delivery/riders"))notFound();
   const {q}=await searchParams;

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { POSCustomer } from "@/lib/inventory/shop-types";
 
-export function CustomerQuickView({ customer, onClose }: { customer: POSCustomer | null; onClose: () => void }) {
+export function CustomerQuickView({ customer, onClose,restricted=false }: { restricted?:boolean;customer: POSCustomer | null; onClose: () => void }) {
   return <Sheet open={!!customer} onOpenChange={open=>{ if (!open) onClose(); }}>
     {customer && <SheetContent side="right" className="flex w-full flex-col overflow-auto border-border bg-card text-card-foreground sm:max-w-lg">
       <SheetHeader className="border-b p-5 pr-12 text-left">
@@ -24,7 +24,7 @@ export function CustomerQuickView({ customer, onClose }: { customer: POSCustomer
         </div>)}
       </dl>
       <SheetFooter className="border-t p-5">
-        {!customer.archived_at && <Button variant="outline" asChild><Link href={`/customers/all/${customer.id}/edit`}>Edit customer</Link></Button>}
+        {!restricted&&!customer.archived_at && <Button variant="outline" asChild><Link href={`/customers/all/${customer.id}/edit`}>Edit customer</Link></Button>}
         <Button asChild><Link href={`/customers/all/${customer.id}`}>Open profile</Link></Button>
       </SheetFooter>
     </SheetContent>}

@@ -76,6 +76,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const [previous,setPrevious]=useState<Record<string,string>>({});
   const [warehouse,setWarehouse] = useState(warehouses[0]?.id ?? "");
   const [taxRate,setTaxRate] = useState(0);
+  const [walkInNote,setWalkInNote]=useState("");
   const [customer,setCustomer] = useState<POSCustomer|null>(null);
   const [added,setAdded]=useState<POSCustomer[]>([]);
   const [review,setReview] = useState<{ quote: SaleQuote; signature: string } | null>(null);
@@ -101,7 +102,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [amountReceived, setAmountReceived] = useState("");
   const [globalDiscount, setGlobalDiscount] = useState(0);
-  const [holdCart, setHoldCart] = useState<{items:CartItem[];customer:POSCustomer|null;discount:number;tax:number} | null>(null);
+  const [holdCart, setHoldCart] = useState<{items:CartItem[];customer:POSCustomer|null;discount:number;tax:number;walkInNote:string} | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scannerError, setScannerError] = useState("");
   const lastScanRef = useRef<string>("");
@@ -262,7 +263,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   };
 
   const removeFromCart = (id: string) => setCart(cart.filter((c) => c.id !== id));
-  const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setTaxRate(0); setPrevious({}); setCustomer(null); setReview(null); retry.current=null; };
+  const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setTaxRate(0); setPrevious({}); setCustomer(null);setWalkInNote(""); setReview(null); retry.current=null; };
 
   const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount,...(i.unitPrice?{unitPrice:i.unitPrice,...(i.rememberPrice?{rememberPrice:true as const}:{})}:{})})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
   const signature=JSON.stringify(draft);
@@ -280,14 +281,14 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 
   const handleHold = () => {
     if (cart.length === 0) return;
-    setHoldCart({items:[...cart],customer,discount:globalDiscount,tax:taxRate});
+    setHoldCart({items:[...cart],customer,discount:globalDiscount,tax:taxRate,walkInNote});
     clearCart();
     toast.success("Cart held for later");
   };
 
   const handleRecall = () => {
     if (holdCart) {
-      setCart(holdCart.items);setCustomer(holdCart.customer);setGlobalDiscount(holdCart.discount);setTaxRate(holdCart.tax);
+      setCart(holdCart.items);setCustomer(holdCart.customer);setGlobalDiscount(holdCart.discount);setTaxRate(holdCart.tax);setWalkInNote(holdCart.walkInNote);
       setHoldCart(null);
       toast.success("Held cart restored");
     }
@@ -314,7 +315,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 
   const handleCheckout = async () => {
     if (!quote || inFlight.current) return;
-    const payload={...draft,quotedLines:quote.lines,quotedTotal:quote.total,payment:paymentMethod,
+    const payload={...draft,...(!draft.customerId&&walkInNote.trim()?{walkInNote:walkInNote.trim()}:{}),quotedLines:quote.lines,quotedTotal:quote.total,payment:paymentMethod,
       paidAmount:amountReceived || "0",previousPayments:Object.entries(previous).map(([saleId,amount])=>({saleId,amount}))};
     const fingerprint=JSON.stringify(payload);
     if (retry.current && retry.current.signature!==fingerprint) {
@@ -330,6 +331,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
       if (!result.posted) { retry.current=null; setReview(null); setShowCheckout(false); setPrevious({}); toast.error(result.error); return; }
       clearCart();
       publishWorkspaceChange();
+      window.dispatchEvent(new Event("pharmadev-notice-read"));
       toast.success("Sale posted.");
       if (access("/sales/invoices")==="available") router.push(`/sales/invoices/${result.posted.id}/receipt`);
       else if (access("/sales/all")==="available") router.push(`/sales/all/${result.posted.id}/receipt`);
@@ -524,6 +526,11 @@ export default function POSClient({ products, warehouses, quantities,customers,g
             </div>
             {access("/customers/all")==="available" && <CustomerPicker customers={[...customers,...added.filter(c=>!customers.some(p=>p.id===c.id))]}
               groups={groups} value={customer} canCreate={canCreateCustomer} onChange={c=>{setPrevious({});setCustomer(c);if(c&&!customers.some(p=>p.id===c.id))setAdded(a=>[...a.filter(p=>p.id!==c.id),c]);}}/>}
+            {!draft.customerId&&<label className="grid gap-1.5 text-sm font-medium">Walk-in sale notes
+              <textarea maxLength={500} rows={2} value={walkInNote} onChange={event=>setWalkInNote(event.target.value)}
+                placeholder="Add an internal note about this sale" className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm"/>
+              <span className="text-xs font-normal text-muted-foreground">Optional · {walkInNote.length}/500</span>
+            </label>}
             {customer && access("/customers/all")==="available" && <OutstandingBalances key={customer.id} customerId={customer.id}/>}
           </div>
         </div>
@@ -620,7 +627,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
         </>}
 
         {paying && <section aria-label="Payment" className="space-y-4 p-4 sm:p-5">
-          <div><h2 className="text-base font-bold">Payment</h2><p className="text-sm text-muted-foreground">{customer?.name || "Walk-in customer"} · {totalItems} units</p></div>
+          <div><h2 className="text-base font-bold">Payment</h2><p className="text-sm text-muted-foreground">{customer?.name || "Walk-in customer"} · {totalItems} units</p>{!draft.customerId&&walkInNote.trim()&&<p className="mt-2 whitespace-pre-wrap break-words text-sm text-muted-foreground">{walkInNote.trim()}</p>}</div>
           <details className="rounded-xl border bg-background p-3 text-sm">
             <summary className="cursor-pointer font-medium">Allocated stock and unit prices</summary>
             <ul className="mt-2 divide-y">{quote.lines.map(line=><li key={line.layerId} className="flex justify-between gap-2 py-2">

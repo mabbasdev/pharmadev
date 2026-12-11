@@ -1,5 +1,5 @@
 "use server";
-import { requireStaff } from "@/lib/auth/access";
+import { requireStaff,requireWorkspace } from "@/lib/auth/access";
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
@@ -16,7 +16,7 @@ function refresh(){
 
 const deliveryChange=z.object({sale:z.uuid(),rider:z.uuid().optional(),status:z.enum(["dispatch","picked_up","delivered"]).optional()});
 export async function changeDelivery(raw:unknown){
-  await requireStaff();
+  const {user,seller}=await requireWorkspace();
   const result=deliveryChange.safeParse(raw);
   if(!result.success||Boolean(result.data.rider)===Boolean(result.data.status))return "Choose one delivery action.";
   try{
@@ -24,10 +24,14 @@ export async function changeDelivery(raw:unknown){
     const {sale,rider,status}=result.data;
     const {sql,distributor}=developmentConnection();
     if(rider){
+      if(seller)return "Only the distributor can assign a rider.";
       if(!await deliveryAccess("/delivery/riders"))return "Delivery personnel access is unavailable.";
       await sql`SELECT assign_sale_rider(${distributor},${sale},${rider})`;
     }else{
-      await sql`SELECT advance_rider_delivery(${distributor},${sale},${status})`;
+      await sql.transaction([
+        ...(seller?[sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${sale})`]:[]),
+        sql`SELECT advance_rider_delivery(${distributor},${sale},${status})`,
+      ]);
     }
     refresh();
     return null;

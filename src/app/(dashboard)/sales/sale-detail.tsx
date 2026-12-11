@@ -58,6 +58,9 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
               <dt className="text-muted-foreground">{label}</dt><dd className="font-medium capitalize">{value}</dd>
             </div>)}
       </dl>
+      {sale.walk_in_note&&<aside className="rounded-xl border bg-muted/35 p-3">
+        <h2 className="text-sm font-semibold">Walk-in sale notes</h2><p className="mt-1 whitespace-pre-wrap break-words text-sm">{sale.walk_in_note}</p>
+      </aside>}
       <div className="grid gap-2">
         <h2 className="font-semibold">Items Purchased</h2>
         <LedgerTable title="Purchased items" columns={["Product","Quantity","Unit price","Amount"]}
@@ -73,6 +76,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
           <div key={label} className={`flex justify-between gap-3 ${label==="Original total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
       </dl>
     </section>}
+    {seller&&!history&&routeFeatureState("/delivery/orders",project.policies)==="available"&&["pending","dispatched","picked_up","delivered"].includes(sale.shipment_status??"")&&<ActionLink href={`/delivery/orders?q=${encodeURIComponent(sale.reference)}`}>Track delivery</ActionLink>}
     {(sale.shipment_status||(!history&&delivery?.hasCustomer))&&<section aria-label="Delivery and shipment" className="overflow-hidden rounded-xl border bg-card">
       {canAssign&&<div className="grid gap-3 border-b border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-center">
         <div className="flex items-center gap-3">
