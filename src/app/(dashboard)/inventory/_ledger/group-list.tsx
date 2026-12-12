@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Boxes, FilePlus, Pencil, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { AlertDialog,AlertDialogCancel,AlertDialogContent,AlertDialogDescription,AlertDialogFooter,AlertDialogHeader,AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Sheet,SheetContent,SheetDescription,SheetFooter,SheetHeader,SheetTitle } from "@/components/ui/sheet";
+import { quickPreview, Sheet,SheetContent,SheetDescription,SheetFooter,SheetHeader,SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
 import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
@@ -54,17 +54,17 @@ export default function GroupList({kind,lists,medicines}:{kind:"group"|"template
       {!visible.length && <p className="rounded-xl border border-dashed border-border p-6 text-sm text-muted-foreground md:col-span-2">No {label}s match your search.</p>}
     </div>
     <Sheet open={!!selected} onOpenChange={open=>{if(!open)setSelected(null);}}>
-      {selected && <SheetContent side="right" closeClassName="left-4 right-auto top-5" overlayClassName={cn(motion.backdrop,"bg-black/55")} className={cn(motion.drawer,"flex h-dvh w-[calc(100%-1rem)] flex-col gap-0 border-border bg-card p-0 sm:max-w-2xl")}>
-        <SheetHeader className="border-b border-border px-5 py-5 pl-16 text-left"><SheetTitle>{selected.name}</SheetTitle>
+      {selected && <SheetContent side="right" overlayClassName={quickPreview.overlay} className={cn(motion.drawer,quickPreview.surface,"sm:max-w-2xl")}>
+        <SheetHeader className={cn(quickPreview.header,"flex-col gap-1")}><SheetTitle className="text-xl text-foreground">{selected.name}</SheetTitle>
           <SheetDescription>{selected.group_code ? selected.group_code+" · " : ""}{selected.items.length} medicines · {units(selected)} units</SheetDescription></SheetHeader>
-        <div className={cn(motion.panelBody,"min-h-0 flex-1 space-y-4 overflow-y-auto p-5")}>
+        <div className={cn(motion.panelBody,quickPreview.body)}>
           <LedgerTable title="Medicines in this list" columns={["Medicine","Quantity","Unit price","Line total"]} rows={selected.items.map(i=>{
             const m=medicines.find(m=>m.id===i.medicineId), unitPrice=price(i);
             return [m?.name??"Unavailable medicine",`${i.quantity} ${m?.unit??""}`,unitPrice===null?"—":money(unitPrice),unitPrice===null?"—":money(itemTotal([{...i,unitPrice}])!)];
           })}/>
           <p className="text-right font-semibold">Total {total(selected)===null?"—":money(total(selected)!)}</p>
         </div>
-        <SheetFooter className="flex-wrap border-t border-border p-4">
+        <SheetFooter className={cn(quickPreview.footer,"flex-wrap")}>
           <ActionLink href={`${path}/${selected.id}/edit`}><Pencil/> Edit</ActionLink>
           {kind==="group" && <><ActionLink href={`${path}/${selected.id}`}>Full details</ActionLink><ActionLink href={`/inventory/transfers/new?group=${selected.id}`}><Truck/> Ship batch</ActionLink></>}
           <ActionLink href={`/purchases/orders/new?${label==="batch"?"group":"template"}=${selected.id}`} primary><FilePlus/> Create order</ActionLink>

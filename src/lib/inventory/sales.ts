@@ -16,7 +16,7 @@ export async function readInvoiceSettings() {
   const { sql, distributor } = developmentConnection();
   const [row] = await sql`SELECT d.name,s.appearance::text FROM distributors d
     LEFT JOIN invoice_settings s ON d.id=s.distributor_id WHERE d.code=${distributor}`;
-  return { ...invoiceDefaults, merchant:row?.name??invoiceDefaults.merchant, ...(row?.appearance ? JSON.parse(row.appearance) : {}) } as InvoiceSettings;
+  return { ...invoiceDefaults, ...(row?.appearance ? JSON.parse(row.appearance) : {}), merchant:row?.name??invoiceDefaults.merchant } as InvoiceSettings;
 }
 
 export async function readSaleColumns() {

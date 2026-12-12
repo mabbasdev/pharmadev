@@ -1,22 +1,26 @@
 "use client";
 
-import { ScanEye } from "lucide-react";
+import { ArrowUpRight, ScanEye } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Sheet,SheetContent,SheetDescription,SheetFooter,SheetHeader,SheetTitle,SheetTrigger } from "@/components/ui/sheet";
+import { quickPreview, Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { ActionLink } from "./ui";
 
 export default function RecordPreview({label,href,facts}:{label:string;href:string;facts:[string,string][]}) {
   return <Sheet>
-    <SheetTrigger asChild><Button size="sm" variant="outline" aria-label={`Quick view ${label}`}>Quick View</Button></SheetTrigger>
-    <SheetContent side="right" closeClassName="left-4 right-auto top-5" className="flex h-dvh w-[calc(100%-1rem)] flex-col gap-0 border-border bg-card p-0 sm:max-w-xl">
-      <SheetHeader className="flex-row items-center gap-3 border-b border-border px-5 py-5 pl-16 text-left"><ScanEye className="size-5 text-primary"/>
-        <div><SheetTitle>Quick View</SheetTitle><SheetDescription>{label}</SheetDescription></div>
+    <SheetTrigger asChild><Button size="sm" variant="outline" aria-label={`Quick view ${label}`}><ScanEye/> Quick View</Button></SheetTrigger>
+    <SheetContent side="right" className={quickPreview.surface} overlayClassName={quickPreview.overlay}>
+      <SheetHeader className={quickPreview.header}>
+        <span className={quickPreview.icon}><ScanEye size={22}/></span>
+        <div className="min-w-0"><SheetTitle className="break-words text-xl text-foreground">{label}</SheetTitle><SheetDescription>Record preview</SheetDescription></div>
       </SheetHeader>
-      <dl className="grid flex-1 auto-rows-min grid-cols-2 gap-3 overflow-y-auto p-5">
-        {facts.map(([term,val])=><div key={term} className="rounded-xl border border-border bg-background p-3">
-          <dt className="text-xs text-muted-foreground">{term}</dt><dd className="mt-1 break-words text-sm font-semibold">{val}</dd></div>)}
-      </dl>
-      <SheetFooter className="border-t border-border p-4"><ActionLink href={href} primary>View full details</ActionLink></SheetFooter>
+      <div className={quickPreview.body}>
+        <dl className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2">
+          {facts.map(([term,val])=><div key={term} className="min-w-0 bg-background p-4">
+            <dt className="text-xs text-muted-foreground">{term}</dt><dd className="mt-1 break-words text-sm font-semibold">{val||"—"}</dd>
+          </div>)}
+        </dl>
+      </div>
+      <SheetFooter className={quickPreview.footer}><ActionLink href={href} primary>View full details <ArrowUpRight/></ActionLink></SheetFooter>
     </SheetContent>
   </Sheet>;
 }

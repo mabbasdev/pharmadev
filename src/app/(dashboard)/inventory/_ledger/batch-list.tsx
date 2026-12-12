@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Boxes } from "lucide-react";
 import { SearchInput } from "@/components/ui/search-input";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { quickPreview, Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { formatExpiryCutoff } from "@/lib/inventory/expiry";
 import { formatCurrency } from "@/lib/utils";
 import type { Batch } from "@/lib/inventory/ledger-types";
@@ -42,13 +42,13 @@ export default function BatchList({ batches,currency, today }: { batches: Batch[
       <Button variant="outline" disabled={!page} onClick={()=>setPage(page-1)}>Previous</Button><Button variant="outline" disabled={(page+1)*25>=filtered.length} onClick={()=>setPage(page+1)}>Next</Button>
     </div></div>
     <Sheet open={!!preview} onOpenChange={open=>{if(!open)setPreview(null);}}>
-      {preview && <SheetContent side="right" closeClassName="left-4 right-auto top-5" className="flex h-dvh w-[calc(100%-1rem)] flex-col gap-0 border-border bg-card p-0 sm:max-w-2xl">
-        <SheetHeader className="flex-row items-center gap-3 space-y-0 border-b border-border px-5 py-5 pl-16 text-left">
-          <span className="grid size-10 place-items-center rounded-xl bg-primary/10 text-primary"><Boxes className="size-5"/></span>
-          <div><SheetTitle>Quick View</SheetTitle><SheetDescription>{preview.medicine} · {preview.lot_number}</SheetDescription></div>
+      {preview && <SheetContent side="right" overlayClassName={quickPreview.overlay} className={quickPreview.surface}>
+        <SheetHeader className={quickPreview.header}>
+          <span className={quickPreview.icon}><Boxes className="size-5"/></span>
+          <div><SheetTitle className="text-xl text-foreground">{preview.medicine}</SheetTitle><SheetDescription>Lot {preview.lot_number}</SheetDescription></div>
         </SheetHeader>
-        <div className="flex-1 overflow-y-auto p-5"><BatchFacts batch={preview} currency={currency}/></div>
-        <SheetFooter className="border-t border-border p-4"><ActionLink href={`/inventory/expiry/${preview.id}`} primary>View lot details</ActionLink></SheetFooter>
+        <div className={quickPreview.body}><BatchFacts batch={preview} currency={currency}/></div>
+        <SheetFooter className={quickPreview.footer}><ActionLink href={`/inventory/expiry/${preview.id}`} primary>View lot details</ActionLink></SheetFooter>
       </SheetContent>}
     </Sheet>
   </>;

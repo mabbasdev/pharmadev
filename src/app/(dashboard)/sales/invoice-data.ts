@@ -6,12 +6,16 @@ import type { InventoryDocument, SaleQuote } from "@/lib/inventory/ledger-types"
 import { invoiceAmount,invoiceDiscount,lineGross } from "@/lib/inventory/invoice-arithmetic";
 import { readInvoiceSettings } from "@/lib/inventory/sales";
 
+type ItemIdentity={sku?:string;type?:string|null};
+
 type Snapshot={issuer?:string;customer?:{id?:string;phone?:string;address?:string;license?:string}|null;expiries?:Record<string,string|null>;suppliers?:Record<string,string>};
 
 export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
   const {sql,distributor}=developmentConnection();
   const [row]=await sql`
     SELECT n.sales_snapshot::text AS snapshot,
+      (CASE WHEN n.sales_snapshot ? 'itemIdentity' THEN n.sales_snapshot->'itemIdentity'
+        ELSE sale_line_item_identity(n.distributor_id,n.sale_id) END)::text AS item_identity,
       (CASE WHEN n.sales_snapshot ? 'suppliers' THEN n.sales_snapshot->'suppliers' ELSE sale_line_supplier_names(n.distributor_id,n.sale_id) END)::text AS suppliers,n.delivery_snapshot->>'address' AS original_address,
       c.customer_code,a.paid::text AS recorded_payments,r.rider_name,r.rider_phone
     FROM sale_invoice_numbers n JOIN distributors d ON d.id=n.distributor_id
@@ -23,8 +27,9 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
   const snapshot:Snapshot|null=row?.snapshot?JSON.parse(row.snapshot):null;
   const settings=sale.invoice_appearance?{...invoiceDefaults,...JSON.parse(sale.invoice_appearance)}:await readInvoiceSettings();
   const suppliers:Record<string,string>=row?.suppliers?JSON.parse(row.suppliers):{};
+  const items:Record<string,ItemIdentity>=row?.item_identity?JSON.parse(row.item_identity):{};
   const lines=(JSON.parse(sale.sale_lines??"[]") as SaleQuote["lines"]).map(line=>({
-    name:line.name,supplier:suppliers[line.layerId],lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
+    name:line.name,...items[line.layerId],supplier:suppliers[line.layerId],lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
     layerId:line.layerId,expiry:snapshot?.expiries?.[line.layerId],
     discount:invoiceDiscount(lineGross(line.unitPrice,line.quantity),line.revenue),
   }));

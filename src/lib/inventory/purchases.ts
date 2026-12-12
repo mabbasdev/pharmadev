@@ -30,7 +30,7 @@ export type Purchase={id:string;reference:string;supplier:string;warehouse:strin
 
 export async function readPurchaseLines(id:string,available=false){
   const {sql,distributor}=developmentConnection();
-  return await sql`SELECT l.id,m.name,m.sku,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+  return await sql`SELECT l.id,m.name,m.sku,t.name AS medicine_type,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
     CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
     l.unit_cost::text,l.quantity_received AS units,
     coalesce(s.quantity,0)::int AS available,
@@ -42,10 +42,11 @@ export async function readPurchaseLines(id:string,available=false){
     JOIN inventory_cost_layers root ON root.distributor_id=a.distributor_id AND root.receipt_id=a.id
     JOIN inventory_cost_layers l ON l.distributor_id=root.distributor_id AND (l.id=root.id OR (${available} AND l.source_layer_id=root.id))
     JOIN inventory_batches b ON b.id=l.batch_id JOIN medicines m ON m.id=b.medicine_id
+    LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
     LEFT JOIN inventory_layer_balances s ON s.distributor_id=a.distributor_id AND s.layer_id=l.id AND s.warehouse_id=a.warehouse_id
     WHERE d.code=${distributor} AND a.id=${id} AND (NOT ${available} OR s.quantity>0) ORDER BY m.name,b.lot_number,l.id` as PurchaseLine[];
 }
-export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;expiry:string|null;units:number;available:number;returned:number};
+export type PurchaseLine={id:string;name:string;sku:string;medicine_type:string|null;lot:string;unit_cost:string;expiry:string|null;units:number;available:number;returned:number};
 
 export async function readPurchaseReturns(id:string|null=null,purchase:string|null=null,q="",offset=0,status="",limit=51){
   const {sql,distributor}=developmentConnection();

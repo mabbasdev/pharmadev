@@ -16,6 +16,11 @@ export async function creditDocumentData(id:string){
   const data={...original,shareUrl:documentShareUrl("credit",id),documentLabel:"Credit note",originalReference:sale.reference,documentNote:refund.reason,appliedCredit:invoiceAmount(credit-invoiceUnits(refund.payout)),reference:refund.reference,date:refund.posted_at,
     status:"Credit issued",issuer:refund.issuer,saleState:undefined,payment:refund.method,paid:"0",balance:"0",change:"0",refunded:refund.payout,
     subtotal:invoiceAmount(gross),discount:invoiceDiscount(gross,refund.net),net:refund.net,tax:refund.tax,total:invoiceAmount(credit),
-    lines:lines.map(line=>({name:line.name,lot:line.lot??"",quantity:line.quantity,unitPrice:line.unit_price,amount:line.net,expiry:original.lines.find(item=>item.layerId===line.layer_id)?.expiry,supplier:original.lines.find(item=>item.layerId===line.layer_id)?.supplier,discount:invoiceDiscount(lineGross(line.unit_price,line.quantity),line.net)}))};
+    lines:lines.map(line=>{
+      const item=original.lines.find(item=>item.layerId===line.layer_id);
+      return {name:line.name,sku:item?.sku,type:item?.type,lot:line.lot??"",quantity:line.quantity,
+        unitPrice:line.unit_price,amount:line.net,expiry:item?.expiry,supplier:item?.supplier,
+        discount:invoiceDiscount(lineGross(line.unit_price,line.quantity),line.net)};
+    })};
   return {refund,data,total:Number(data.total)};
 }

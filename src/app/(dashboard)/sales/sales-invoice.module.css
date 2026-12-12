@@ -17,7 +17,7 @@
 .items { width: 100%; border-collapse: collapse; font-size: 9pt; }
 .items th, .items td { text-align: left; padding: 5px 6px; border-bottom: 1px solid #ccd8d0; }
 .items th { color: white; background: var(--invoice-ink); }
-.items td:nth-child(n+5), .items th:nth-child(n+5) { text-align: right; }
+.items td:nth-child(n+6), .items th:nth-child(n+6) { text-align: right; }
 .items tr:nth-child(even) { background: #edf4ef; }
 .summary { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; margin-top: 15px; }
 .summary .values { background: #edf4ef; padding: 8px; border: 1px solid #b5c5bc; }

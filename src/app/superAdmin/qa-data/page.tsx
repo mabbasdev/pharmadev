@@ -12,6 +12,7 @@ const seeds = [
   { file: "warehouses.sql", title: "Warehouses", description: "Adds the Main, East and Temporary warehouses." },
   { file: "medicines.sql", title: "Medicines", description: "Adds Medicine A–H and the catalog records they need. Apply on a workspace with no inventory documents or purchase orders." },
   { file: "basic-configuration.sql", title: "Basic operating data", description: "Adds sample customers, suppliers and configuration. Apply after the medicine seed. Email remains off unless you edit the script and provide a test inbox." },
+  { file: "companies.sql", title: "Supplier company profiles", description: "Run after Basic operating data. Fills blank profile fields for Company A and Company B and links unassigned QA medicines to them." },
 ];
 
 export default async function QaDataPage() {

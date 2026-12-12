@@ -11,7 +11,7 @@ import { currentDistributorId,uploadImage,validateImage,discardUploads,ImageUplo
 
 const field=(max:number)=>z.string().trim().max(max);
 const identity=z.object({
-  merchant:field(160).min(1), address:field(350), phone:field(30).refine(value=>!value||validPhone(value)),
+  merchant:field(160).min(1).refine(name=>!/[\x00-\x1f]/.test(name)), address:field(350), phone:field(30).refine(value=>!value||validPhone(value)),
   email:field(160).refine(value=>!value||z.email().safeParse(value).success),
   website:field(200).refine(value=>!value||/^https?:\/\/[^\s]+$/i.test(value)&&z.url().safeParse(value).success),
   businessLicense:field(100), registration:field(100), taxNumber:field(100), owner:field(160),
@@ -34,10 +34,18 @@ export async function saveGeneral(form:FormData) {
     }
     const branding={...parsed.data,...(asset?{logo:asset.url}:form.get("removeLogo")==="on"?{logo:""}:{})};
     const {sql,distributor}=developmentConnection();
-    await sql`INSERT INTO invoice_settings(distributor_id,appearance)
-       SELECT id,${JSON.stringify(branding)}::jsonb FROM distributors WHERE code=${distributor}
-       ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance`;
-    revalidatePath("/settings","layout");
+    const rows=await sql`WITH renamed AS (
+      UPDATE distributors SET name=${parsed.data.merchant} WHERE code=${distributor} RETURNING id
+    )
+    INSERT INTO invoice_settings(distributor_id,appearance)
+    SELECT id,${JSON.stringify(branding)}::jsonb FROM renamed
+    ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance
+    RETURNING distributor_id`;
+    if(!rows.length){
+      if(asset)await discardUploads([asset.fileId]);
+      return "The distributor could not be found.";
+    }
+    revalidatePath("/","layout");
     return null;
   }catch(error){
     if(asset&&error&&typeof error==="object"&&"code" in error&&/^[0-9A-Z]{5}$/.test(String(error.code))&&!String(error.code).startsWith("08"))

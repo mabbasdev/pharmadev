@@ -59,7 +59,7 @@ export async function downloadSalesInvoice(data:InvoiceData){
   doc.setDrawColor(ink).setLineWidth(.45).line(margin,y,right,y);
   y+=5;
   y=Math.max(block(view.counterpartyTitle.toUpperCase(),margin,y,90,view.customer),block(view.contextTitle.toUpperCase(),108,y,90,view.delivery))+6;
-  const widths=data.purchaseDocument?[9,53,24,18,11,29,34]:[9,46,23,17,10,25,24,32];
+  const widths=data.purchaseDocument?[8,22,51,21,17,11,26,31]:[8,21,43,19,16,10,23,22,29];
   const scale=usable/widths.reduce((sum,n)=>sum+n,0);
   const columns=widths.map(n=>n*scale);
   function tableHeader(){
@@ -72,7 +72,7 @@ export async function downloadSalesInvoice(data:InvoiceData){
   tableHeader();
   for(const [i,row] of view.lines.entries()){
     font(8);
-    const cells=row.map((value,j)=>wrap(value,columns[j]-2.2));
+    const cells=row.map((value,j)=>value.split("\n").flatMap(line=>wrap(line,columns[j]-2.2)));
     const height=Math.max(...cells.map(cell=>cell.length))*3.7+2.4;
     if(fit(height))tableHeader();
     if(i%2===0)doc.setFillColor(pale).rect(margin,y,usable,height,"F");

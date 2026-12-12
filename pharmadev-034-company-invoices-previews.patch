@@ -1,0 +1,977 @@
+diff --git a/db/migrations/030_invoice_item_identity.sql b/db/migrations/030_invoice_item_identity.sql
+new file mode 100644
+index 0000000..dd2090b
+--- /dev/null
++++ b/db/migrations/030_invoice_item_identity.sql
+@@ -0,0 +1,34 @@
++BEGIN;
++
++-- The distributor record owns the current organization name.
++UPDATE invoice_settings i
++SET appearance=jsonb_set(i.appearance,'{merchant}',to_jsonb(d.name))
++FROM distributors d
++WHERE i.distributor_id=d.id AND i.appearance->>'merchant' IS DISTINCT FROM d.name;
++
++CREATE FUNCTION public.sale_line_item_identity(tenant uuid, sale uuid)
++RETURNS jsonb LANGUAGE sql STABLE AS $$
++  SELECT coalesce(jsonb_object_agg(item.layer_id::text,jsonb_build_object('sku',item.sku,'type',item.type)),'{}'::jsonb)
++  FROM (
++    SELECT DISTINCT g.layer_id,m.sku,t.name AS type
++    FROM inventory_ledger g
++    JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
++    JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
++    JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
++    LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
++    WHERE g.distributor_id=tenant AND g.document_id=sale AND g.quantity_delta<0
++  ) item;
++$$;
++
++CREATE OR REPLACE FUNCTION public.snapshot_sales_suppliers() RETURNS trigger LANGUAGE plpgsql AS $$
++BEGIN
++  NEW.sales_snapshot:=coalesce(NEW.sales_snapshot,'{}'::jsonb)
++    ||jsonb_build_object('suppliers',sale_line_supplier_names(NEW.distributor_id,NEW.sale_id),
++                         'itemIdentity',sale_line_item_identity(NEW.distributor_id,NEW.sale_id));
++  NEW.appearance:=coalesce(NEW.appearance,'{}'::jsonb)
++    ||(SELECT jsonb_build_object('merchant',name) FROM distributors WHERE id=NEW.distributor_id);
++  RETURN NEW;
++END;
++$$;
++
++COMMIT;
+diff --git a/db/qa/companies.sql b/db/qa/companies.sql
+new file mode 100644
+index 0000000..527f71b
+--- /dev/null
++++ b/db/qa/companies.sql
+@@ -0,0 +1,38 @@
++-- Run after migrations 001–030 and the QA medicine/basic-data seeds.
++-- Creates the QA companies if needed and fills blank profile fields.
++BEGIN;
++SET LOCAL search_path TO public, pg_catalog;
++
++DO $qa$
++DECLARE
++  workspace uuid;
++BEGIN
++  SELECT id INTO STRICT workspace FROM distributors
++  WHERE code='primary-distributor' AND name='PharmaDev QA' AND currency='PKR'
++    AND (SELECT count(*) FROM distributors)=1
++  FOR UPDATE;
++
++  INSERT INTO suppliers (distributor_id,name,contact_name,email,address,drug_license,tax_number,notes)
++  VALUES
++    (workspace,'Company A','QA Contact A','company-a@example.test','QA Office A, Islamabad','QA-DL-A','QA-TAX-A','Synthetic supplier for QA.'),
++    (workspace,'Company B','QA Contact B','company-b@example.test','QA Office B, Rawalpindi','QA-DL-B','QA-TAX-B','Synthetic supplier for QA.')
++  ON CONFLICT (distributor_id,name) DO UPDATE SET
++    contact_name=coalesce(nullif(suppliers.contact_name,''),excluded.contact_name),
++    email=coalesce(nullif(suppliers.email,''),excluded.email),
++    address=coalesce(nullif(suppliers.address,''),excluded.address),
++    drug_license=coalesce(nullif(suppliers.drug_license,''),excluded.drug_license),
++    tax_number=coalesce(nullif(suppliers.tax_number,''),excluded.tax_number),
++    notes=coalesce(nullif(suppliers.notes,''),excluded.notes),
++    profile_version=suppliers.profile_version+1
++  WHERE '' IN (suppliers.contact_name,suppliers.email,suppliers.address,suppliers.drug_license,suppliers.tax_number,suppliers.notes);
++
++  UPDATE medicines m SET preferred_supplier_id=s.id
++  FROM suppliers s
++  WHERE m.distributor_id=workspace AND s.distributor_id=workspace
++    AND m.preferred_supplier_id IS NULL
++    AND ((m.sku IN ('QA-A','QA-B','QA-C','QA-D') AND s.name='Company A')
++      OR (m.sku IN ('QA-E','QA-F','QA-G','QA-H') AND s.name='Company B'));
++END;
++$qa$;
++
++COMMIT;
+diff --git a/src/app/(dashboard)/customers/_directory/customer-quick-view.tsx b/src/app/(dashboard)/customers/_directory/customer-quick-view.tsx
+index a3a2025..aebb899 100644
+--- a/src/app/(dashboard)/customers/_directory/customer-quick-view.tsx
++++ b/src/app/(dashboard)/customers/_directory/customer-quick-view.tsx
+@@ -1,31 +1,52 @@
+ "use client";
+ 
++import { ArrowUpRight, Building2, ContactRound, MapPin, Pencil, UserRound } from "lucide-react";
+ import Link from "@/components/ui/feature-link";
+ import { Button } from "@/components/ui/button";
+-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
++import { quickPreview, Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
++import { mapsDirections } from "@/lib/inventory/delivery";
+ import type { POSCustomer } from "@/lib/inventory/shop-types";
+ 
+-export function CustomerQuickView({ customer, onClose,restricted=false }: { restricted?:boolean;customer: POSCustomer | null; onClose: () => void }) {
+-  return <Sheet open={!!customer} onOpenChange={open=>{ if (!open) onClose(); }}>
+-    {customer && <SheetContent side="right" className="flex w-full flex-col overflow-auto border-border bg-card text-card-foreground sm:max-w-lg">
+-      <SheetHeader className="border-b p-5 pr-12 text-left">
+-        <SheetTitle>{customer.name}</SheetTitle>
+-        <SheetDescription>{customer.kind === "pharmacy" ? "Pharmacy" : "Individual"} · {customer.archived_at ? "Archived" : "Active"}</SheetDescription>
++function Details({title,fields}:{title:string;fields:Array<[string,string|null|undefined]>}){
++  return <section className="space-y-3">
++    <h3 className="font-semibold">{title}</h3>
++    <dl className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2">
++      {fields.map(([label,value])=><div key={label} className="min-w-0 bg-background px-4 py-3">
++        <dt className="text-xs text-muted-foreground">{label}</dt>
++        <dd className="mt-1 break-words text-sm font-medium">{value||"—"}</dd>
++      </div>)}
++    </dl>
++  </section>;
++}
++
++export function CustomerQuickView({customer,onClose,restricted=false}:{restricted?:boolean;customer:POSCustomer|null;onClose:()=>void}){
++  const pharmacy=customer?.kind==="pharmacy";
++  const Icon=pharmacy?Building2:UserRound;
++  const map=customer&&(customer.delivery_address||customer.delivery_lat!=null&&customer.delivery_lng!=null)
++    ? mapsDirections({address:customer.delivery_address??"",lat:customer.delivery_lat??null,lng:customer.delivery_lng??null}) : "";
++  return <Sheet open={!!customer} onOpenChange={open=>{if(!open)onClose();}}>
++    {customer&&<SheetContent side="right" className={quickPreview.surface} overlayClassName={quickPreview.overlay}>
++      <SheetHeader className={quickPreview.header}>
++        <span className={quickPreview.icon}><Icon size={23}/></span>
++        <div className="min-w-0">
++          <SheetTitle className="break-words text-xl text-foreground">{customer.name}</SheetTitle>
++          <SheetDescription>{pharmacy?"Pharmacy":"Individual"}{customer.customer_code&&` · ${customer.customer_code}`}</SheetDescription>
++          <span className={customer.archived_at?"mt-2 inline-flex rounded-full bg-muted px-2.5 py-1 text-xs":"mt-2 inline-flex rounded-full bg-success/10 px-2.5 py-1 text-xs font-medium text-success"}>{customer.archived_at?"Archived":"Active"}</span>
++        </div>
+       </SheetHeader>
+-      <dl className="grid grid-cols-2 gap-4 p-5 text-sm">
+-        {[
+-          ["Customer ID", customer.customer_code], ["Group", customer.group_name],
+-          ["Phone", customer.phone], ["Email", customer.contact_email],
+-          ["Contact person", customer.contact_name], ["Delivery address", customer.delivery_address],
+-          ...(customer.kind === "pharmacy" ? [["Pharmacy licence", customer.license_number], ["Licence expiry", customer.license_expires_on]] : []),
+-        ].map(([label, value]) => <div key={label} className="min-w-0">
+-          <dt className="font-medium text-muted-foreground">{label}</dt>
+-          <dd className="mt-1 break-words">{value || "—"}</dd>
+-        </div>)}
+-      </dl>
+-      <SheetFooter className="border-t p-5">
+-        {!restricted&&!customer.archived_at && <Button variant="outline" asChild><Link href={`/customers/all/${customer.id}/edit`}>Edit customer</Link></Button>}
+-        <Button asChild><Link href={`/customers/all/${customer.id}`}>Open profile</Link></Button>
++      <div className={quickPreview.body}>
++        <div className="grid grid-cols-2 gap-3">
++          <Details title="Customer group" fields={[[ "Group",customer.group_name ]]}/>
++          <Details title="Discount" fields={[[ "At checkout",`${Number(customer.discount)}%` ]]}/>
++        </div>
++        <Details title="Contact information" fields={[[ "Phone",customer.phone ],[ "Email",customer.contact_email ],[ "Contact person",customer.contact_name ]]}/>
++        {pharmacy&&<Details title="Pharmacy license" fields={[[ "License number",customer.license_number ],[ "Expiry date",customer.license_expires_on ]]}/>}
++        <Details title="Delivery" fields={[[ "Address",customer.delivery_address ]]}/>
++        {map&&<Button variant="outline" asChild><a href={map} target="_blank" rel="noreferrer"><MapPin/> Open in Maps</a></Button>}
++      </div>
++      <SheetFooter className={quickPreview.footer}>
++        {!restricted&&!customer.archived_at&&<Button variant="outline" asChild><Link href={`/customers/all/${customer.id}/edit`} onClick={onClose}><Pencil/> Edit customer</Link></Button>}
++        <Button asChild><Link href={`/customers/all/${customer.id}`} onClick={onClose}><ContactRound/> Open profile <ArrowUpRight/></Link></Button>
+       </SheetFooter>
+     </SheetContent>}
+   </Sheet>;
+diff --git a/src/app/(dashboard)/customers/_directory/directory.tsx b/src/app/(dashboard)/customers/_directory/directory.tsx
+index 7c858e8..5d96b47 100644
+--- a/src/app/(dashboard)/customers/_directory/directory.tsx
++++ b/src/app/(dashboard)/customers/_directory/directory.tsx
+@@ -5,7 +5,7 @@ import { Ellipsis,ExternalLink,Eye,Pencil,Plus,Users } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "@/components/ui/dialog";
+-import { DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
++import { DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuSeparator,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+ import { CatalogSelect,popupItem,popupSurface } from "../../inventory/medicines/catalog-fields";
+ import { mapsDirections } from "@/lib/inventory/delivery";
+ import { CustomerQuickView } from "./customer-quick-view";
+@@ -15,6 +15,7 @@ import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
+ import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
+ 
+ export function CustomerDirectory({customers,restricted=false}:{customers:POSCustomer[];restricted?:boolean}){
++  const menuButton=useRef<HTMLButtonElement|null>(null);
+   const [quickView,setQuickView]=useState<POSCustomer|null>(null);
+   const [showArchived,setShowArchived]=useState(false);
+   const [filter,setFilter]=useState("all");
+@@ -33,19 +34,19 @@ export function CustomerDirectory({customers,restricted=false}:{customers:POSCus
+     <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
+       rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",c.license_number||"—",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
+-        <div key={c.id} className="flex items-center gap-1">
+-          <Button size="icon" variant="ghost" title="Quick view" aria-label={`Quick view ${c.name}`} onClick={()=>setQuickView(c)}><Eye className="size-4"/></Button>
+-          {!restricted&&!c.archived_at&&<Button size="icon" variant="ghost" asChild><Link title="Edit" aria-label={`Edit ${c.name}`} href={`/customers/all/${c.id}/edit`}><Pencil className="size-4"/></Link></Button>}
+-          <DropdownMenu modal={false}>
+-            <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className={tableTheme.trigger} aria-label={`More actions for ${c.name}`}><Ellipsis/></Button></DropdownMenuTrigger>
+-            <DropdownMenuContent align="end" className={popupSurface}>
+-              <DropdownMenuItem asChild className={popupItem}><Link href={`/customers/all/${c.id}`}><ExternalLink/>Open customer profile</Link></DropdownMenuItem>
+-              <DropdownMenuItem className={popupItem} onSelect={()=>setQuickView(c)}><Eye/>Quick view</DropdownMenuItem>
+-              {!restricted&&!c.archived_at&&<DropdownMenuItem asChild className={popupItem}><Link href={`/customers/all/${c.id}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>}
+-            </DropdownMenuContent>
+-          </DropdownMenu>
+-        </div>])}/>
+-    <CustomerQuickView restricted={restricted} customer={quickView} onClose={()=>setQuickView(null)}/>
++        <DropdownMenu key={c.id} modal={false}>
++          <DropdownMenuTrigger asChild>
++            <Button size="icon" variant="ghost" id={`customer-actions-${c.id}`} className={tableTheme.trigger} aria-label={`Actions for ${c.name}`}><Ellipsis/></Button>
++          </DropdownMenuTrigger>
++          <DropdownMenuContent align="end" sideOffset={7} collisionPadding={12} className={`${popupSurface} z-[60] w-52`}>
++            <DropdownMenuLabel className="truncate text-xs font-medium text-muted-foreground">{c.name}</DropdownMenuLabel>
++            <DropdownMenuSeparator/>
++            <DropdownMenuItem asChild className={`${popupItem} gap-2.5`}><Link href={`/customers/all/${c.id}`}><ExternalLink/>Open profile</Link></DropdownMenuItem>
++            <DropdownMenuItem className={`${popupItem} gap-2.5`} onSelect={()=>{menuButton.current=document.getElementById(`customer-actions-${c.id}`) as HTMLButtonElement|null;setQuickView(c);}}><Eye/>Quick view</DropdownMenuItem>
++            {!restricted&&!c.archived_at&&<DropdownMenuItem asChild className={`${popupItem} gap-2.5`}><Link href={`/customers/all/${c.id}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>}
++          </DropdownMenuContent>
++        </DropdownMenu>])}/>
++    <CustomerQuickView restricted={restricted} customer={quickView} onClose={()=>{setQuickView(null);requestAnimationFrame(()=>menuButton.current?.focus());}}/>
+   </main>;
+ }
+ 
+diff --git a/src/app/(dashboard)/inventory/_ledger/batch-list.tsx b/src/app/(dashboard)/inventory/_ledger/batch-list.tsx
+index d72d53e..1405721 100644
+--- a/src/app/(dashboard)/inventory/_ledger/batch-list.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/batch-list.tsx
+@@ -4,7 +4,7 @@ import { useState } from "react";
+ import { Boxes } from "lucide-react";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { Button } from "@/components/ui/button";
+-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
++import { quickPreview, Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+ import { formatExpiryCutoff } from "@/lib/inventory/expiry";
+ import { formatCurrency } from "@/lib/utils";
+ import type { Batch } from "@/lib/inventory/ledger-types";
+@@ -42,13 +42,13 @@ export default function BatchList({ batches,currency, today }: { batches: Batch[
+       <Button variant="outline" disabled={!page} onClick={()=>setPage(page-1)}>Previous</Button><Button variant="outline" disabled={(page+1)*25>=filtered.length} onClick={()=>setPage(page+1)}>Next</Button>
+     </div></div>
+     <Sheet open={!!preview} onOpenChange={open=>{if(!open)setPreview(null);}}>
+-      {preview && <SheetContent side="right" closeClassName="left-4 right-auto top-5" className="flex h-dvh w-[calc(100%-1rem)] flex-col gap-0 border-border bg-card p-0 sm:max-w-2xl">
+-        <SheetHeader className="flex-row items-center gap-3 space-y-0 border-b border-border px-5 py-5 pl-16 text-left">
+-          <span className="grid size-10 place-items-center rounded-xl bg-primary/10 text-primary"><Boxes className="size-5"/></span>
+-          <div><SheetTitle>Quick View</SheetTitle><SheetDescription>{preview.medicine} · {preview.lot_number}</SheetDescription></div>
++      {preview && <SheetContent side="right" overlayClassName={quickPreview.overlay} className={quickPreview.surface}>
++        <SheetHeader className={quickPreview.header}>
++          <span className={quickPreview.icon}><Boxes className="size-5"/></span>
++          <div><SheetTitle className="text-xl text-foreground">{preview.medicine}</SheetTitle><SheetDescription>Lot {preview.lot_number}</SheetDescription></div>
+         </SheetHeader>
+-        <div className="flex-1 overflow-y-auto p-5"><BatchFacts batch={preview} currency={currency}/></div>
+-        <SheetFooter className="border-t border-border p-4"><ActionLink href={`/inventory/expiry/${preview.id}`} primary>View lot details</ActionLink></SheetFooter>
++        <div className={quickPreview.body}><BatchFacts batch={preview} currency={currency}/></div>
++        <SheetFooter className={quickPreview.footer}><ActionLink href={`/inventory/expiry/${preview.id}`} primary>View lot details</ActionLink></SheetFooter>
+       </SheetContent>}
+     </Sheet>
+   </>;
+diff --git a/src/app/(dashboard)/inventory/_ledger/group-list.tsx b/src/app/(dashboard)/inventory/_ledger/group-list.tsx
+index af9fcb4..d5376fd 100644
+--- a/src/app/(dashboard)/inventory/_ledger/group-list.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/group-list.tsx
+@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
+ import { Boxes, FilePlus, Pencil, Trash2, Truck } from "lucide-react";
+ import { toast } from "sonner";
+ import { AlertDialog,AlertDialogCancel,AlertDialogContent,AlertDialogDescription,AlertDialogFooter,AlertDialogHeader,AlertDialogTitle } from "@/components/ui/alert-dialog";
+-import { Sheet,SheetContent,SheetDescription,SheetFooter,SheetHeader,SheetTitle } from "@/components/ui/sheet";
++import { quickPreview, Sheet,SheetContent,SheetDescription,SheetFooter,SheetHeader,SheetTitle } from "@/components/ui/sheet";
+ import { Button } from "@/components/ui/button";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { useCurrencyFormatter } from "@/components/providers/ProjectSettings";
+@@ -54,17 +54,17 @@ export default function GroupList({kind,lists,medicines}:{kind:"group"|"template
+       {!visible.length && <p className="rounded-xl border border-dashed border-border p-6 text-sm text-muted-foreground md:col-span-2">No {label}s match your search.</p>}
+     </div>
+     <Sheet open={!!selected} onOpenChange={open=>{if(!open)setSelected(null);}}>
+-      {selected && <SheetContent side="right" closeClassName="left-4 right-auto top-5" overlayClassName={cn(motion.backdrop,"bg-black/55")} className={cn(motion.drawer,"flex h-dvh w-[calc(100%-1rem)] flex-col gap-0 border-border bg-card p-0 sm:max-w-2xl")}>
+-        <SheetHeader className="border-b border-border px-5 py-5 pl-16 text-left"><SheetTitle>{selected.name}</SheetTitle>
++      {selected && <SheetContent side="right" overlayClassName={quickPreview.overlay} className={cn(motion.drawer,quickPreview.surface,"sm:max-w-2xl")}>
++        <SheetHeader className={cn(quickPreview.header,"flex-col gap-1")}><SheetTitle className="text-xl text-foreground">{selected.name}</SheetTitle>
+           <SheetDescription>{selected.group_code ? selected.group_code+" · " : ""}{selected.items.length} medicines · {units(selected)} units</SheetDescription></SheetHeader>
+-        <div className={cn(motion.panelBody,"min-h-0 flex-1 space-y-4 overflow-y-auto p-5")}>
++        <div className={cn(motion.panelBody,quickPreview.body)}>
+           <LedgerTable title="Medicines in this list" columns={["Medicine","Quantity","Unit price","Line total"]} rows={selected.items.map(i=>{
+             const m=medicines.find(m=>m.id===i.medicineId), unitPrice=price(i);
+             return [m?.name??"Unavailable medicine",`${i.quantity} ${m?.unit??""}`,unitPrice===null?"—":money(unitPrice),unitPrice===null?"—":money(itemTotal([{...i,unitPrice}])!)];
+           })}/>
+           <p className="text-right font-semibold">Total {total(selected)===null?"—":money(total(selected)!)}</p>
+         </div>
+-        <SheetFooter className="flex-wrap border-t border-border p-4">
++        <SheetFooter className={cn(quickPreview.footer,"flex-wrap")}>
+           <ActionLink href={`${path}/${selected.id}/edit`}><Pencil/> Edit</ActionLink>
+           {kind==="group" && <><ActionLink href={`${path}/${selected.id}`}>Full details</ActionLink><ActionLink href={`/inventory/transfers/new?group=${selected.id}`}><Truck/> Ship batch</ActionLink></>}
+           <ActionLink href={`/purchases/orders/new?${label==="batch"?"group":"template"}=${selected.id}`} primary><FilePlus/> Create order</ActionLink>
+diff --git a/src/app/(dashboard)/inventory/_ledger/record-preview.tsx b/src/app/(dashboard)/inventory/_ledger/record-preview.tsx
+index 473ce80..92eedc7 100644
+--- a/src/app/(dashboard)/inventory/_ledger/record-preview.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/record-preview.tsx
+@@ -1,22 +1,26 @@
+-"use client";
+-
+-import { ScanEye } from "lucide-react";
+-import { Button } from "@/components/ui/button";
+-import { Sheet,SheetContent,SheetDescription,SheetFooter,SheetHeader,SheetTitle,SheetTrigger } from "@/components/ui/sheet";
+-import { ActionLink } from "./ui";
+-
+-export default function RecordPreview({label,href,facts}:{label:string;href:string;facts:[string,string][]}) {
+-  return <Sheet>
+-    <SheetTrigger asChild><Button size="sm" variant="outline" aria-label={`Quick view ${label}`}>Quick View</Button></SheetTrigger>
+-    <SheetContent side="right" closeClassName="left-4 right-auto top-5" className="flex h-dvh w-[calc(100%-1rem)] flex-col gap-0 border-border bg-card p-0 sm:max-w-xl">
+-      <SheetHeader className="flex-row items-center gap-3 border-b border-border px-5 py-5 pl-16 text-left"><ScanEye className="size-5 text-primary"/>
+-        <div><SheetTitle>Quick View</SheetTitle><SheetDescription>{label}</SheetDescription></div>
+-      </SheetHeader>
+-      <dl className="grid flex-1 auto-rows-min grid-cols-2 gap-3 overflow-y-auto p-5">
+-        {facts.map(([term,val])=><div key={term} className="rounded-xl border border-border bg-background p-3">
+-          <dt className="text-xs text-muted-foreground">{term}</dt><dd className="mt-1 break-words text-sm font-semibold">{val}</dd></div>)}
+-      </dl>
+-      <SheetFooter className="border-t border-border p-4"><ActionLink href={href} primary>View full details</ActionLink></SheetFooter>
+-    </SheetContent>
+-  </Sheet>;
+-}
++"use client";
++
++import { ArrowUpRight, ScanEye } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { quickPreview, Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
++import { ActionLink } from "./ui";
++
++export default function RecordPreview({label,href,facts}:{label:string;href:string;facts:[string,string][]}) {
++  return <Sheet>
++    <SheetTrigger asChild><Button size="sm" variant="outline" aria-label={`Quick view ${label}`}><ScanEye/> Quick View</Button></SheetTrigger>
++    <SheetContent side="right" className={quickPreview.surface} overlayClassName={quickPreview.overlay}>
++      <SheetHeader className={quickPreview.header}>
++        <span className={quickPreview.icon}><ScanEye size={22}/></span>
++        <div className="min-w-0"><SheetTitle className="break-words text-xl text-foreground">{label}</SheetTitle><SheetDescription>Record preview</SheetDescription></div>
++      </SheetHeader>
++      <div className={quickPreview.body}>
++        <dl className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2">
++          {facts.map(([term,val])=><div key={term} className="min-w-0 bg-background p-4">
++            <dt className="text-xs text-muted-foreground">{term}</dt><dd className="mt-1 break-words text-sm font-semibold">{val||"—"}</dd>
++          </div>)}
++        </dl>
++      </div>
++      <SheetFooter className={quickPreview.footer}><ActionLink href={href} primary>View full details <ArrowUpRight/></ActionLink></SheetFooter>
++    </SheetContent>
++  </Sheet>;
++}
+diff --git a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+index e7115eb..d52619a 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+@@ -6,7 +6,7 @@ import { useOptimistic, useState, useTransition, type ReactNode } from "react";
+ import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye, ReceiptText } from "lucide-react";
+ import { toast } from "sonner";
+ import { Button } from "@/components/ui/button";
+-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
++import { quickPreview, Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { cn, formatCurrency } from "@/lib/utils";
+@@ -176,8 +176,8 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+                       <button type="button" className="flex items-center gap-3 rounded-lg text-left transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary" onClick={() => quickView(medicine)}>
+                         {imagesEnabled && <MedicinePhoto src={medicine.primary_image} size={40} />}
+                         <span>
+-                          <span className="block font-medium">{medicine.name}</span>
+-                          <span className="block text-xs text-muted-foreground">{medicine.generic_name}</span>
++                          <span className="block font-medium">{medicine.name}{medicine.medicine_type&&<span className="font-normal text-muted-foreground"> · {medicine.medicine_type}</span>}</span>
++                          <span className="block text-xs text-muted-foreground">{medicine.preferred_supplier||"No preferred supplier"}</span>
+                         </span>
+                       </button>
+                     </td>
+@@ -232,16 +232,16 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+ 
+       <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
+         {panel && (
+-          <SheetContent side="right" closeClassName="left-4 right-auto top-5" overlayClassName={cn(motion.backdrop, "bg-black/55")}
+-            className={cn(motion.drawer, "flex h-dvh w-[calc(100%_-_1rem)] flex-col gap-0 overflow-hidden border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-2xl")}>
+-            <SheetHeader className="shrink-0 flex-row items-center gap-3 space-y-0 border-b border-border px-5 py-5 pl-16 text-left sm:pl-16">
+-              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Pill aria-hidden className="size-5" /></span>
++          <SheetContent side="right" overlayClassName={quickPreview.overlay}
++            className={cn(motion.drawer, quickPreview.surface,"sm:max-w-2xl")}>
++            <SheetHeader className={quickPreview.header}>
++              <span className={quickPreview.icon}><Pill aria-hidden className="size-5" /></span>
+               <div className="min-w-0">
+-                <SheetTitle className="text-foreground">Quick View</SheetTitle>
+-                <SheetDescription className="break-words text-muted-foreground">{panel.name}</SheetDescription>
++                <SheetTitle className="break-words text-xl text-foreground">{panel.name}</SheetTitle>
++                <SheetDescription className="break-words text-muted-foreground">{[panel.sku,panel.medicine_type,panel.preferred_supplier].filter(Boolean).join(" · ")}</SheetDescription>
+               </div>
+             </SheetHeader>
+-            <div className={cn(motion.panelBody, "min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7")}>
++            <div className={cn(motion.panelBody, quickPreview.body)}>
+               {imagesEnabled && (
+                 <div className="mb-5 grid grid-cols-5 gap-2 sm:gap-3" aria-label="Medicine images">
+                   {(panel.image_urls ? (JSON.parse(panel.image_urls) as string[]).slice(0, 5) : []).concat(Array<string>(5).fill("")).slice(0, 5).map((url, index) => (
+@@ -255,7 +255,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+               )}
+               <MedicineDetails medicine={panel} quick />
+             </div>
+-            <SheetFooter className="border-t border-border px-5 py-4 sm:px-7">
++            <SheetFooter className={quickPreview.footer}>
+               <Button asChild><Link href={`${catalogPath}/${panel.id}`} onClick={() => setPanelOpen(false)}>View full details <Eye /></Link></Button>
+             </SheetFooter>
+           </SheetContent>
+diff --git a/src/app/(dashboard)/purchases/orders/document-data.ts b/src/app/(dashboard)/purchases/orders/document-data.ts
+index 5725314..b3f5204 100644
+--- a/src/app/(dashboard)/purchases/orders/document-data.ts
++++ b/src/app/(dashboard)/purchases/orders/document-data.ts
+@@ -1,4 +1,5 @@
+ import "server-only";
++import { developmentConnection } from "@/lib/db/development";
+ import { documentShareUrl } from "@/lib/inventory/document-share";
+ import { itemTotal } from "@/lib/inventory/group-pricing";
+ import type { InvoiceData } from "@/lib/inventory/invoices";
+@@ -8,6 +9,13 @@ import { readInvoiceSettings } from "@/lib/inventory/sales";
+ export async function purchaseOrderDocumentData(order:PurchaseDraft):Promise<InvoiceData>{
+   const settings=await readInvoiceSettings();
+   const total=itemTotal(order.items)??"0";
++  const {sql,distributor}=developmentConnection();
++  const ids=JSON.stringify(order.items.map(line=>line.medicineId));
++  const catalog=await sql`SELECT m.id,m.sku,t.name AS type FROM medicines m
++    JOIN distributors d ON d.id=m.distributor_id
++    LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
++    WHERE d.code=${distributor} AND m.id IN (SELECT value::uuid FROM jsonb_array_elements_text(${ids}::jsonb))`;
++  const items=new Map(catalog.map(item=>[item.id,item]));
+   return {
+     documentLabel:"Purchase Order",purchaseOrder:true,purchaseDocument:"order",shareUrl:documentShareUrl("order",order.id),
+     reference:order.reference,date:order.ordered_on,currency:order.currency,customer:order.supplier,warehouse:"",
+@@ -15,7 +23,10 @@ export async function purchaseOrderDocumentData(order:PurchaseDraft):Promise<Inv
+       order.remaining.length===0?"Received":order.receipt_count?"Part received":"Open",
+     subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,paid:"0",balance:"0",change:"0",refunded:"0",
+     settings,
+-    lines:order.items.map(line=>({name:[line.medicineName??line.sku??"Medicine",line.sku,line.unit].filter(Boolean).join(" / "),
+-      lot:"",quantity:line.quantity,unitPrice:line.unitPrice??"0",amount:itemTotal([line])??"0"})),
++    lines:order.items.map(line=>{
++      const item=items.get(line.medicineId);
++      return {name:line.medicineName??line.sku??"Medicine",sku:line.sku??item?.sku,type:item?.type,
++        supplier:order.supplier,lot:"",quantity:line.quantity,unitPrice:line.unitPrice??"0",amount:itemTotal([line])??"0"};
++    }),
+   };
+ }
+diff --git a/src/app/(dashboard)/purchases/purchase-document-data.ts b/src/app/(dashboard)/purchases/purchase-document-data.ts
+index 5b66be3..ce1692a 100644
+--- a/src/app/(dashboard)/purchases/purchase-document-data.ts
++++ b/src/app/(dashboard)/purchases/purchase-document-data.ts
+@@ -15,13 +15,13 @@ export async function purchaseInvoiceData(purchase:Purchase,rows:PurchaseLine[])
+     subtotal:purchase.total,discount:"0",net:purchase.net,taxRate:"0",tax:"0",total:purchase.total,
+     paid:purchase.paid,credited:purchase.credit,refunded:purchase.refunded,balance:purchase.balance,change:"0",
+     settings:await readInvoiceSettings(),
+-    lines:rows.map(row=>({name:row.name,lot:row.lot,expiry:row.expiry,quantity:row.units,
++    lines:rows.map(row=>({name:row.name,sku:row.sku,type:row.medicine_type,supplier:purchase.supplier,lot:row.lot,expiry:row.expiry,quantity:row.units,
+       unitPrice:row.unit_cost,amount:invoiceAmount(lineGross(row.unit_cost,row.units))})),
+   };
+ }
+ 
+ export async function goodsReceiptData(receipt:InventoryDocument,movements:Movement[],purchase?:Purchase):Promise<InvoiceData>{
+-  const lines=movementLines(movements);
++  const lines=movementLines(movements,receipt.supplier);
+   const total=purchase?.total??invoiceAmount(lines.reduce((sum,line)=>sum+invoiceUnits(line.amount),BigInt(0)));
+   return {
+     purchaseDocument:"receipt",goodsReceipt:true,documentLabel:"Goods Receipt",
+@@ -41,14 +41,14 @@ export async function purchaseReturnData(record:PurchaseReturn,movements:Movemen
+     customer:record.supplier,warehouse:movements[0]?.warehouse??"",customerGroup:null,payment:null,status:record.status,
+     subtotal:record.amount,discount:"0",net:record.amount,taxRate:"0",tax:"0",total:record.amount,
+     paid:record.paid,refunded:"0",balance:record.balance,change:"0",shareUrl:documentShareUrl("purchase-return",record.id),
+-    settings:await readInvoiceSettings(),lines:movementLines(movements),
++    settings:await readInvoiceSettings(),lines:movementLines(movements,record.supplier),
+   };
+ }
+ 
+-function movementLines(rows:Movement[]):InvoiceLine[]{
++function movementLines(rows:Movement[],supplier:string|null):InvoiceLine[]{
+   return rows.map(row=>{
+     const quantity=Math.abs(row.delta);
+-    return {name:row.medicine,lot:row.lot,expiry:row.expiry,quantity,unitPrice:row.unit_cost??"0",
++    return {name:row.medicine,sku:row.sku,type:row.medicine_type,supplier:supplier??undefined,lot:row.lot,expiry:row.expiry,quantity,unitPrice:row.unit_cost??"0",
+       amount:invoiceAmount(lineGross(row.unit_cost??"0",quantity)),unknownCost:row.unit_cost===null};
+   });
+ }
+diff --git a/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx b/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
+index a388a5d..71522d0 100644
+--- a/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
++++ b/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
+@@ -1,4 +1,6 @@
+ "use client";
++import { Building2, FileCheck2, FileUp, Save } from "lucide-react";
++import Link from "@/components/ui/feature-link";
+ import { useRouter } from "next/navigation";
+ import { useState,useTransition } from "react";
+ import { Button } from "@/components/ui/button";
+@@ -10,14 +12,19 @@ import { saveSupplier,changeSupplierLink } from "./actions";
+ export function SupplierEditor({supplier}:{supplier?:SupplierProfile}){
+   const router=useRouter(),[pending,start]=useTransition(),[error,setError]=useState("");
+   const fields=[
+-    {key:"name",title:"Supplier name",max:160,required:true,type:"text"},
+-    {key:"contact_name",title:"Contact person",max:160,type:"text"},
+-    {key:"phone",title:"Phone",max:40,type:"tel"},
+-    {key:"email",title:"Email",max:160,type:"email"},
+-    {key:"tax_number",title:"Tax registration number",max:120,type:"text"},
+-    {key:"drug_license",title:"Drug license number",max:120,type:"text"},
++    {key:"name",title:"Company name",max:160,required:true,type:"text",placeholder:"e.g. Horizon Pharma Distributors"},
++    {key:"contact_name",title:"Contact person",max:160,type:"text",placeholder:"e.g. Sana Ahmed"},
++    {key:"phone",title:"Phone",max:40,type:"tel",placeholder:"e.g. +92 300 1234567"},
++    {key:"email",title:"Email",max:160,type:"email",placeholder:"e.g. orders@example.com"},
++    {key:"tax_number",title:"Tax registration number",max:120,type:"text",placeholder:"Enter the NTN or tax ID"},
++    {key:"drug_license",title:"Drug license number",max:120,type:"text",placeholder:"Enter the number printed on the license"},
+   ] as const;
+-  return <form className={panelStyle} onSubmit={event=>{
++  const [licenseFile,setLicenseFile]=useState("");
++  const renderFields=(items:typeof fields[number][])=>items.map(f=><Field key={f.key} label={f.title}>
++    <input className={inputStyle} name={f.key} type={f.type} placeholder={f.placeholder}
++      maxLength={f.max} required={"required" in f} defaultValue={supplier?.[f.key]}/>
++  </Field>);
++  return <form className="space-y-5" onSubmit={event=>{
+     event.preventDefault();setError("");const values=new FormData(event.currentTarget);
+     start(async()=>{try{
+       const result=await saveSupplier(supplier?.id??null,values);
+@@ -25,23 +32,50 @@ export function SupplierEditor({supplier}:{supplier?:SupplierProfile}){
+       else{router.push(`/purchases/suppliers/${result.id}`);router.refresh();}
+     }catch{setError("Could not save the supplier.");}});
+   }}>
+-    <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
++    <fieldset disabled={pending} className="space-y-5">
+       {supplier&&<input type="hidden" name="version" value={supplier.version}/>}
+-      {fields.map(f=><Field key={f.key} label={f.title}><input className={inputStyle} name={f.key} type={f.type}
+-        maxLength={f.max} required={"required" in f} defaultValue={supplier?.[f.key]}/></Field>)}
+-      <div className="space-y-1.5"><p className="text-sm font-medium">License expiry</p>
+-        <ReportDatePicker name="license_expires_on" label="License expiry" optional initial={supplier?.license_expires_on??""}/></div>
+-      <Field label="Drug license PDF" hint="Optional · up to 4 MB · visible only in the workspace">
+-        <input name="license_pdf" type="file" accept=".pdf,application/pdf" className={`${inputStyle} py-2`}/>
+-      </Field>
+-      {supplier?.license_filename&&<label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" name="remove_license"/>Remove stored PDF</label>}
+-      <Field label="Address"><textarea name="address" rows={3} maxLength={400} defaultValue={supplier?.address}
+-        className={`${inputStyle} h-auto py-2`}/></Field>
+-      <Field label="Internal notes"><textarea name="notes" rows={3} maxLength={1000} defaultValue={supplier?.notes}
+-        className={`${inputStyle} h-auto py-2`}/></Field>
++      <section className={panelStyle}>
++        <div className="flex items-center gap-3">
++          <span className="grid size-10 place-items-center rounded-xl bg-primary/10 text-primary"><Building2 size={20}/></span>
++          <h2 className="font-semibold">Company and contact details</h2>
++        </div>
++        <div className="grid gap-4 sm:grid-cols-2">
++          {renderFields([...fields.slice(0,4)])}
++          <Field label="Business address"><textarea name="address" rows={3} maxLength={400} defaultValue={supplier?.address}
++            placeholder="Street, area, city and postal code" className={`${inputStyle} h-auto py-2`}/></Field>
++          <Field label="Internal notes"><textarea name="notes" rows={3} maxLength={1000} defaultValue={supplier?.notes}
++            placeholder="e.g. Order cutoff, delivery days or account contact" className={`${inputStyle} h-auto py-2`}/></Field>
++        </div>
++      </section>
++      <section className={panelStyle}>
++        <div className="flex items-center gap-3">
++          <span className="grid size-10 place-items-center rounded-xl bg-primary/10 text-primary"><FileCheck2 size={20}/></span>
++          <h2 className="font-semibold">Registration and drug license</h2>
++        </div>
++        <div className="grid gap-4 sm:grid-cols-2">
++          {renderFields([...fields.slice(4)])}
++          <div className="space-y-1.5"><p className="text-sm font-medium">License expiry</p>
++            <ReportDatePicker name="license_expires_on" label="License expiry" optional initial={supplier?.license_expires_on??""}/></div>
++        </div>
++        <div className="space-y-3 rounded-xl border border-dashed border-border bg-background p-4">
++          <div className="flex items-center gap-2 text-sm font-medium"><FileUp size={16} className="text-primary"/> License document</div>
++          <Field label={supplier?.license_filename?"Replace license PDF":"Upload license PDF"} hint="Optional · PDF up to 4 MB · workspace access only">
++            <input name="license_pdf" type="file" accept=".pdf,application/pdf" className={`${inputStyle} h-auto py-2`}
++              onChange={event=>setLicenseFile(event.target.files?.[0]?.name??"")}/>
++          </Field>
++          {licenseFile&&<p role="status" className="break-words text-sm">Selected file: {licenseFile}</p>}
++          {supplier?.license_filename&&<div className="flex flex-wrap items-center gap-x-4 gap-y-2">
++            <a href={`/purchases/suppliers/${supplier.id}/license`} className="break-all text-sm text-primary underline underline-offset-4">{supplier.license_filename}</a>
++            <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="remove_license" className="accent-primary"/>Remove stored PDF</label>
++          </div>}
++        </div>
++      </section>
+     </fieldset>
+-    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+-    <Button disabled={pending}>{pending?"Saving…":"Save supplier"}</Button>
++    {error&&<p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{error}</p>}
++    <div className="flex flex-wrap justify-end gap-3">
++      <Button asChild variant="outline"><Link href={supplier?`/purchases/suppliers/${supplier.id}`:"/purchases/suppliers"}>Cancel</Link></Button>
++      <Button disabled={pending}><Save/>{pending?"Saving…":"Save company"}</Button>
++    </div>
+   </form>;
+ }
+ 
+diff --git a/src/app/(dashboard)/sales/credit-document-data.ts b/src/app/(dashboard)/sales/credit-document-data.ts
+index 45a420c..741a425 100644
+--- a/src/app/(dashboard)/sales/credit-document-data.ts
++++ b/src/app/(dashboard)/sales/credit-document-data.ts
+@@ -16,6 +16,11 @@ export async function creditDocumentData(id:string){
+   const data={...original,shareUrl:documentShareUrl("credit",id),documentLabel:"Credit note",originalReference:sale.reference,documentNote:refund.reason,appliedCredit:invoiceAmount(credit-invoiceUnits(refund.payout)),reference:refund.reference,date:refund.posted_at,
+     status:"Credit issued",issuer:refund.issuer,saleState:undefined,payment:refund.method,paid:"0",balance:"0",change:"0",refunded:refund.payout,
+     subtotal:invoiceAmount(gross),discount:invoiceDiscount(gross,refund.net),net:refund.net,tax:refund.tax,total:invoiceAmount(credit),
+-    lines:lines.map(line=>({name:line.name,lot:line.lot??"",quantity:line.quantity,unitPrice:line.unit_price,amount:line.net,expiry:original.lines.find(item=>item.layerId===line.layer_id)?.expiry,supplier:original.lines.find(item=>item.layerId===line.layer_id)?.supplier,discount:invoiceDiscount(lineGross(line.unit_price,line.quantity),line.net)}))};
++    lines:lines.map(line=>{
++      const item=original.lines.find(item=>item.layerId===line.layer_id);
++      return {name:line.name,sku:item?.sku,type:item?.type,lot:line.lot??"",quantity:line.quantity,
++        unitPrice:line.unit_price,amount:line.net,expiry:item?.expiry,supplier:item?.supplier,
++        discount:invoiceDiscount(lineGross(line.unit_price,line.quantity),line.net)};
++    })};
+   return {refund,data,total:Number(data.total)};
+ }
+diff --git a/src/app/(dashboard)/sales/invoice-content.tsx b/src/app/(dashboard)/sales/invoice-content.tsx
+index be96193..92ce4ef 100644
+--- a/src/app/(dashboard)/sales/invoice-content.tsx
++++ b/src/app/(dashboard)/sales/invoice-content.tsx
+@@ -1,6 +1,6 @@
+ import { FileCheck2, Pill } from "lucide-react";
+ import { formatCurrency, formatDate } from "@/lib/utils";
+-import type { InvoiceData } from "@/lib/inventory/invoices";
++import { invoiceItemName, type InvoiceData } from "@/lib/inventory/invoices";
+ import { DocumentQr } from "./document-qr";
+ import { SalesInvoice } from "./sales-invoice";
+ import styles from "./receipt.module.css";
+@@ -27,7 +27,7 @@ export function InvoiceContent({data,showShare=true,legacy=false}: {data:Invoice
+     <table data-paper-table className={styles.items}>
+       <thead><tr><th>Medicine / item</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
+       <tbody>{data.lines.map((line,index)=><tr key={index}>
+-        <td>{line.name}{line.supplier&&<small>Supplier: {line.supplier}</small>}{line.lot&&<small>Lot {line.lot}</small>}</td>
++        <td>{invoiceItemName(line.name,line.type)}{line.supplier&&<small>{line.supplier}</small>}{line.sku&&<small>SKU {line.sku}</small>}{line.lot&&<small>Lot {line.lot}</small>}</td>
+         <td>{line.quantity}</td><td>{money(line.unitPrice)}</td><td>{money(line.amount)}</td>
+       </tr>)}</tbody>
+     </table>
+diff --git a/src/app/(dashboard)/sales/invoice-data.ts b/src/app/(dashboard)/sales/invoice-data.ts
+index 28587a5..4145983 100644
+--- a/src/app/(dashboard)/sales/invoice-data.ts
++++ b/src/app/(dashboard)/sales/invoice-data.ts
+@@ -6,12 +6,16 @@ import type { InventoryDocument, SaleQuote } from "@/lib/inventory/ledger-types"
+ import { invoiceAmount,invoiceDiscount,lineGross } from "@/lib/inventory/invoice-arithmetic";
+ import { readInvoiceSettings } from "@/lib/inventory/sales";
+ 
++type ItemIdentity={sku?:string;type?:string|null};
++
+ type Snapshot={issuer?:string;customer?:{id?:string;phone?:string;address?:string;license?:string}|null;expiries?:Record<string,string|null>;suppliers?:Record<string,string>};
+ 
+ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
+   const {sql,distributor}=developmentConnection();
+   const [row]=await sql`
+     SELECT n.sales_snapshot::text AS snapshot,
++      (CASE WHEN n.sales_snapshot ? 'itemIdentity' THEN n.sales_snapshot->'itemIdentity'
++        ELSE sale_line_item_identity(n.distributor_id,n.sale_id) END)::text AS item_identity,
+       (CASE WHEN n.sales_snapshot ? 'suppliers' THEN n.sales_snapshot->'suppliers' ELSE sale_line_supplier_names(n.distributor_id,n.sale_id) END)::text AS suppliers,n.delivery_snapshot->>'address' AS original_address,
+       c.customer_code,a.paid::text AS recorded_payments,r.rider_name,r.rider_phone
+     FROM sale_invoice_numbers n JOIN distributors d ON d.id=n.distributor_id
+@@ -23,8 +27,9 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
+   const snapshot:Snapshot|null=row?.snapshot?JSON.parse(row.snapshot):null;
+   const settings=sale.invoice_appearance?{...invoiceDefaults,...JSON.parse(sale.invoice_appearance)}:await readInvoiceSettings();
+   const suppliers:Record<string,string>=row?.suppliers?JSON.parse(row.suppliers):{};
++  const items:Record<string,ItemIdentity>=row?.item_identity?JSON.parse(row.item_identity):{};
+   const lines=(JSON.parse(sale.sale_lines??"[]") as SaleQuote["lines"]).map(line=>({
+-    name:line.name,supplier:suppliers[line.layerId],lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
++    name:line.name,...items[line.layerId],supplier:suppliers[line.layerId],lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
+     layerId:line.layerId,expiry:snapshot?.expiries?.[line.layerId],
+     discount:invoiceDiscount(lineGross(line.unitPrice,line.quantity),line.revenue),
+   }));
+diff --git a/src/app/(dashboard)/sales/invoice-pdf.ts b/src/app/(dashboard)/sales/invoice-pdf.ts
+index d9c7bdd..13c0be8 100644
+--- a/src/app/(dashboard)/sales/invoice-pdf.ts
++++ b/src/app/(dashboard)/sales/invoice-pdf.ts
+@@ -1,5 +1,5 @@
+ import { formatCurrency, formatDate } from "@/lib/utils";
+-import type { InvoiceData } from "@/lib/inventory/invoices";
++import { invoiceItemName, type InvoiceData } from "@/lib/inventory/invoices";
+ 
+ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
+   if((data.salesInvoice||data.purchaseDocument)&&format==="modern"){
+@@ -41,7 +41,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+     ...(data.originalReference?[]:[["Balance due",money(data.balance)] as [string,string]]),
+   ];
+   const receiptLength=Math.min(297,Math.max(80,70+(qr?38:0)+totals.length*step+
+-    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+(line.supplier?8+Math.floor(line.supplier.length/14)*step:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
++    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+(line.supplier?8+Math.floor(line.supplier.length/14)*step:0)+Math.floor(invoiceItemName(line.name,line.type).length/(width===58?21:32))*step+(line.sku?step*2:0),0)+
+     [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
+   const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
+   doc.setProperties({title:data.reference,author:settings.merchant,subject:receipt?"Goods receipt":purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
+@@ -121,16 +121,18 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+   tableHeader();
+   for(const [index,line] of data.lines.entries()){
+     font(size,true);
+-    const names=lines(line.name,usable-(modern?71:21));
++    const names=lines(invoiceItemName(line.name,line.type),usable-(modern?71:21));
+     const lot=line.lot?lines(`Lot ${line.lot}`,usable-(modern?71:21)):[];
+-    const supplier=line.supplier?lines(`Supplier: ${line.supplier}`,Math.max(12,usable-(modern?71:21))):[];
+-    const height=(names.length+lot.length+supplier.length+(modern?0:1))*step+2;
++    const itemWidth=Math.max(12,usable-(modern?71:21));
++    const supplier=line.supplier?lines(line.supplier,itemWidth):[];
++    const sku=line.sku?lines(`SKU ${line.sku}`,itemWidth):[];
++    const height=(names.length+lot.length+supplier.length+sku.length+(modern?0:1))*step+2;
+     if(y+height>=doc.internal.pageSize.getHeight()-margin){fit(height);tableHeader();}
+     if(modern&&index%2===0)doc.setFillColor(surface).rect(margin,y-3.7,usable,height,"F");
+     font(size,true);text(money(line.amount),right-(modern?3:0),"right");
+     if(modern){font(size);text(String(line.quantity),right-58,"right");text(money(line.unitPrice),right-32,"right");}
+     for(const value of names){font(size,true);text(value,margin+(modern?3:0));y+=step;}
+-    for(const value of [...lot,...supplier]){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
++    for(const value of [...supplier,...sku,...lot]){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
+     if(!modern){font();text(`${line.quantity} x ${money(line.unitPrice)}`);y+=step;}
+     y+=2;
+   }
+diff --git a/src/app/(dashboard)/sales/sales-invoice-pdf.ts b/src/app/(dashboard)/sales/sales-invoice-pdf.ts
+index 3e32327..0592db7 100644
+--- a/src/app/(dashboard)/sales/sales-invoice-pdf.ts
++++ b/src/app/(dashboard)/sales/sales-invoice-pdf.ts
+@@ -59,7 +59,7 @@ export async function downloadSalesInvoice(data:InvoiceData){
+   doc.setDrawColor(ink).setLineWidth(.45).line(margin,y,right,y);
+   y+=5;
+   y=Math.max(block(view.counterpartyTitle.toUpperCase(),margin,y,90,view.customer),block(view.contextTitle.toUpperCase(),108,y,90,view.delivery))+6;
+-  const widths=data.purchaseDocument?[9,53,24,18,11,29,34]:[9,46,23,17,10,25,24,32];
++  const widths=data.purchaseDocument?[8,22,51,21,17,11,26,31]:[8,21,43,19,16,10,23,22,29];
+   const scale=usable/widths.reduce((sum,n)=>sum+n,0);
+   const columns=widths.map(n=>n*scale);
+   function tableHeader(){
+@@ -72,7 +72,7 @@ export async function downloadSalesInvoice(data:InvoiceData){
+   tableHeader();
+   for(const [i,row] of view.lines.entries()){
+     font(8);
+-    const cells=row.map((value,j)=>wrap(value,columns[j]-2.2));
++    const cells=row.map((value,j)=>value.split("\n").flatMap(line=>wrap(line,columns[j]-2.2)));
+     const height=Math.max(...cells.map(cell=>cell.length))*3.7+2.4;
+     if(fit(height))tableHeader();
+     if(i%2===0)doc.setFillColor(pale).rect(margin,y,usable,height,"F");
+diff --git a/src/app/(dashboard)/sales/sales-invoice.module.css b/src/app/(dashboard)/sales/sales-invoice.module.css
+index 374f603..80f842b 100644
+--- a/src/app/(dashboard)/sales/sales-invoice.module.css
++++ b/src/app/(dashboard)/sales/sales-invoice.module.css
+@@ -17,7 +17,7 @@
+ .items { width: 100%; border-collapse: collapse; font-size: 9pt; }
+ .items th, .items td { text-align: left; padding: 5px 6px; border-bottom: 1px solid #ccd8d0; }
+ .items th { color: white; background: var(--invoice-ink); }
+-.items td:nth-child(n+5), .items th:nth-child(n+5) { text-align: right; }
++.items td:nth-child(n+6), .items th:nth-child(n+6) { text-align: right; }
+ .items tr:nth-child(even) { background: #edf4ef; }
+ .summary { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; margin-top: 15px; }
+ .summary .values { background: #edf4ef; padding: 8px; border: 1px solid #b5c5bc; }
+diff --git a/src/app/(dashboard)/sales/sales-invoice.tsx b/src/app/(dashboard)/sales/sales-invoice.tsx
+index a75fd73..e46af2e 100644
+--- a/src/app/(dashboard)/sales/sales-invoice.tsx
++++ b/src/app/(dashboard)/sales/sales-invoice.tsx
+@@ -29,7 +29,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
+       {view.lines.length>0&&<div className={styles.tableScroll}>
+         <table className={styles.items}>
+           <thead><tr>{view.headlines.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
+-          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===1?cell.split("\n").map((line,index)=>index===0?line:<small key={index} className="block">{line}</small>):cell}</td>)}</tr>)}</tbody>
++          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===2?<><strong>{cell.split("\n")[0]}</strong><small className="block">{cell.split("\n")[1]}</small></>:cell}</td>)}</tr>)}</tbody>
+         </table>
+       </div>}
+       <div className={styles.summary}>
+diff --git a/src/app/(dashboard)/settings/general/actions.ts b/src/app/(dashboard)/settings/general/actions.ts
+index de29ae8..bcb98d1 100644
+--- a/src/app/(dashboard)/settings/general/actions.ts
++++ b/src/app/(dashboard)/settings/general/actions.ts
+@@ -11,7 +11,7 @@ import { currentDistributorId,uploadImage,validateImage,discardUploads,ImageUplo
+ 
+ const field=(max:number)=>z.string().trim().max(max);
+ const identity=z.object({
+-  merchant:field(160).min(1), address:field(350), phone:field(30).refine(value=>!value||validPhone(value)),
++  merchant:field(160).min(1).refine(name=>!/[\x00-\x1f]/.test(name)), address:field(350), phone:field(30).refine(value=>!value||validPhone(value)),
+   email:field(160).refine(value=>!value||z.email().safeParse(value).success),
+   website:field(200).refine(value=>!value||/^https?:\/\/[^\s]+$/i.test(value)&&z.url().safeParse(value).success),
+   businessLicense:field(100), registration:field(100), taxNumber:field(100), owner:field(160),
+@@ -34,10 +34,18 @@ export async function saveGeneral(form:FormData) {
+     }
+     const branding={...parsed.data,...(asset?{logo:asset.url}:form.get("removeLogo")==="on"?{logo:""}:{})};
+     const {sql,distributor}=developmentConnection();
+-    await sql`INSERT INTO invoice_settings(distributor_id,appearance)
+-       SELECT id,${JSON.stringify(branding)}::jsonb FROM distributors WHERE code=${distributor}
+-       ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance`;
+-    revalidatePath("/settings","layout");
++    const rows=await sql`WITH renamed AS (
++      UPDATE distributors SET name=${parsed.data.merchant} WHERE code=${distributor} RETURNING id
++    )
++    INSERT INTO invoice_settings(distributor_id,appearance)
++    SELECT id,${JSON.stringify(branding)}::jsonb FROM renamed
++    ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance
++    RETURNING distributor_id`;
++    if(!rows.length){
++      if(asset)await discardUploads([asset.fileId]);
++      return "The distributor could not be found.";
++    }
++    revalidatePath("/","layout");
+     return null;
+   }catch(error){
+     if(asset&&error&&typeof error==="object"&&"code" in error&&/^[0-9A-Z]{5}$/.test(String(error.code))&&!String(error.code).startsWith("08"))
+diff --git a/src/app/superAdmin/actions.ts b/src/app/superAdmin/actions.ts
+index 05da4fd..268abd6 100644
+--- a/src/app/superAdmin/actions.ts
++++ b/src/app/superAdmin/actions.ts
+@@ -46,15 +46,13 @@ export async function setDistributorName(input: string) {
+   if (!name || name.length > 160 || /[\x00-\x1f]/.test(name)) return "Enter a distributor name up to 160 characters.";
+   const { sql, distributor } = developmentConnection();
+   try {
+-    const rows = await sql`WITH previous AS (
+-        SELECT id,name FROM distributors WHERE code=${distributor} FOR UPDATE
+-      ), renamed AS (
+-        UPDATE distributors d SET name=${name} FROM previous p WHERE d.id=p.id RETURNING d.id,p.name AS old_name
+-      ), branding AS (
+-        UPDATE invoice_settings i SET appearance=jsonb_set(i.appearance,'{merchant}',to_jsonb(${name}::text))
+-        FROM renamed r WHERE i.distributor_id=r.id AND i.appearance->>'merchant'=r.old_name RETURNING i.distributor_id
++    const rows = await sql`WITH renamed AS (
++        UPDATE distributors SET name=${name} WHERE code=${distributor} RETURNING id,name
+       )
+-      SELECT id FROM renamed`;
++      INSERT INTO invoice_settings(distributor_id,appearance)
++      SELECT id,jsonb_build_object('merchant',name) FROM renamed
++      ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance
++      RETURNING distributor_id`;
+     if (!rows.length) return "Distributor not found.";
+   } catch {
+     return "Could not save the distributor name.";
+diff --git a/src/app/superAdmin/getting-started/page.tsx b/src/app/superAdmin/getting-started/page.tsx
+index f1ff397..58b23bb 100644
+--- a/src/app/superAdmin/getting-started/page.tsx
++++ b/src/app/superAdmin/getting-started/page.tsx
+@@ -44,7 +44,7 @@ export default async function GettingStartedPage() {
+     <CodePanel title="Download a backup to this computer" description="The archive is written to the backups directory. If the app cannot find pg_dump, run this command in a fresh terminal with the PostgreSQL bin directory on PATH." code="node --env-file=.env.local scripts/client-backup.mjs"/>
+     <section className="space-y-3 rounded-xl border bg-card p-5">
+       <h2 className="font-semibold">Load QA fixtures</h2>
+-      <p className="text-sm">Use a disposable database or branch. Register <strong>PharmaDev QA</strong> in PKR with deployment code <code>primary-distributor</code>. In <Link href="/superAdmin/qa-data" className="text-primary underline">QA Data</Link>, copy and run the warehouse seed, the medicine seed, and the basic operating data seed in that order. If a seed rejects the workspace, check the name, code, currency and branch before retrying.</p>
++      <p className="text-sm">Use a disposable database or branch. Register <strong>PharmaDev QA</strong> in PKR with deployment code <code>primary-distributor</code>. In <Link href="/superAdmin/qa-data" className="text-primary underline">QA Data</Link>, copy and run the warehouse, medicine, basic operating data, and supplier company profile seeds in that order. If a seed rejects the workspace, check the name, code, currency and branch before retrying.</p>
+     </section>
+   </main>;
+ }
+diff --git a/src/app/superAdmin/qa-data/page.tsx b/src/app/superAdmin/qa-data/page.tsx
+index 07cb329..d2e8f91 100644
+--- a/src/app/superAdmin/qa-data/page.tsx
++++ b/src/app/superAdmin/qa-data/page.tsx
+@@ -12,6 +12,7 @@ const seeds = [
+   { file: "warehouses.sql", title: "Warehouses", description: "Adds the Main, East and Temporary warehouses." },
+   { file: "medicines.sql", title: "Medicines", description: "Adds Medicine A–H and the catalog records they need. Apply on a workspace with no inventory documents or purchase orders." },
+   { file: "basic-configuration.sql", title: "Basic operating data", description: "Adds sample customers, suppliers and configuration. Apply after the medicine seed. Email remains off unless you edit the script and provide a test inbox." },
++  { file: "companies.sql", title: "Supplier company profiles", description: "Run after Basic operating data. Fills blank profile fields for Company A and Company B and links unassigned QA medicines to them." },
+ ];
+ 
+ export default async function QaDataPage() {
+diff --git a/src/components/ui/sheet.tsx b/src/components/ui/sheet.tsx
+index ae8f2b7..b5ccee1 100644
+--- a/src/components/ui/sheet.tsx
++++ b/src/components/ui/sheet.tsx
+@@ -6,6 +6,15 @@ import { cva, type VariantProps } from "class-variance-authority";
+ import { X } from "lucide-react";
+ import { cn } from "@/lib/utils";
+ 
++export const quickPreview = {
++  surface: "flex h-dvh w-full flex-col gap-0 overflow-hidden border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-xl",
++  overlay: "bg-black/55 backdrop-blur-[2px]",
++  header: "shrink-0 flex-row items-start gap-4 space-y-0 border-b border-border bg-primary/5 p-5 pr-16 text-left sm:p-6 sm:pr-16",
++  icon: "grid size-12 shrink-0 place-items-center rounded-2xl border border-primary/15 bg-primary/10 text-primary",
++  body: "min-h-0 flex-1 space-y-5 overflow-y-auto p-5 sm:p-6",
++  footer: "shrink-0 gap-2 border-t border-border bg-card px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:space-x-0",
++};
++
+ const Sheet = DialogPrimitive.Root;
+ 
+ const SheetTrigger = DialogPrimitive.Trigger;
+diff --git a/src/lib/inventory/invoices.ts b/src/lib/inventory/invoices.ts
+index e5e4f24..dcb1f21 100644
+--- a/src/lib/inventory/invoices.ts
++++ b/src/lib/inventory/invoices.ts
+@@ -41,8 +41,14 @@ export const saleColumns = {
+ export type SaleColumn = keyof typeof saleColumns;
+ export const defaultSaleHidden: SaleColumn[] = ["warehouse", "net", "tax", "payment"];
+ 
++export function invoiceItemName(name:string,type?:string|null){
++  return type ? `${name} · ${type}` : name;
++}
++
+ export type InvoiceLine = {
+   name: string;
++  sku?: string;
++  type?: string | null;
+   lot: string;
+   quantity: number;
+   unitPrice: string;
+diff --git a/src/lib/inventory/ledger-types.ts b/src/lib/inventory/ledger-types.ts
+index 9e01634..18de095 100644
+--- a/src/lib/inventory/ledger-types.ts
++++ b/src/lib/inventory/ledger-types.ts
+@@ -2,7 +2,7 @@ export type Warehouse = { id: string; name: string; code: string; location: stri
+ export type Batch = {
+   warehouse_names: string[]; id: string; medicine_id: string; medicine: string; sku: string; lot_number: string; expires_on: string; expires_time: string | null; expiry_cutoff: string; selling_price: string | null; effective_price: string; held: boolean; notes: string; version: string; physical: string; saleable: string; in_transit: string; received: string; cost_min: string; cost_max: string };
+ export type Layer = { held: boolean; selling_price: string | null; medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string; origin_reference:string; origin_id:string; origin_kind:string; origin_supplier:string|null; sku:string };
+-export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
++export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; sku?:string; medicine_type?:string|null; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
+ export type InventoryDocument = {
+   seller_name?: string;
+   walk_in_note?:string|null;
+diff --git a/src/lib/inventory/ledger.ts b/src/lib/inventory/ledger.ts
+index ec188b2..724e442 100644
+--- a/src/lib/inventory/ledger.ts
++++ b/src/lib/inventory/ledger.ts
+@@ -140,7 +140,7 @@ export async function readAdjustmentCount(documentId: string) {
+ export async function readMovements(target: { batch?: string; document?: string; warehouse?: string }, offset = 0) {
+   const { sql, distributor } = developmentConnection();
+   return await sql`
+-    SELECT g.id::text,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
++    SELECT g.id::text,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,m.sku,t.name AS medicine_type,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+            CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
+            g.quantity_delta AS delta,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,g.unit_selling_price::text AS unit_price,g.revenue::text,
+            a.currency,coalesce(number.invoice_number,a.reference) AS reference,a.posted_at::text,a.result->>'groupCode' AS group_code
+@@ -151,6 +151,7 @@ export async function readMovements(target: { batch?: string; document?: string;
+     JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
+     JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
+     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
++    LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
+     JOIN warehouses w ON (w.distributor_id,w.id)=(g.distributor_id,g.warehouse_id)
+     LEFT JOIN warehouses v ON (v.distributor_id,v.id)=(a.distributor_id,a.destination_id)
+     WHERE d.code=${distributor}
+diff --git a/src/lib/inventory/purchases.ts b/src/lib/inventory/purchases.ts
+index a62e187..7b2bc4d 100644
+--- a/src/lib/inventory/purchases.ts
++++ b/src/lib/inventory/purchases.ts
+@@ -30,7 +30,7 @@ export type Purchase={id:string;reference:string;supplier:string;warehouse:strin
+ 
+ export async function readPurchaseLines(id:string,available=false){
+   const {sql,distributor}=developmentConnection();
+-  return await sql`SELECT l.id,m.name,m.sku,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
++  return await sql`SELECT l.id,m.name,m.sku,t.name AS medicine_type,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+     CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
+     l.unit_cost::text,l.quantity_received AS units,
+     coalesce(s.quantity,0)::int AS available,
+@@ -42,10 +42,11 @@ export async function readPurchaseLines(id:string,available=false){
+     JOIN inventory_cost_layers root ON root.distributor_id=a.distributor_id AND root.receipt_id=a.id
+     JOIN inventory_cost_layers l ON l.distributor_id=root.distributor_id AND (l.id=root.id OR (${available} AND l.source_layer_id=root.id))
+     JOIN inventory_batches b ON b.id=l.batch_id JOIN medicines m ON m.id=b.medicine_id
++    LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
+     LEFT JOIN inventory_layer_balances s ON s.distributor_id=a.distributor_id AND s.layer_id=l.id AND s.warehouse_id=a.warehouse_id
+     WHERE d.code=${distributor} AND a.id=${id} AND (NOT ${available} OR s.quantity>0) ORDER BY m.name,b.lot_number,l.id` as PurchaseLine[];
+ }
+-export type PurchaseLine={id:string;name:string;sku:string;lot:string;unit_cost:string;expiry:string|null;units:number;available:number;returned:number};
++export type PurchaseLine={id:string;name:string;sku:string;medicine_type:string|null;lot:string;unit_cost:string;expiry:string|null;units:number;available:number;returned:number};
+ 
+ export async function readPurchaseReturns(id:string|null=null,purchase:string|null=null,q="",offset=0,status="",limit=51){
+   const {sql,distributor}=developmentConnection();
+diff --git a/src/lib/inventory/sales-invoice-display.ts b/src/lib/inventory/sales-invoice-display.ts
+index 1e5eb59..7da4ac1 100644
+--- a/src/lib/inventory/sales-invoice-display.ts
++++ b/src/lib/inventory/sales-invoice-display.ts
+@@ -1,5 +1,5 @@
+ import { formatCurrency } from "@/lib/utils";
+-import { invoiceDefaults, type InvoiceData } from "./invoices";
++import { invoiceDefaults, invoiceItemName, type InvoiceData, type InvoiceLine } from "./invoices";
+ 
+ export const salesInvoiceQrOptions={margin:4,width:288,errorCorrectionLevel:"M"} as const;
+ export const pharmaDevUrl="https://pharmadev.net";
+@@ -8,6 +8,10 @@ const dateFormat=new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",ye
+ const expiryFormat=new Intl.DateTimeFormat("en-GB",{month:"short",year:"numeric",timeZone:"UTC"});
+ const states:Record<string,string>={walk_in:"Walk-in",collection:"Customer collection",pending:"Pending shipment",dispatched:"Dispatched",picked_up:"Picked up",delivered:"Delivered"};
+ 
++function invoiceItemText(line:InvoiceLine){
++  return [invoiceItemName(line.name,line.type),line.supplier||"—"].join("\n");
++}
++
+ export function shipmentLabel(state:string|undefined){
+   return state?states[state]??state:"—";
+ }
+@@ -46,8 +50,8 @@ export function salesInvoiceDisplay(data:InvoiceData){
+     customer:[["Customer",data.customer],["Customer ID",data.customerId||"—"],["Phone",data.customerPhone||"—"],
+       ["Address",data.customerAddress||"—"],["License #",data.customerLicense||"—"]],
+     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
+-    headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
+-    lines:data.lines.map((line,index)=>[String(index+1),line.supplier?`${line.name}\nSupplier: ${line.supplier}`:line.name,line.lot||"—",
++    headlines:["No.","Item SKU","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
++    lines:data.lines.map((line,index)=>[String(index+1),line.sku||"—",invoiceItemText(line),line.lot||"—",
+       formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
+       Number(line.discount)>0?money(line.discount):"—",money(line.amount)]),
+     moneyRows,terms,
+@@ -88,8 +92,8 @@ function purchaseDisplay(data:InvoiceData,kind:NonNullable<InvoiceData["purchase
+     customer:[["Supplier",data.customer],...(data.supplierReference?[["Supplier document #",data.supplierReference]]:[])],
+     delivery:[["Currency",data.currency],...(data.warehouse?[["Warehouse",data.warehouse]]:[]),
+       ...(data.purchaseOrderReference?[["Purchase order #",data.purchaseOrderReference]]:[])],
+-    headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Subtotal"],
+-    lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",formatExpiry(line.expiry),
++    headlines:["No.","Item SKU","Item name","Batch no.","Expiry","Qty","Rate","Subtotal"],
++    lines:data.lines.map((line,index)=>[String(index+1),line.sku||"—",invoiceItemText(line),line.lot||"—",formatExpiry(line.expiry),
+       String(line.quantity),line.unknownCost?"—":money(line.unitPrice),line.unknownCost?"—":money(line.amount)]),
+     terms,moneyRows,
+   };
+diff --git a/src/lib/inventory/sales.ts b/src/lib/inventory/sales.ts
+index 8d3c83a..ac2350f 100644
+--- a/src/lib/inventory/sales.ts
++++ b/src/lib/inventory/sales.ts
+@@ -16,7 +16,7 @@ export async function readInvoiceSettings() {
+   const { sql, distributor } = developmentConnection();
+   const [row] = await sql`SELECT d.name,s.appearance::text FROM distributors d
+     LEFT JOIN invoice_settings s ON d.id=s.distributor_id WHERE d.code=${distributor}`;
+-  return { ...invoiceDefaults, merchant:row?.name??invoiceDefaults.merchant, ...(row?.appearance ? JSON.parse(row.appearance) : {}) } as InvoiceSettings;
++  return { ...invoiceDefaults, ...(row?.appearance ? JSON.parse(row.appearance) : {}), merchant:row?.name??invoiceDefaults.merchant } as InvoiceSettings;
+ }
+ 
+ export async function readSaleColumns() {

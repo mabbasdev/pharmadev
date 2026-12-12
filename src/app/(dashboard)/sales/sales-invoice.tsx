@@ -29,7 +29,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
       {view.lines.length>0&&<div className={styles.tableScroll}>
         <table className={styles.items}>
           <thead><tr>{view.headlines.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
-          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===1?cell.split("\n").map((line,index)=>index===0?line:<small key={index} className="block">{line}</small>):cell}</td>)}</tr>)}</tbody>
+          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===2?<><strong>{cell.split("\n")[0]}</strong><small className="block">{cell.split("\n")[1]}</small></>:cell}</td>)}</tr>)}</tbody>
         </table>
       </div>}
       <div className={styles.summary}>

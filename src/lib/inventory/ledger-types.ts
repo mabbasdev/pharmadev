@@ -2,7 +2,7 @@ export type Warehouse = { id: string; name: string; code: string; location: stri
 export type Batch = {
   warehouse_names: string[]; id: string; medicine_id: string; medicine: string; sku: string; lot_number: string; expires_on: string; expires_time: string | null; expiry_cutoff: string; selling_price: string | null; effective_price: string; held: boolean; notes: string; version: string; physical: string; saleable: string; in_transit: string; received: string; cost_min: string; cost_max: string };
 export type Layer = { held: boolean; selling_price: string | null; medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string; origin_reference:string; origin_id:string; origin_kind:string; origin_supplier:string|null; sku:string };
-export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
+export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; sku?:string; medicine_type?:string|null; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
 export type InventoryDocument = {
   seller_name?: string;
   walk_in_note?:string|null;

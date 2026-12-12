@@ -6,7 +6,7 @@ import { useOptimistic, useState, useTransition, type ReactNode } from "react";
 import { Boxes, ChevronLeft, ChevronRight, Columns3, Eye, MoreHorizontal, Pencil, Pill, Plus, Trash2, ScanEye, ReceiptText } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { quickPreview, Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SearchInput } from "@/components/ui/search-input";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -176,8 +176,8 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
                       <button type="button" className="flex items-center gap-3 rounded-lg text-left transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary" onClick={() => quickView(medicine)}>
                         {imagesEnabled && <MedicinePhoto src={medicine.primary_image} size={40} />}
                         <span>
-                          <span className="block font-medium">{medicine.name}</span>
-                          <span className="block text-xs text-muted-foreground">{medicine.generic_name}</span>
+                          <span className="block font-medium">{medicine.name}{medicine.medicine_type&&<span className="font-normal text-muted-foreground"> · {medicine.medicine_type}</span>}</span>
+                          <span className="block text-xs text-muted-foreground">{medicine.preferred_supplier||"No preferred supplier"}</span>
                         </span>
                       </button>
                     </td>
@@ -232,16 +232,16 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
 
       <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
         {panel && (
-          <SheetContent side="right" closeClassName="left-4 right-auto top-5" overlayClassName={cn(motion.backdrop, "bg-black/55")}
-            className={cn(motion.drawer, "flex h-dvh w-[calc(100%_-_1rem)] flex-col gap-0 overflow-hidden border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-2xl")}>
-            <SheetHeader className="shrink-0 flex-row items-center gap-3 space-y-0 border-b border-border px-5 py-5 pl-16 text-left sm:pl-16">
-              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Pill aria-hidden className="size-5" /></span>
+          <SheetContent side="right" overlayClassName={quickPreview.overlay}
+            className={cn(motion.drawer, quickPreview.surface,"sm:max-w-2xl")}>
+            <SheetHeader className={quickPreview.header}>
+              <span className={quickPreview.icon}><Pill aria-hidden className="size-5" /></span>
               <div className="min-w-0">
-                <SheetTitle className="text-foreground">Quick View</SheetTitle>
-                <SheetDescription className="break-words text-muted-foreground">{panel.name}</SheetDescription>
+                <SheetTitle className="break-words text-xl text-foreground">{panel.name}</SheetTitle>
+                <SheetDescription className="break-words text-muted-foreground">{[panel.sku,panel.medicine_type,panel.preferred_supplier].filter(Boolean).join(" · ")}</SheetDescription>
               </div>
             </SheetHeader>
-            <div className={cn(motion.panelBody, "min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7")}>
+            <div className={cn(motion.panelBody, quickPreview.body)}>
               {imagesEnabled && (
                 <div className="mb-5 grid grid-cols-5 gap-2 sm:gap-3" aria-label="Medicine images">
                   {(panel.image_urls ? (JSON.parse(panel.image_urls) as string[]).slice(0, 5) : []).concat(Array<string>(5).fill("")).slice(0, 5).map((url, index) => (
@@ -255,7 +255,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
               )}
               <MedicineDetails medicine={panel} quick />
             </div>
-            <SheetFooter className="border-t border-border px-5 py-4 sm:px-7">
+            <SheetFooter className={quickPreview.footer}>
               <Button asChild><Link href={`${catalogPath}/${panel.id}`} onClick={() => setPanelOpen(false)}>View full details <Eye /></Link></Button>
             </SheetFooter>
           </SheetContent>

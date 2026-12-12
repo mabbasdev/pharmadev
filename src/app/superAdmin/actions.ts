@@ -46,15 +46,13 @@ export async function setDistributorName(input: string) {
   if (!name || name.length > 160 || /[\x00-\x1f]/.test(name)) return "Enter a distributor name up to 160 characters.";
   const { sql, distributor } = developmentConnection();
   try {
-    const rows = await sql`WITH previous AS (
-        SELECT id,name FROM distributors WHERE code=${distributor} FOR UPDATE
-      ), renamed AS (
-        UPDATE distributors d SET name=${name} FROM previous p WHERE d.id=p.id RETURNING d.id,p.name AS old_name
-      ), branding AS (
-        UPDATE invoice_settings i SET appearance=jsonb_set(i.appearance,'{merchant}',to_jsonb(${name}::text))
-        FROM renamed r WHERE i.distributor_id=r.id AND i.appearance->>'merchant'=r.old_name RETURNING i.distributor_id
+    const rows = await sql`WITH renamed AS (
+        UPDATE distributors SET name=${name} WHERE code=${distributor} RETURNING id,name
       )
-      SELECT id FROM renamed`;
+      INSERT INTO invoice_settings(distributor_id,appearance)
+      SELECT id,jsonb_build_object('merchant',name) FROM renamed
+      ON CONFLICT(distributor_id) DO UPDATE SET appearance=invoice_settings.appearance||excluded.appearance
+      RETURNING distributor_id`;
     if (!rows.length) return "Distributor not found.";
   } catch {
     return "Could not save the distributor name.";

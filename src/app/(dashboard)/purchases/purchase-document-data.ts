@@ -15,13 +15,13 @@ export async function purchaseInvoiceData(purchase:Purchase,rows:PurchaseLine[])
     subtotal:purchase.total,discount:"0",net:purchase.net,taxRate:"0",tax:"0",total:purchase.total,
     paid:purchase.paid,credited:purchase.credit,refunded:purchase.refunded,balance:purchase.balance,change:"0",
     settings:await readInvoiceSettings(),
-    lines:rows.map(row=>({name:row.name,lot:row.lot,expiry:row.expiry,quantity:row.units,
+    lines:rows.map(row=>({name:row.name,sku:row.sku,type:row.medicine_type,supplier:purchase.supplier,lot:row.lot,expiry:row.expiry,quantity:row.units,
       unitPrice:row.unit_cost,amount:invoiceAmount(lineGross(row.unit_cost,row.units))})),
   };
 }
 
 export async function goodsReceiptData(receipt:InventoryDocument,movements:Movement[],purchase?:Purchase):Promise<InvoiceData>{
-  const lines=movementLines(movements);
+  const lines=movementLines(movements,receipt.supplier);
   const total=purchase?.total??invoiceAmount(lines.reduce((sum,line)=>sum+invoiceUnits(line.amount),BigInt(0)));
   return {
     purchaseDocument:"receipt",goodsReceipt:true,documentLabel:"Goods Receipt",
@@ -41,14 +41,14 @@ export async function purchaseReturnData(record:PurchaseReturn,movements:Movemen
     customer:record.supplier,warehouse:movements[0]?.warehouse??"",customerGroup:null,payment:null,status:record.status,
     subtotal:record.amount,discount:"0",net:record.amount,taxRate:"0",tax:"0",total:record.amount,
     paid:record.paid,refunded:"0",balance:record.balance,change:"0",shareUrl:documentShareUrl("purchase-return",record.id),
-    settings:await readInvoiceSettings(),lines:movementLines(movements),
+    settings:await readInvoiceSettings(),lines:movementLines(movements,record.supplier),
   };
 }
 
-function movementLines(rows:Movement[]):InvoiceLine[]{
+function movementLines(rows:Movement[],supplier:string|null):InvoiceLine[]{
   return rows.map(row=>{
     const quantity=Math.abs(row.delta);
-    return {name:row.medicine,lot:row.lot,expiry:row.expiry,quantity,unitPrice:row.unit_cost??"0",
+    return {name:row.medicine,sku:row.sku,type:row.medicine_type,supplier:supplier??undefined,lot:row.lot,expiry:row.expiry,quantity,unitPrice:row.unit_cost??"0",
       amount:invoiceAmount(lineGross(row.unit_cost??"0",quantity)),unknownCost:row.unit_cost===null};
   });
 }

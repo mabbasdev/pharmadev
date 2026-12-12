@@ -1,6 +1,6 @@
 import { FileCheck2, Pill } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
-import type { InvoiceData } from "@/lib/inventory/invoices";
+import { invoiceItemName, type InvoiceData } from "@/lib/inventory/invoices";
 import { DocumentQr } from "./document-qr";
 import { SalesInvoice } from "./sales-invoice";
 import styles from "./receipt.module.css";
@@ -27,7 +27,7 @@ export function InvoiceContent({data,showShare=true,legacy=false}: {data:Invoice
     <table data-paper-table className={styles.items}>
       <thead><tr><th>Medicine / item</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
       <tbody>{data.lines.map((line,index)=><tr key={index}>
-        <td>{line.name}{line.supplier&&<small>Supplier: {line.supplier}</small>}{line.lot&&<small>Lot {line.lot}</small>}</td>
+        <td>{invoiceItemName(line.name,line.type)}{line.supplier&&<small>{line.supplier}</small>}{line.sku&&<small>SKU {line.sku}</small>}{line.lot&&<small>Lot {line.lot}</small>}</td>
         <td>{line.quantity}</td><td>{money(line.unitPrice)}</td><td>{money(line.amount)}</td>
       </tr>)}</tbody>
     </table>

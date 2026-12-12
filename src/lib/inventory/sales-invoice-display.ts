@@ -1,5 +1,5 @@
 import { formatCurrency } from "@/lib/utils";
-import { invoiceDefaults, type InvoiceData } from "./invoices";
+import { invoiceDefaults, invoiceItemName, type InvoiceData, type InvoiceLine } from "./invoices";
 
 export const salesInvoiceQrOptions={margin:4,width:288,errorCorrectionLevel:"M"} as const;
 export const pharmaDevUrl="https://pharmadev.net";
@@ -7,6 +7,10 @@ const pakistan="Asia/Karachi";
 const dateFormat=new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:pakistan});
 const expiryFormat=new Intl.DateTimeFormat("en-GB",{month:"short",year:"numeric",timeZone:"UTC"});
 const states:Record<string,string>={walk_in:"Walk-in",collection:"Customer collection",pending:"Pending shipment",dispatched:"Dispatched",picked_up:"Picked up",delivered:"Delivered"};
+
+function invoiceItemText(line:InvoiceLine){
+  return [invoiceItemName(line.name,line.type),line.supplier||"—"].join("\n");
+}
 
 export function shipmentLabel(state:string|undefined){
   return state?states[state]??state:"—";
@@ -46,8 +50,8 @@ export function salesInvoiceDisplay(data:InvoiceData){
     customer:[["Customer",data.customer],["Customer ID",data.customerId||"—"],["Phone",data.customerPhone||"—"],
       ["Address",data.customerAddress||"—"],["License #",data.customerLicense||"—"]],
     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
-    headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
-    lines:data.lines.map((line,index)=>[String(index+1),line.supplier?`${line.name}\nSupplier: ${line.supplier}`:line.name,line.lot||"—",
+    headlines:["No.","Item SKU","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
+    lines:data.lines.map((line,index)=>[String(index+1),line.sku||"—",invoiceItemText(line),line.lot||"—",
       formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
       Number(line.discount)>0?money(line.discount):"—",money(line.amount)]),
     moneyRows,terms,
@@ -88,8 +92,8 @@ function purchaseDisplay(data:InvoiceData,kind:NonNullable<InvoiceData["purchase
     customer:[["Supplier",data.customer],...(data.supplierReference?[["Supplier document #",data.supplierReference]]:[])],
     delivery:[["Currency",data.currency],...(data.warehouse?[["Warehouse",data.warehouse]]:[]),
       ...(data.purchaseOrderReference?[["Purchase order #",data.purchaseOrderReference]]:[])],
-    headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Subtotal"],
-    lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",formatExpiry(line.expiry),
+    headlines:["No.","Item SKU","Item name","Batch no.","Expiry","Qty","Rate","Subtotal"],
+    lines:data.lines.map((line,index)=>[String(index+1),line.sku||"—",invoiceItemText(line),line.lot||"—",formatExpiry(line.expiry),
       String(line.quantity),line.unknownCost?"—":money(line.unitPrice),line.unknownCost?"—":money(line.amount)]),
     terms,moneyRows,
   };

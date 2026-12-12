@@ -44,7 +44,7 @@ export default async function GettingStartedPage() {
     <CodePanel title="Download a backup to this computer" description="The archive is written to the backups directory. If the app cannot find pg_dump, run this command in a fresh terminal with the PostgreSQL bin directory on PATH." code="node --env-file=.env.local scripts/client-backup.mjs"/>
     <section className="space-y-3 rounded-xl border bg-card p-5">
       <h2 className="font-semibold">Load QA fixtures</h2>
-      <p className="text-sm">Use a disposable database or branch. Register <strong>PharmaDev QA</strong> in PKR with deployment code <code>primary-distributor</code>. In <Link href="/superAdmin/qa-data" className="text-primary underline">QA Data</Link>, copy and run the warehouse seed, the medicine seed, and the basic operating data seed in that order. If a seed rejects the workspace, check the name, code, currency and branch before retrying.</p>
+      <p className="text-sm">Use a disposable database or branch. Register <strong>PharmaDev QA</strong> in PKR with deployment code <code>primary-distributor</code>. In <Link href="/superAdmin/qa-data" className="text-primary underline">QA Data</Link>, copy and run the warehouse, medicine, basic operating data, and supplier company profile seeds in that order. If a seed rejects the workspace, check the name, code, currency and branch before retrying.</p>
     </section>
   </main>;
 }

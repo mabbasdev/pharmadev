@@ -41,8 +41,14 @@ export const saleColumns = {
 export type SaleColumn = keyof typeof saleColumns;
 export const defaultSaleHidden: SaleColumn[] = ["warehouse", "net", "tax", "payment"];
 
+export function invoiceItemName(name:string,type?:string|null){
+  return type ? `${name} · ${type}` : name;
+}
+
 export type InvoiceLine = {
   name: string;
+  sku?: string;
+  type?: string | null;
   lot: string;
   quantity: number;
   unitPrice: string;

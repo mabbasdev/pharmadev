@@ -6,6 +6,15 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+export const quickPreview = {
+  surface: "flex h-dvh w-full flex-col gap-0 overflow-hidden border-border bg-card p-0 text-foreground shadow-2xl sm:max-w-xl",
+  overlay: "bg-black/55 backdrop-blur-[2px]",
+  header: "shrink-0 flex-row items-start gap-4 space-y-0 border-b border-border bg-primary/5 p-5 pr-16 text-left sm:p-6 sm:pr-16",
+  icon: "grid size-12 shrink-0 place-items-center rounded-2xl border border-primary/15 bg-primary/10 text-primary",
+  body: "min-h-0 flex-1 space-y-5 overflow-y-auto p-5 sm:p-6",
+  footer: "shrink-0 gap-2 border-t border-border bg-card px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:space-x-0",
+};
+
 const Sheet = DialogPrimitive.Root;
 
 const SheetTrigger = DialogPrimitive.Trigger;

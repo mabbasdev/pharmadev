@@ -140,7 +140,7 @@ export async function readAdjustmentCount(documentId: string) {
 export async function readMovements(target: { batch?: string; document?: string; warehouse?: string }, offset = 0) {
   const { sql, distributor } = developmentConnection();
   return await sql`
-    SELECT g.id::text,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+    SELECT g.id::text,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,m.sku,t.name AS medicine_type,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
            CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
            g.quantity_delta AS delta,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,g.unit_selling_price::text AS unit_price,g.revenue::text,
            a.currency,coalesce(number.invoice_number,a.reference) AS reference,a.posted_at::text,a.result->>'groupCode' AS group_code
@@ -151,6 +151,7 @@ export async function readMovements(target: { batch?: string; document?: string;
     JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
     JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
     JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
+    LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
     JOIN warehouses w ON (w.distributor_id,w.id)=(g.distributor_id,g.warehouse_id)
     LEFT JOIN warehouses v ON (v.distributor_id,v.id)=(a.distributor_id,a.destination_id)
     WHERE d.code=${distributor}
