@@ -26,7 +26,7 @@ export default function InventoryChart({ data }: InventoryChartProps) {
   const isDark = theme === "dark";
 
   return (
-    <div className="bg-card rounded-xl border border-border p-4 sm:p-5">
+    <div className="min-w-0 bg-card rounded-xl border border-border p-4 sm:p-5">
       <div className="mb-4 sm:mb-6">
         <h3 className="font-semibold text-foreground">Inventory by Category</h3>
         <p className="text-sm text-muted-foreground mt-0.5">

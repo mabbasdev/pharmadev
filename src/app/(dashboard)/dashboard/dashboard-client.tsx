@@ -100,11 +100,12 @@ function RestrictedCard({ title }: { title: string }) {
   </div>;
 }
 
-export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend }: {
+export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend, operatorName }: {
   catalogCounts: Partial<Record<string, number>>;
   categoryData: { category: string; value: number }[];
   ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}} | null;
   range:TimeRange;
+  operatorName:string;
   trend:ChartPoint[]|null;
   sales: InventoryDocument[];
   expiry: Batch[];
@@ -117,12 +118,12 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
     "Pending Purchase Payments":ledger?.totals.pending_purchase_payments,"Gross Profit":ledger?.totals.profit??undefined,
   };
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {/* Page Header */}
       <div>
         <h1 className="text-2xl font-bold text-foreground">Dashboard</h1>
-        <p className="text-muted-foreground mt-1">
-          Welcome back, Sarah. Here&apos;s your pharmacy overview.
+        <p className="mt-1 text-muted-foreground [overflow-wrap:anywhere]">
+          {operatorName?`Welcome back, ${operatorName}.`:"Welcome back."}
         </p>
       </div>
 
@@ -147,18 +148,18 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
           access("/sales/all") === "disabled" ? <RestrictedCard title="Sales overview" /> :
             <SalesChart data={trend} range={range} showPurchases={access("/purchases/all") === "available"} />
         )}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-2">
         {access("/inventory/medicines") !== "hidden" && (
           access("/inventory/medicines") === "disabled" ? <RestrictedCard title="Inventory overview" /> :
             <InventoryChart data={categoryData} />
         )}
-        {access("/sales/all") === "available" && <section className="space-y-2"><h2 className="font-semibold">Recent posted sales</h2>
-          <LedgerTable title="Recent posted sales" columns={["Warehouse","Seller","Net revenue","Invoice"]}
+        {access("/sales/all") === "available" && <section className="min-w-0 space-y-2"><h2 className="font-semibold">Recent posted sales</h2>
+          <LedgerTable mobileCards title="Recent posted sales" columns={["Warehouse","Seller","Net revenue","Invoice"]}
             rows={sales.map(s=>[s.warehouse,s.seller_name||"—",formatSaleAmount(s.net??"0",s.currency),<ActionLink key={s.id} href={`/sales/all/${s.id}`}>View invoice</ActionLink>])}/></section>}
         {access("/inventory/expiry") !== "hidden" && (
           access("/inventory/expiry") === "disabled" ? <RestrictedCard title="Expiry alerts" /> :
-            <section className="space-y-2"><h2 className="font-semibold">Nearest batch expiries</h2>
-              <LedgerTable title="Nearest batch expiries" columns={["Medicine","Lot","Expiry","On hand"]}
+            <section className="min-w-0 space-y-2"><h2 className="font-semibold">Nearest batch expiries</h2>
+              <LedgerTable mobileCards title="Nearest batch expiries" columns={["Medicine","Lot","Expiry","On hand"]}
                 rows={expiry.map(b=>[b.medicine,b.lot_number,b.expires_on,b.physical])}/></section>
         )}
       </div>

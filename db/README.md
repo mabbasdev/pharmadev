@@ -217,3 +217,11 @@ On staging, use an owner and two seller logins. Test customer creation, walk-in 
 Apply migrations 028 and 029 after 027. Supplier profiles and QA reset commands expect the updated schema. Use the preferred supplier on medicines for catalog lookup. Invoice supplier attribution follows the posted lot's receipt source. The license attachment requires workspace access and is excluded from public supplier history.
 
 See [Offline workstation setup](OFFLINE_WORKSTATION.md) for the local PostgreSQL checkout pilot, release updates, and staging reconciliation.
+
+## Purchase document snapshots
+
+Apply migrations 030 and 031 after 029, or apply 031 alone if 030 is already installed. Back up the target before migrating. Use the current `db/qa/reset.sql` with the migration 031 schema on disposable QA targets only.
+
+Migration 031 captures branding and available item identity for existing purchases as of the upgrade. New purchase orders and posted receipts and returns capture their own document identity. Invoice and receipt reprints use the saved branding and line details. Payment status, outstanding balance and refund totals continue to reflect subsequent transactions. For existing orders, an authorized order revision can change the supplier or the ordered lines.
+
+In QA, export a purchase order, receipt, invoice and purchase return. Rename the distributor, supplier and medicine, then compare each reprint with its earlier export. Check that a subsequent supplier payment updates the balance without changing the saved branding or item identity.

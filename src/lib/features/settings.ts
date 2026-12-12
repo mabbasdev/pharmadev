@@ -40,7 +40,8 @@ export async function readCatalogFeatures() {
 export async function writeFeatureSetting(key: string, field: "hidden" | "enabled", value: boolean) {
   const { sql, distributor } = developmentConnection();
   const feature = findFeature(key);
-  const initial = feature?.initial ?? { enabled: true, hidden: false };
+  if (!feature) throw new Error("Unknown workspace feature.");
+  const initial = feature.initial ?? { enabled: true, hidden: false };
   const [setting] = await sql`
     INSERT INTO distributor_feature_flags (distributor_id, feature_key, enabled, hidden)
     SELECT id, ${key}, ${field === "enabled" ? value : initial.enabled}, ${field === "hidden" ? value : initial.hidden}

@@ -22,7 +22,7 @@ DECLARE
     'pharmadev_auth_session', 'pharmadev_auth_user', 'pharmadev_auth_verification', 'pharmadev_browser_session',
     'pharmadev_sellers', 'pharmadev_offline_checkout', 'pharmadev_sale_notices', 'pharmadev_seller_shares', 'pharmadev_seller_tasks', 'pharmadev_client_access', 'pharmadev_deployment_credentials', 'pos_customer_groups', 'pos_customer_history',
     'pos_customers', 'pos_delivery_dispatches', 'pos_item_refund_lines', 'pos_item_refunds',
-    'pos_sale_payments', 'profile_images', 'purchase_order_history', 'purchase_returns',
+    'pos_sale_payments', 'profile_images', 'purchase_document_snapshots', 'purchase_order_history', 'purchase_returns',
     'purchase_settlements', 'sale_fulfillment', 'sale_invoice_numbers', 'sale_reversals',
     'sale_revisions', 'sale_rider_assignments', 'sale_table_preferences', 'stock_alert_cycles',
     'suppliers', 'warehouses', 'workspace_alert_email_attempts', 'workspace_notification_reads'
@@ -35,8 +35,8 @@ BEGIN
   IF current_setting('pharmadev.reset_confirm') <> 'RESET ALL PHARMADEV DATA' THEN
     RAISE EXCEPTION 'Verify the selected database, then set the explicit reset confirmation.';
   END IF;
-  IF to_regprocedure('public.pharmadev_offline_invoice_ref()') IS NULL THEN
-    RAISE EXCEPTION 'Apply migration 029 before using this reset script.';
+  IF to_regclass('public.purchase_document_snapshots') IS NULL THEN
+    RAISE EXCEPTION 'Apply migration 031 before using this reset script.';
   END IF;
   LOCK TABLE public.distributors IN ACCESS EXCLUSIVE MODE;
   SELECT name INTO actual_name FROM public.distributors WHERE code=target_code;
@@ -51,7 +51,7 @@ BEGIN
          AND NOT c.relname=ANY(expected_tables)
          AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
      ) THEN
-    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 029 required).';
+    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 031 required).';
   END IF;
   SELECT string_agg(format('public.%I', name), ', ' ORDER BY name)
   INTO table_list FROM unnest(expected_tables) AS t(name);

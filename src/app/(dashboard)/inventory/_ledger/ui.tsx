@@ -9,12 +9,12 @@ export const panelStyle = "space-y-4 rounded-2xl border border-border bg-card p-
 
 export function Header({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
   return <header className="flex flex-wrap items-center justify-between gap-3">
-    <div><h1 className="text-2xl font-bold">{title}</h1>{description && <p className="mt-1 text-muted-foreground">{description}</p>}</div>
+    <div className="min-w-0"><h1 className="text-2xl font-bold [overflow-wrap:anywhere]">{title}</h1>{description && <p className="mt-1 text-muted-foreground">{description}</p>}</div>
     {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
   </header>;
 }
-export function ActionLink({ href, children, primary = false }: { href: string; children: ReactNode; primary?: boolean }) {
-  return <Button asChild variant={primary ? "default" : "outline"}><Link href={href}>{children}</Link></Button>;
+export function ActionLink({ href, children, primary = false, className }: { href: string; children: ReactNode; primary?: boolean; className?:string }) {
+  return <Button asChild variant={primary ? "default" : "outline"} className={className}><Link href={href}>{children}</Link></Button>;
 }
 export function Field({ label, hint, children }: { label: string; hint?:string; children: ReactElement<{ id?: string; "aria-describedby"?:string }> }) {
   const id = useId();
@@ -30,12 +30,26 @@ export const tableTheme = {
   row:"transition-colors hover:bg-muted/30",
   trigger:"size-9 rounded-lg border border-border bg-background p-0 text-foreground hover:bg-muted hover:text-primary dark:text-foreground data-[state=open]:bg-muted",
 };
-export function LedgerTable({ title, columns, rows }: { title: string; columns: string[]; rows: ReactNode[][] }) {
+export function LedgerTable({ title, columns, rows, mobileCards = false }: {
+  title: string; columns: string[]; rows: ReactNode[][]; mobileCards?: boolean;
+}) {
   return <div role="region" aria-label={title} tabIndex={0} className={`${tableTheme.surface} ${tableTheme.scroll}`}>
-    <table className="w-full whitespace-nowrap text-left text-sm">
-      <thead className={tableTheme.header}><tr>{columns.map(name => <th scope="col" key={name} className={`px-4 py-3 ${name==="Actions"?"text-right":""}`}>{name}</th>)}</tr></thead>
-      <tbody className="divide-y divide-border">{rows.map((cells, index) => <tr key={index} className={tableTheme.row}>{cells.map((cell, i) => <td key={i} className={`px-4 py-3 ${columns[i]==="Actions"?"text-right":""}`}>{cell}</td>)}</tr>)}
-      {!rows.length && <tr><td colSpan={columns.length} className="px-4 py-8 text-center text-muted-foreground">No records yet.</td></tr>}</tbody>
+    <table role="table" aria-label={title} className={`w-full text-left text-sm ${mobileCards?"block sm:table":"whitespace-nowrap"}`}>
+      <thead role="rowgroup" className={`${tableTheme.header} ${mobileCards?"sr-only sm:not-sr-only":""}`}>
+        <tr role="row">{columns.map(name => <th role="columnheader" scope="col" key={name} className={`px-4 py-3 ${name==="Actions"?"text-right":""}`}>{name}</th>)}</tr>
+      </thead>
+      <tbody role="rowgroup" className={`divide-y divide-border ${mobileCards?"block sm:table-row-group":""}`}>
+        {rows.map((cells, index) => <tr role="row" key={index} className={`${tableTheme.row} ${mobileCards?"block py-2 sm:table-row":""}`}>
+          {cells.map((cell, i) => <td role="cell" key={i} className={`px-4 ${mobileCards?"grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-baseline gap-3 py-1.5 sm:table-cell sm:py-3":"py-3"} ${columns[i]==="Actions"?"text-right":""}`}>
+            {mobileCards
+              ? <><span aria-hidden className="text-xs font-medium text-muted-foreground sm:hidden">{columns[i]}</span><div className="min-w-0 [overflow-wrap:anywhere]">{cell}</div></>
+              : cell}
+          </td>)}
+        </tr>)}
+        {!rows.length && <tr role="row" className={mobileCards?"block sm:table-row":undefined}>
+          <td role="cell" colSpan={columns.length} className={`px-4 py-8 text-center text-muted-foreground ${mobileCards?"block sm:table-cell":""}`}>No records yet.</td>
+        </tr>}
+      </tbody>
     </table>
   </div>;
 }

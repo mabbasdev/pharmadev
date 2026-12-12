@@ -1,6 +1,6 @@
 import { sellerRoute } from "@/lib/auth/seller-routes";
 import { NextResponse, type NextRequest } from "next/server";
-import { featureState, routeFeatureFor } from "@/lib/features/definitions";
+import { featureState, routeFeatureFor, unreleasedWorkspacePath } from "@/lib/features/definitions";
 import { readProjectSettings } from "@/lib/features/settings";
 import { missingPageMarkup } from "@/lib/ui/missing-page";
 import { activationSecret, clientSuspended, isAdmin, isStaff, readAccess, readAdminGate } from "@/lib/auth/access";
@@ -55,7 +55,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(login, { headers: privateHeaders });
   }
 
-  if (access?.seller && !sellerRoute(path)) return lostPage(request);
+  if (unreleasedWorkspacePath(path) || (access?.seller && !sellerRoute(path))) return lostPage(request);
 
   const feature = routeFeatureFor(path);
   if (!feature) return NextResponse.next({ headers: privateHeaders });

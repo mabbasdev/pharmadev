@@ -1,4 +1,5 @@
 "use server";
+import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
 import { requireStaff } from "@/lib/auth/access";
 
 import { randomUUID } from "node:crypto";
@@ -41,6 +42,7 @@ function databaseError(error: unknown) {
 export async function saveMedicine(form: FormData) {
   await requireStaff();
   if (!workspaceConfigured()) return "The development catalog is disabled.";
+  if (exceedsUploadBudget(form)) return uploadBudgetHint;
   const result = medicineInput.safeParse(Object.fromEntries(form));
   if (!result.success) return "Check the required fields, SKU, barcode and selling price.";
   const m = result.data;

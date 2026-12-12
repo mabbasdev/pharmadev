@@ -13,6 +13,7 @@ import type { CatalogLookup, CatalogMedicine, MedicineImage } from "@/lib/invent
 import { CatalogSelect, Field, inputTheme, LookupField, textFields } from "./catalog-fields";
 import { MedicineImageInput } from "./medicine-image-input";
 import { saveMedicine } from "./actions";
+import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
 import { catalogPath } from "./routes";
 
 export default function MedicineEditor({ medicine, options, currency, images, uploadsEnabled }: {
@@ -32,12 +33,9 @@ export default function MedicineEditor({ medicine, options, currency, images, up
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    for (let slot = 1; slot <= 5; slot += 1) {
-      const file = form.get(`image-${slot}`);
-      if (file instanceof File && file.size > 4 * 1024 * 1024) {
-        setError("Each image must be 4 MB or smaller.");
-        return;
-      }
+    if (exceedsUploadBudget(form)) {
+      setError(uploadBudgetHint);
+      return;
     }
     setError("");
     startTransition(async () => {
@@ -107,7 +105,7 @@ export default function MedicineEditor({ medicine, options, currency, images, up
           </h2>
           <div className="space-y-3 p-4 sm:p-5">
             <p id="medicine-image-help" className="text-sm leading-5 text-muted-foreground">
-              {imageAccess === "disabled" ? "Contact your administrator for access to medicine images." : uploadsEnabled ? "JPEG, PNG, or WebP, up to 4 MB per image." : "Set IMAGEKIT_PRIVATE_KEY in .env.local to enable uploads. You can still save the medicine."}
+              {imageAccess === "disabled" ? "Contact your administrator for access to medicine images." : uploadsEnabled ? `JPEG, PNG, or WebP. ${uploadBudgetHint}` : "Set IMAGEKIT_PRIVATE_KEY in .env.local to enable uploads. You can still save the medicine."}
             </p>
             {imageAccess === "available" && <div className="grid gap-3 sm:grid-cols-2">
               {[1, 2, 3, 4, 5].map((slot) => (

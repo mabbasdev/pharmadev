@@ -1,0 +1,929 @@
+diff --git a/db/README.md b/db/README.md
+index e451111..7b8b341 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -217,3 +217,11 @@ On staging, use an owner and two seller logins. Test customer creation, walk-in
+ Apply migrations 028 and 029 after 027. Supplier profiles and QA reset commands expect the updated schema. Use the preferred supplier on medicines for catalog lookup. Invoice supplier attribution follows the posted lot's receipt source. The license attachment requires workspace access and is excluded from public supplier history.
+ 
+ See [Offline workstation setup](OFFLINE_WORKSTATION.md) for the local PostgreSQL checkout pilot, release updates, and staging reconciliation.
++
++## Purchase document snapshots
++
++Apply migrations 030 and 031 after 029, or apply 031 alone if 030 is already installed. Back up the target before migrating. Use the current `db/qa/reset.sql` with the migration 031 schema on disposable QA targets only.
++
++Migration 031 captures branding and available item identity for existing purchases as of the upgrade. New purchase orders and posted receipts and returns capture their own document identity. Invoice and receipt reprints use the saved branding and line details. Payment status, outstanding balance and refund totals continue to reflect subsequent transactions. For existing orders, an authorized order revision can change the supplier or the ordered lines.
++
++In QA, export a purchase order, receipt, invoice and purchase return. Rename the distributor, supplier and medicine, then compare each reprint with its earlier export. Check that a subsequent supplier payment updates the balance without changing the saved branding or item identity.
+diff --git a/db/migrations/031_purchase_document_snapshots.sql b/db/migrations/031_purchase_document_snapshots.sql
+new file mode 100644
+index 0000000..ca8fe75
+--- /dev/null
++++ b/db/migrations/031_purchase_document_snapshots.sql
+@@ -0,0 +1,116 @@
++BEGIN;
++
++ALTER TABLE public.inventory_order_drafts ADD COLUMN document_snapshot jsonb;
++CREATE TABLE public.purchase_document_snapshots (
++  distributor_id uuid NOT NULL,
++  document_id uuid NOT NULL,
++  snapshot jsonb NOT NULL,
++  PRIMARY KEY(distributor_id,document_id),
++  FOREIGN KEY(distributor_id,document_id) REFERENCES public.inventory_documents(distributor_id,id)
++);
++CREATE TRIGGER purchase_document_snapshot_immutable BEFORE UPDATE OR DELETE ON public.purchase_document_snapshots
++FOR EACH ROW EXECUTE FUNCTION public.prevent_inventory_rewrite();
++
++CREATE FUNCTION public.purchase_branding_snapshot(tenant uuid)
++RETURNS jsonb LANGUAGE sql STABLE AS $$
++  SELECT coalesce(i.appearance,'{}'::jsonb)||jsonb_build_object('merchant',d.name)
++  FROM distributors d LEFT JOIN invoice_settings i ON i.distributor_id=d.id
++  WHERE d.id=tenant;
++$$;
++
++CREATE FUNCTION public.snapshot_purchase_order_document() RETURNS trigger LANGUAGE plpgsql AS $$
++DECLARE
++  prior jsonb;
++  prior_supplier uuid;
++  company text;
++  identity jsonb;
++BEGIN
++  IF TG_OP='UPDATE' THEN
++    prior:=OLD.document_snapshot;
++    prior_supplier:=OLD.supplier_id;
++    IF prior IS NOT NULL AND NEW.supplier_id=OLD.supplier_id AND NEW.items=OLD.items THEN
++      RETURN NEW;
++    END IF;
++  END IF;
++
++  IF prior IS NOT NULL AND NEW.supplier_id=prior_supplier THEN
++    company:=prior->>'supplier';
++  ELSE
++    SELECT name INTO company FROM suppliers WHERE distributor_id=NEW.distributor_id AND id=NEW.supplier_id;
++  END IF;
++
++  SELECT coalesce(jsonb_object_agg(line.id,coalesce(prior->'items'->line.id,
++    jsonb_build_object('name',coalesce(e.value->>'medicineName',m.name),
++                       'sku',coalesce(e.value->>'sku',m.sku),'type',t.name))),'{}'::jsonb)
++  INTO identity
++  FROM jsonb_array_elements(NEW.items) e(value)
++  CROSS JOIN LATERAL (SELECT e.value->>'medicineId' AS id) line
++  LEFT JOIN medicines m ON m.distributor_id=NEW.distributor_id AND m.id::text=line.id
++  LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
++  WHERE line.id IS NOT NULL;
++
++  NEW.document_snapshot:=jsonb_build_object(
++    'settings',coalesce(prior->'settings',purchase_branding_snapshot(NEW.distributor_id)),
++    'supplier',company,'items',identity);
++  RETURN NEW;
++END;
++$$;
++
++CREATE TRIGGER purchase_order_document_snapshot
++BEFORE INSERT OR UPDATE OF items,supplier_id ON public.inventory_order_drafts
++FOR EACH ROW EXECUTE FUNCTION public.snapshot_purchase_order_document();
++
++CREATE FUNCTION public.build_purchase_posting_snapshot(tenant_id uuid, target_document uuid, posting_kind text, target_warehouse uuid, posting_details jsonb)
++RETURNS jsonb LANGUAGE sql STABLE AS $$
++  SELECT jsonb_build_object(
++    'settings',purchase_branding_snapshot(tenant_id),
++    'supplier',CASE WHEN posting_kind='purchase_return' THEN coalesce(original_snapshot.snapshot->>'supplier',
++      nullif(original.details->>'vendorName',''),source_supplier.name)
++      ELSE coalesce(nullif(posting_details->>'vendorName',''),receipt_supplier.name) END,
++    'warehouse',w.name,
++    'items',coalesce((
++      SELECT jsonb_object_agg(g.layer_id::text,jsonb_build_object(
++        'name',m.name,'sku',m.sku,'type',t.name,
++        'lot',CASE WHEN b.unbatched THEN '' ELSE b.lot_number END,
++        'expiry',CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END))
++      FROM inventory_ledger g
++      JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
++      JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
++      JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
++      LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
++      WHERE g.distributor_id=tenant_id AND g.document_id=target_document
++    ),'{}'::jsonb))
++  FROM warehouses w
++  LEFT JOIN inventory_documents original ON original.distributor_id=tenant_id AND original.id::text=posting_details->>'purchaseId'
++  LEFT JOIN purchase_document_snapshots original_snapshot
++    ON (original_snapshot.distributor_id,original_snapshot.document_id)=(original.distributor_id,original.id)
++  LEFT JOIN suppliers source_supplier ON source_supplier.distributor_id=tenant_id AND source_supplier.id::text=original.details->>'supplierId'
++  LEFT JOIN suppliers receipt_supplier ON receipt_supplier.distributor_id=tenant_id AND receipt_supplier.id::text=posting_details->>'supplierId'
++  WHERE w.distributor_id=tenant_id AND w.id=target_warehouse;
++$$;
++
++CREATE FUNCTION public.snapshot_purchase_posting() RETURNS trigger LANGUAGE plpgsql AS $$
++BEGIN
++  INSERT INTO purchase_document_snapshots(distributor_id,document_id,snapshot)
++  VALUES (NEW.distributor_id,NEW.id,build_purchase_posting_snapshot(
++    NEW.distributor_id,NEW.id,NEW.kind,NEW.warehouse_id,NEW.details));
++  RETURN NULL;
++END;
++$$;
++
++CREATE TRIGGER purchase_posting_snapshot
++AFTER UPDATE OF result ON public.inventory_documents
++FOR EACH ROW WHEN (OLD.result='{}'::jsonb AND NEW.result<>'{}'::jsonb
++  AND NEW.kind IN ('receipt','purchase_return'))
++EXECUTE FUNCTION public.snapshot_purchase_posting();
++
++-- Historical identity that was never recorded can only be captured as of this upgrade.
++UPDATE public.inventory_order_drafts SET items=items WHERE document_snapshot IS NULL;
++INSERT INTO public.purchase_document_snapshots(distributor_id,document_id,snapshot)
++SELECT d.distributor_id,d.id,build_purchase_posting_snapshot(d.distributor_id,d.id,d.kind,d.warehouse_id,d.details)
++FROM public.inventory_documents d WHERE d.kind='receipt';
++INSERT INTO public.purchase_document_snapshots(distributor_id,document_id,snapshot)
++SELECT d.distributor_id,d.id,build_purchase_posting_snapshot(d.distributor_id,d.id,d.kind,d.warehouse_id,d.details)
++FROM public.inventory_documents d WHERE d.kind='purchase_return';
++
++COMMIT;
+diff --git a/db/qa/reset.sql b/db/qa/reset.sql
+index ca56ecf..df60cda 100644
+--- a/db/qa/reset.sql
++++ b/db/qa/reset.sql
+@@ -22,7 +22,7 @@ DECLARE
+     'pharmadev_auth_session', 'pharmadev_auth_user', 'pharmadev_auth_verification', 'pharmadev_browser_session',
+     'pharmadev_sellers', 'pharmadev_offline_checkout', 'pharmadev_sale_notices', 'pharmadev_seller_shares', 'pharmadev_seller_tasks', 'pharmadev_client_access', 'pharmadev_deployment_credentials', 'pos_customer_groups', 'pos_customer_history',
+     'pos_customers', 'pos_delivery_dispatches', 'pos_item_refund_lines', 'pos_item_refunds',
+-    'pos_sale_payments', 'profile_images', 'purchase_order_history', 'purchase_returns',
++    'pos_sale_payments', 'profile_images', 'purchase_document_snapshots', 'purchase_order_history', 'purchase_returns',
+     'purchase_settlements', 'sale_fulfillment', 'sale_invoice_numbers', 'sale_reversals',
+     'sale_revisions', 'sale_rider_assignments', 'sale_table_preferences', 'stock_alert_cycles',
+     'suppliers', 'warehouses', 'workspace_alert_email_attempts', 'workspace_notification_reads'
+@@ -35,8 +35,8 @@ BEGIN
+   IF current_setting('pharmadev.reset_confirm') <> 'RESET ALL PHARMADEV DATA' THEN
+     RAISE EXCEPTION 'Verify the selected database, then set the explicit reset confirmation.';
+   END IF;
+-  IF to_regprocedure('public.pharmadev_offline_invoice_ref()') IS NULL THEN
+-    RAISE EXCEPTION 'Apply migration 029 before using this reset script.';
++  IF to_regclass('public.purchase_document_snapshots') IS NULL THEN
++    RAISE EXCEPTION 'Apply migration 031 before using this reset script.';
+   END IF;
+   LOCK TABLE public.distributors IN ACCESS EXCLUSIVE MODE;
+   SELECT name INTO actual_name FROM public.distributors WHERE code=target_code;
+@@ -51,7 +51,7 @@ BEGIN
+          AND NOT c.relname=ANY(expected_tables)
+          AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
+      ) THEN
+-    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 029 required).';
++    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 031 required).';
+   END IF;
+   SELECT string_agg(format('public.%I', name), ', ' ORDER BY name)
+   INTO table_list FROM unnest(expected_tables) AS t(name);
+diff --git a/src/app/(dashboard)/dashboard/dashboard-client.tsx b/src/app/(dashboard)/dashboard/dashboard-client.tsx
+index cba9a12..910ab07 100644
+--- a/src/app/(dashboard)/dashboard/dashboard-client.tsx
++++ b/src/app/(dashboard)/dashboard/dashboard-client.tsx
+@@ -100,11 +100,12 @@ function RestrictedCard({ title }: { title: string }) {
+   </div>;
+ }
+ 
+-export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend }: {
++export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend, operatorName }: {
+   catalogCounts: Partial<Record<string, number>>;
+   categoryData: { category: string; value: number }[];
+   ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}} | null;
+   range:TimeRange;
++  operatorName:string;
+   trend:ChartPoint[]|null;
+   sales: InventoryDocument[];
+   expiry: Batch[];
+@@ -117,12 +118,12 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
+     "Pending Purchase Payments":ledger?.totals.pending_purchase_payments,"Gross Profit":ledger?.totals.profit??undefined,
+   };
+   return (
+-    <div className="space-y-6">
++    <div className="min-w-0 space-y-6">
+       {/* Page Header */}
+       <div>
+         <h1 className="text-2xl font-bold text-foreground">Dashboard</h1>
+-        <p className="text-muted-foreground mt-1">
+-          Welcome back, Sarah. Here&apos;s your pharmacy overview.
++        <p className="mt-1 text-muted-foreground [overflow-wrap:anywhere]">
++          {operatorName?`Welcome back, ${operatorName}.`:"Welcome back."}
+         </p>
+       </div>
+ 
+@@ -147,18 +148,18 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
+           access("/sales/all") === "disabled" ? <RestrictedCard title="Sales overview" /> :
+             <SalesChart data={trend} range={range} showPurchases={access("/purchases/all") === "available"} />
+         )}
+-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
++      <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-2">
+         {access("/inventory/medicines") !== "hidden" && (
+           access("/inventory/medicines") === "disabled" ? <RestrictedCard title="Inventory overview" /> :
+             <InventoryChart data={categoryData} />
+         )}
+-        {access("/sales/all") === "available" && <section className="space-y-2"><h2 className="font-semibold">Recent posted sales</h2>
+-          <LedgerTable title="Recent posted sales" columns={["Warehouse","Seller","Net revenue","Invoice"]}
++        {access("/sales/all") === "available" && <section className="min-w-0 space-y-2"><h2 className="font-semibold">Recent posted sales</h2>
++          <LedgerTable mobileCards title="Recent posted sales" columns={["Warehouse","Seller","Net revenue","Invoice"]}
+             rows={sales.map(s=>[s.warehouse,s.seller_name||"—",formatSaleAmount(s.net??"0",s.currency),<ActionLink key={s.id} href={`/sales/all/${s.id}`}>View invoice</ActionLink>])}/></section>}
+         {access("/inventory/expiry") !== "hidden" && (
+           access("/inventory/expiry") === "disabled" ? <RestrictedCard title="Expiry alerts" /> :
+-            <section className="space-y-2"><h2 className="font-semibold">Nearest batch expiries</h2>
+-              <LedgerTable title="Nearest batch expiries" columns={["Medicine","Lot","Expiry","On hand"]}
++            <section className="min-w-0 space-y-2"><h2 className="font-semibold">Nearest batch expiries</h2>
++              <LedgerTable mobileCards title="Nearest batch expiries" columns={["Medicine","Lot","Expiry","On hand"]}
+                 rows={expiry.map(b=>[b.medicine,b.lot_number,b.expires_on,b.physical])}/></section>
+         )}
+       </div>
+diff --git a/src/app/(dashboard)/dashboard/page.tsx b/src/app/(dashboard)/dashboard/page.tsx
+index 46869c9..ad77dfa 100644
+--- a/src/app/(dashboard)/dashboard/page.tsx
++++ b/src/app/(dashboard)/dashboard/page.tsx
+@@ -21,10 +21,10 @@ export default async function DashboardPage({searchParams}:{searchParams:Promise
+   if(access.seller){
+     const [seller]=await readSellers(access.user.id);
+     if(!seller)notFound();
+-    return <main className="space-y-5">
++    return <div className="min-w-0 space-y-5">
+       <Header title={`Welcome, ${seller.name}`} description="Your sales, returns and tasks."/>
+       <SellerDashboard seller={seller} search={search} canWrite policies={policies}/>
+-    </main>;
++    </div>;
+   }
+   const sellers=await readSellers();
+   const medicines = ["/inventory/medicines", "/inventory/stock"].some((path) => routeFeatureState(path, policies) === "available")
+@@ -55,13 +55,13 @@ export default async function DashboardPage({searchParams}:{searchParams:Promise
+     catalogCounts["Expiry Alerts"]=notices.length;
+   }
+   const categoryData = [...categoryCounts].map(([category, value]) => ({ category, value }));
+-  return <><DashboardClient catalogCounts={catalogCounts} categoryData={categoryData} ledger={ledger} range={range} trend={trend?.map(point=>({
++  return <><DashboardClient operatorName={access.user.name} catalogCounts={catalogCounts} categoryData={categoryData} ledger={ledger} range={range} trend={trend?.map(point=>({
+     ...point,purchases:routeFeatureState("/purchases/all",policies)==="available"?point.purchases:0,
+   }))??null}
+     sales={sales.slice(0,6)} expiry={expiry.filter(b=>Number(b.physical)>0).slice(0,6)} />
+-    <div className="mt-6 space-y-3" id="seller-performance">
++    <div className="mt-6 min-w-0 space-y-3" id="seller-performance">
+       <div className="flex flex-wrap gap-2"><ActionLink href="/sellers">Manage sellers</ActionLink>
+-        {sellers.filter(s=>!s.archived_at).map(s=><ActionLink key={s.id} href={`/sellers/${s.id}/dashboard`}>{s.name}’s dashboard</ActionLink>)}
++        {sellers.filter(s=>!s.archived_at).map(s=><ActionLink key={s.id} href={`/sellers/${s.id}/dashboard`} className="h-auto max-w-full whitespace-normal text-left [overflow-wrap:anywhere]">{s.name}’s dashboard</ActionLink>)}
+       </div>
+       <SellerDashboard search={search} policies={policies}/>
+     </div>
+diff --git a/src/app/(dashboard)/delivery/actions.ts b/src/app/(dashboard)/delivery/actions.ts
+index 1141e06..1f78c45 100644
+--- a/src/app/(dashboard)/delivery/actions.ts
++++ b/src/app/(dashboard)/delivery/actions.ts
+@@ -1,4 +1,5 @@
+ "use server";
++import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
+ import { requireStaff,requireWorkspace } from "@/lib/auth/access";
+ 
+ import { randomBytes, randomUUID } from "node:crypto";
+@@ -47,6 +48,7 @@ const riderSchema=z.object({name:short(160).min(1),phone:short(30).refine(validP
+   verified:z.boolean(),active:z.boolean(),version:z.string().max(80)});
+ export async function saveRider(id:string|null,form:FormData){
+   await requireStaff();
++  if(exceedsUploadBudget(form))return {error:uploadBudgetHint};
+   const data=riderSchema.safeParse({...Object.fromEntries(form),verified:form.get("verified")==="on",active:form.get("active")==="on"});
+   if(!data.success||(id&&!z.uuid().safeParse(id).success))return {error:"Check the name, CNIC, license, and contact fields. Phone numbers need 7 to 15 digits."};
+   try{
+diff --git a/src/app/(dashboard)/delivery/riders/rider-form.tsx b/src/app/(dashboard)/delivery/riders/rider-form.tsx
+index 3b03823..f9e470e 100644
+--- a/src/app/(dashboard)/delivery/riders/rider-form.tsx
++++ b/src/app/(dashboard)/delivery/riders/rider-form.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
+ import { useRouter } from "next/navigation";
+ import { useId,useState } from "react";
+ import { ContactRound, FileCheck2, IdCard, UserRound } from "lucide-react";
+@@ -35,6 +36,7 @@ export function RiderForm({rider}:{rider?:Rider}){
+   return <form className="min-w-0 space-y-5" onSubmit={async event=>{
+     event.preventDefault();
+     const form=new FormData(event.currentTarget);
++    if(exceedsUploadBudget(form)){setMessage(uploadBudgetHint);return;}
+     setPending(true);setMessage("");
+     try{
+       const result=await saveRider(rider?.id??null,form);
+@@ -78,7 +80,7 @@ export function RiderForm({rider}:{rider?:Rider}){
+           </div>
+         </div>
+         <ImageField key={rider?.version??"new"} name="photo" label="Profile image" variant="avatar" stored={storedImage("photo")}
+-          accept={accept} maxBytes={imageLimit} disabled={pending} removeName="remove-photo" hint="JPEG, PNG or WebP up to 4 MB."/>
++          accept={accept} maxBytes={imageLimit} disabled={pending} removeName="remove-photo" hint={uploadBudgetHint}/>
+         <div className="grid gap-2 border-t border-border pt-4 text-sm">
+           <div className="flex items-center gap-2"><Checkbox id={activeId} checked={active} name="active" disabled={pending} onCheckedChange={value=>setActive(value===true)}/>
+             <label htmlFor={activeId}>Available for assignments</label></div>
+@@ -86,7 +88,7 @@ export function RiderForm({rider}:{rider?:Rider}){
+             <label htmlFor={verifiedId}>Verified by the workspace</label></div>
+         </div>
+       </FormSection>
+-      <FormSection title="Identity documents" icon={FileCheck2} className="lg:col-span-2" description="Visible in the workspace and excluded from shared profiles.">
++      <FormSection title="Identity documents" icon={FileCheck2} className="lg:col-span-2" description={`Visible in the workspace and excluded from shared profiles. ${uploadBudgetHint}`}>
+         <div className="grid gap-4 sm:grid-cols-2">
+           {imageFields.map(([slot,label])=><div key={`${slot}-${rider?.version??"new"}`} className="min-w-0 rounded-xl border border-border p-3">
+             <ImageField name={slot} label={label} stored={storedImage(slot)} accept={accept} maxBytes={imageLimit}
+diff --git a/src/app/(dashboard)/inventory/_ledger/ui.tsx b/src/app/(dashboard)/inventory/_ledger/ui.tsx
+index a5beb58..5551581 100644
+--- a/src/app/(dashboard)/inventory/_ledger/ui.tsx
++++ b/src/app/(dashboard)/inventory/_ledger/ui.tsx
+@@ -9,12 +9,12 @@ export const panelStyle = "space-y-4 rounded-2xl border border-border bg-card p-
+ 
+ export function Header({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
+   return <header className="flex flex-wrap items-center justify-between gap-3">
+-    <div><h1 className="text-2xl font-bold">{title}</h1>{description && <p className="mt-1 text-muted-foreground">{description}</p>}</div>
++    <div className="min-w-0"><h1 className="text-2xl font-bold [overflow-wrap:anywhere]">{title}</h1>{description && <p className="mt-1 text-muted-foreground">{description}</p>}</div>
+     {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+   </header>;
+ }
+-export function ActionLink({ href, children, primary = false }: { href: string; children: ReactNode; primary?: boolean }) {
+-  return <Button asChild variant={primary ? "default" : "outline"}><Link href={href}>{children}</Link></Button>;
++export function ActionLink({ href, children, primary = false, className }: { href: string; children: ReactNode; primary?: boolean; className?:string }) {
++  return <Button asChild variant={primary ? "default" : "outline"} className={className}><Link href={href}>{children}</Link></Button>;
+ }
+ export function Field({ label, hint, children }: { label: string; hint?:string; children: ReactElement<{ id?: string; "aria-describedby"?:string }> }) {
+   const id = useId();
+@@ -30,12 +30,26 @@ export const tableTheme = {
+   row:"transition-colors hover:bg-muted/30",
+   trigger:"size-9 rounded-lg border border-border bg-background p-0 text-foreground hover:bg-muted hover:text-primary dark:text-foreground data-[state=open]:bg-muted",
+ };
+-export function LedgerTable({ title, columns, rows }: { title: string; columns: string[]; rows: ReactNode[][] }) {
++export function LedgerTable({ title, columns, rows, mobileCards = false }: {
++  title: string; columns: string[]; rows: ReactNode[][]; mobileCards?: boolean;
++}) {
+   return <div role="region" aria-label={title} tabIndex={0} className={`${tableTheme.surface} ${tableTheme.scroll}`}>
+-    <table className="w-full whitespace-nowrap text-left text-sm">
+-      <thead className={tableTheme.header}><tr>{columns.map(name => <th scope="col" key={name} className={`px-4 py-3 ${name==="Actions"?"text-right":""}`}>{name}</th>)}</tr></thead>
+-      <tbody className="divide-y divide-border">{rows.map((cells, index) => <tr key={index} className={tableTheme.row}>{cells.map((cell, i) => <td key={i} className={`px-4 py-3 ${columns[i]==="Actions"?"text-right":""}`}>{cell}</td>)}</tr>)}
+-      {!rows.length && <tr><td colSpan={columns.length} className="px-4 py-8 text-center text-muted-foreground">No records yet.</td></tr>}</tbody>
++    <table role="table" aria-label={title} className={`w-full text-left text-sm ${mobileCards?"block sm:table":"whitespace-nowrap"}`}>
++      <thead role="rowgroup" className={`${tableTheme.header} ${mobileCards?"sr-only sm:not-sr-only":""}`}>
++        <tr role="row">{columns.map(name => <th role="columnheader" scope="col" key={name} className={`px-4 py-3 ${name==="Actions"?"text-right":""}`}>{name}</th>)}</tr>
++      </thead>
++      <tbody role="rowgroup" className={`divide-y divide-border ${mobileCards?"block sm:table-row-group":""}`}>
++        {rows.map((cells, index) => <tr role="row" key={index} className={`${tableTheme.row} ${mobileCards?"block py-2 sm:table-row":""}`}>
++          {cells.map((cell, i) => <td role="cell" key={i} className={`px-4 ${mobileCards?"grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-baseline gap-3 py-1.5 sm:table-cell sm:py-3":"py-3"} ${columns[i]==="Actions"?"text-right":""}`}>
++            {mobileCards
++              ? <><span aria-hidden className="text-xs font-medium text-muted-foreground sm:hidden">{columns[i]}</span><div className="min-w-0 [overflow-wrap:anywhere]">{cell}</div></>
++              : cell}
++          </td>)}
++        </tr>)}
++        {!rows.length && <tr role="row" className={mobileCards?"block sm:table-row":undefined}>
++          <td role="cell" colSpan={columns.length} className={`px-4 py-8 text-center text-muted-foreground ${mobileCards?"block sm:table-cell":""}`}>No records yet.</td>
++        </tr>}
++      </tbody>
+     </table>
+   </div>;
+ }
+diff --git a/src/app/(dashboard)/inventory/medicines/actions.ts b/src/app/(dashboard)/inventory/medicines/actions.ts
+index d851601..5d7187e 100644
+--- a/src/app/(dashboard)/inventory/medicines/actions.ts
++++ b/src/app/(dashboard)/inventory/medicines/actions.ts
+@@ -1,4 +1,5 @@
+ "use server";
++import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
+ import { requireStaff } from "@/lib/auth/access";
+ 
+ import { randomUUID } from "node:crypto";
+@@ -41,6 +42,7 @@ function databaseError(error: unknown) {
+ export async function saveMedicine(form: FormData) {
+   await requireStaff();
+   if (!workspaceConfigured()) return "The development catalog is disabled.";
++  if (exceedsUploadBudget(form)) return uploadBudgetHint;
+   const result = medicineInput.safeParse(Object.fromEntries(form));
+   if (!result.success) return "Check the required fields, SKU, barcode and selling price.";
+   const m = result.data;
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+index 5dca19c..83e3109 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+@@ -13,6 +13,7 @@ import type { CatalogLookup, CatalogMedicine, MedicineImage } from "@/lib/invent
+ import { CatalogSelect, Field, inputTheme, LookupField, textFields } from "./catalog-fields";
+ import { MedicineImageInput } from "./medicine-image-input";
+ import { saveMedicine } from "./actions";
++import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
+ import { catalogPath } from "./routes";
+ 
+ export default function MedicineEditor({ medicine, options, currency, images, uploadsEnabled }: {
+@@ -32,12 +33,9 @@ export default function MedicineEditor({ medicine, options, currency, images, up
+   function submit(event: FormEvent<HTMLFormElement>) {
+     event.preventDefault();
+     const form = new FormData(event.currentTarget);
+-    for (let slot = 1; slot <= 5; slot += 1) {
+-      const file = form.get(`image-${slot}`);
+-      if (file instanceof File && file.size > 4 * 1024 * 1024) {
+-        setError("Each image must be 4 MB or smaller.");
+-        return;
+-      }
++    if (exceedsUploadBudget(form)) {
++      setError(uploadBudgetHint);
++      return;
+     }
+     setError("");
+     startTransition(async () => {
+@@ -107,7 +105,7 @@ export default function MedicineEditor({ medicine, options, currency, images, up
+           </h2>
+           <div className="space-y-3 p-4 sm:p-5">
+             <p id="medicine-image-help" className="text-sm leading-5 text-muted-foreground">
+-              {imageAccess === "disabled" ? "Contact your administrator for access to medicine images." : uploadsEnabled ? "JPEG, PNG, or WebP, up to 4 MB per image." : "Set IMAGEKIT_PRIVATE_KEY in .env.local to enable uploads. You can still save the medicine."}
++              {imageAccess === "disabled" ? "Contact your administrator for access to medicine images." : uploadsEnabled ? `JPEG, PNG, or WebP. ${uploadBudgetHint}` : "Set IMAGEKIT_PRIVATE_KEY in .env.local to enable uploads. You can still save the medicine."}
+             </p>
+             {imageAccess === "available" && <div className="grid gap-3 sm:grid-cols-2">
+               {[1, 2, 3, 4, 5].map((slot) => (
+diff --git a/src/app/(dashboard)/purchases/orders/document-data.ts b/src/app/(dashboard)/purchases/orders/document-data.ts
+index b3f5204..e9d717c 100644
+--- a/src/app/(dashboard)/purchases/orders/document-data.ts
++++ b/src/app/(dashboard)/purchases/orders/document-data.ts
+@@ -1,32 +1,25 @@
+-import "server-only";
+-import { developmentConnection } from "@/lib/db/development";
+-import { documentShareUrl } from "@/lib/inventory/document-share";
+-import { itemTotal } from "@/lib/inventory/group-pricing";
+-import type { InvoiceData } from "@/lib/inventory/invoices";
+-import type { PurchaseDraft } from "@/lib/inventory/ledger-types";
+-import { readInvoiceSettings } from "@/lib/inventory/sales";
+-
+-export async function purchaseOrderDocumentData(order:PurchaseDraft):Promise<InvoiceData>{
+-  const settings=await readInvoiceSettings();
+-  const total=itemTotal(order.items)??"0";
+-  const {sql,distributor}=developmentConnection();
+-  const ids=JSON.stringify(order.items.map(line=>line.medicineId));
+-  const catalog=await sql`SELECT m.id,m.sku,t.name AS type FROM medicines m
+-    JOIN distributors d ON d.id=m.distributor_id
+-    LEFT JOIN medicine_types t ON t.code=m.medicine_type_code
+-    WHERE d.code=${distributor} AND m.id IN (SELECT value::uuid FROM jsonb_array_elements_text(${ids}::jsonb))`;
+-  const items=new Map(catalog.map(item=>[item.id,item]));
+-  return {
+-    documentLabel:"Purchase Order",purchaseOrder:true,purchaseDocument:"order",shareUrl:documentShareUrl("order",order.id),
+-    reference:order.reference,date:order.ordered_on,currency:order.currency,customer:order.supplier,warehouse:"",
+-    customerGroup:null,payment:null,status:order.closed_at?(order.close_action==="delete"?"Deleted":order.close_action==="close"?"Closed after return":"Revoked"):
+-      order.remaining.length===0?"Received":order.receipt_count?"Part received":"Open",
+-    subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,paid:"0",balance:"0",change:"0",refunded:"0",
+-    settings,
+-    lines:order.items.map(line=>{
+-      const item=items.get(line.medicineId);
+-      return {name:line.medicineName??line.sku??"Medicine",sku:line.sku??item?.sku,type:item?.type,
+-        supplier:order.supplier,lot:"",quantity:line.quantity,unitPrice:line.unitPrice??"0",amount:itemTotal([line])??"0"};
+-    }),
+-  };
+-}
++import "server-only";
++import { documentShareUrl } from "@/lib/inventory/document-share";
++import { itemTotal } from "@/lib/inventory/group-pricing";
++import type { InvoiceData } from "@/lib/inventory/invoices";
++import type { PurchaseDraft } from "@/lib/inventory/ledger-types";
++import { readPurchaseSnapshot } from "@/lib/inventory/purchase-snapshots";
++
++export async function purchaseOrderDocumentData(order:PurchaseDraft):Promise<InvoiceData>{
++  const snapshot=await readPurchaseSnapshot(order.id,true);
++  const supplier=snapshot.supplier??order.supplier;
++  const total=itemTotal(order.items)??"0";
++  return {
++    documentLabel:"Purchase Order",purchaseOrder:true,purchaseDocument:"order",shareUrl:documentShareUrl("order",order.id),
++    reference:order.reference,date:order.ordered_on,currency:order.currency,customer:supplier,warehouse:"",
++    customerGroup:null,payment:null,status:order.closed_at?(order.close_action==="delete"?"Deleted":order.close_action==="close"?"Closed after return":"Revoked"):
++      order.remaining.length===0?"Received":order.receipt_count?"Part received":"Open",
++    subtotal:total,discount:"0",net:total,taxRate:"0",tax:"0",total,paid:"0",balance:"0",change:"0",refunded:"0",
++    settings:snapshot.settings,
++    lines:order.items.map(line=>{
++      const item=snapshot.items[line.medicineId];
++      return {name:item?.name??line.medicineName??line.sku??"Medicine",sku:item?.sku??line.sku,type:item?.type,
++        supplier,lot:"",quantity:line.quantity,unitPrice:line.unitPrice??"0",amount:itemTotal([line])??"0"};
++    }),
++  };
++}
+diff --git a/src/app/(dashboard)/purchases/purchase-document-data.ts b/src/app/(dashboard)/purchases/purchase-document-data.ts
+index ce1692a..5bf8434 100644
+--- a/src/app/(dashboard)/purchases/purchase-document-data.ts
++++ b/src/app/(dashboard)/purchases/purchase-document-data.ts
+@@ -4,51 +4,67 @@ import { documentShareUrl } from "@/lib/inventory/document-share";
+ import { invoiceAmount, lineGross, invoiceUnits } from "@/lib/inventory/invoice-arithmetic";
+ import type { InvoiceData, InvoiceLine } from "@/lib/inventory/invoices";
+ import type { InventoryDocument, Movement } from "@/lib/inventory/ledger-types";
+-import { readInvoiceSettings } from "@/lib/inventory/sales";
++import { readPurchaseSnapshot } from "@/lib/inventory/purchase-snapshots";
+ 
+ export async function purchaseInvoiceData(purchase:Purchase,rows:PurchaseLine[]):Promise<InvoiceData>{
++  const snapshot=await readPurchaseSnapshot(purchase.id);
++  const supplier=snapshot.supplier??purchase.supplier;
++  const orderedRows=[...rows].sort((a,b)=>
++    (snapshot.items[a.id]?.name??a.name).localeCompare(snapshot.items[b.id]?.name??b.name)
++    || (snapshot.items[a.id]?.lot??a.lot).localeCompare(snapshot.items[b.id]?.lot??b.lot)
++    || a.id.localeCompare(b.id));
+   return {
+     purchaseDocument:"invoice",documentLabel:"Purchase Invoice",reference:purchase.reference,
+-    date:purchase.received_on||purchase.posted_at,currency:purchase.currency,customer:purchase.supplier,
+-    warehouse:purchase.warehouse,customerGroup:null,payment:null,status:purchase.status,
++    date:purchase.received_on||purchase.posted_at,currency:purchase.currency,customer:supplier,
++    warehouse:snapshot.warehouse??purchase.warehouse,customerGroup:null,payment:null,status:purchase.status,
+     supplierReference:purchase.supplier_reference,purchaseOrderReference:purchase.order_reference,
+     subtotal:purchase.total,discount:"0",net:purchase.net,taxRate:"0",tax:"0",total:purchase.total,
+     paid:purchase.paid,credited:purchase.credit,refunded:purchase.refunded,balance:purchase.balance,change:"0",
+-    settings:await readInvoiceSettings(),
+-    lines:rows.map(row=>({name:row.name,sku:row.sku,type:row.medicine_type,supplier:purchase.supplier,lot:row.lot,expiry:row.expiry,quantity:row.units,
+-      unitPrice:row.unit_cost,amount:invoiceAmount(lineGross(row.unit_cost,row.units))})),
++    settings:snapshot.settings,
++    lines:orderedRows.map(row=>{
++      const item=snapshot.items[row.id];
++      return {name:item?.name??row.name,sku:item?.sku??row.sku,type:item?item.type:row.medicine_type,supplier,
++        lot:item?.lot??row.lot,expiry:item?item.expiry:row.expiry,quantity:row.units,
++        unitPrice:row.unit_cost,amount:invoiceAmount(lineGross(row.unit_cost,row.units))};
++    }),
+   };
+ }
+ 
+ export async function goodsReceiptData(receipt:InventoryDocument,movements:Movement[],purchase?:Purchase):Promise<InvoiceData>{
+-  const lines=movementLines(movements,receipt.supplier);
++  const snapshot=await readPurchaseSnapshot(receipt.id);
++  const supplier=snapshot.supplier??receipt.supplier;
++  const lines=movementLines(movements,supplier,snapshot.items);
+   const total=purchase?.total??invoiceAmount(lines.reduce((sum,line)=>sum+invoiceUnits(line.amount),BigInt(0)));
+   return {
+     purchaseDocument:"receipt",goodsReceipt:true,documentLabel:"Goods Receipt",
+     reference:receipt.reference||receipt.id.slice(0,8),date:receipt.received_on||receipt.posted_at,
+-    currency:receipt.currency,customer:receipt.supplier??"Opening stock",warehouse:receipt.warehouse,customerGroup:null,
++    currency:receipt.currency,customer:supplier??"Opening stock",warehouse:snapshot.warehouse??receipt.warehouse,customerGroup:null,
+     supplierReference:receipt.supplier_reference,purchaseOrderReference:purchase?.order_reference,
+     status:purchase?.status??"Not applicable",payment:null,subtotal:total,discount:"0",net:purchase?.net??total,taxRate:"0",tax:"0",total,
+     paid:purchase?.paid??"0",credited:purchase?.credit??"0",refunded:purchase?.refunded??"0",balance:purchase?.balance??"0",change:"0",
+-    settings:await readInvoiceSettings(),lines,
++    settings:snapshot.settings,lines,
+   };
+ }
+ 
+ export async function purchaseReturnData(record:PurchaseReturn,movements:Movement[]):Promise<InvoiceData>{
++  const snapshot=await readPurchaseSnapshot(record.id);
++  const supplier=snapshot.supplier??record.supplier;
+   return {
+     purchaseDocument:"return",documentLabel:record.revoked?"Purchase Revocation":"Purchase Return",
+     reference:record.reference,originalReference:record.purchase_reference,date:record.posted_at,currency:record.currency,
+-    customer:record.supplier,warehouse:movements[0]?.warehouse??"",customerGroup:null,payment:null,status:record.status,
++    customer:supplier,warehouse:snapshot.warehouse??movements[0]?.warehouse??"",customerGroup:null,payment:null,status:record.status,
+     subtotal:record.amount,discount:"0",net:record.amount,taxRate:"0",tax:"0",total:record.amount,
+     paid:record.paid,refunded:"0",balance:record.balance,change:"0",shareUrl:documentShareUrl("purchase-return",record.id),
+-    settings:await readInvoiceSettings(),lines:movementLines(movements,record.supplier),
++    settings:snapshot.settings,lines:movementLines(movements,supplier,snapshot.items),
+   };
+ }
+ 
+-function movementLines(rows:Movement[],supplier:string|null):InvoiceLine[]{
++function movementLines(rows:Movement[],supplier:string|null,items:Awaited<ReturnType<typeof readPurchaseSnapshot>>["items"]):InvoiceLine[]{
+   return rows.map(row=>{
+     const quantity=Math.abs(row.delta);
+-    return {name:row.medicine,sku:row.sku,type:row.medicine_type,supplier:supplier??undefined,lot:row.lot,expiry:row.expiry,quantity,unitPrice:row.unit_cost??"0",
++    const item=row.layer_id?items[row.layer_id]:undefined;
++    return {name:item?.name??row.medicine,sku:item?.sku??row.sku,type:item?item.type:row.medicine_type,
++      supplier:supplier??undefined,lot:item?.lot??row.lot,expiry:item?item.expiry:row.expiry,quantity,unitPrice:row.unit_cost??"0",
+       amount:invoiceAmount(lineGross(row.unit_cost??"0",quantity)),unknownCost:row.unit_cost===null};
+   });
+ }
+diff --git a/src/app/(dashboard)/sellers/[id]/dashboard/page.tsx b/src/app/(dashboard)/sellers/[id]/dashboard/page.tsx
+index 434d21e..e1d89c9 100644
+--- a/src/app/(dashboard)/sellers/[id]/dashboard/page.tsx
++++ b/src/app/(dashboard)/sellers/[id]/dashboard/page.tsx
+@@ -12,11 +12,11 @@ export default async function ReadOnlySellerDashboard({params,searchParams}:{par
+   if(!sellerIdPattern.test(id))notFound();
+   const [[seller],{policies},search]=await Promise.all([readSellers(id),readFeatureSettings(),searchParams]);
+   if(!seller)notFound();
+-  return <main className="space-y-5">
++  return <div className="min-w-0 space-y-5">
+     <SellerIdentity seller={seller}>
+       <ActionLink href="/dashboard">Distributor dashboard</ActionLink>
+       <ActionLink href={`/sellers/${id}`}>Seller profile</ActionLink>
+     </SellerIdentity>
+     <SellerDashboard seller={seller} search={search} policies={policies}/>
+-  </main>;
++  </div>;
+ }
+diff --git a/src/app/(dashboard)/sellers/comparison.tsx b/src/app/(dashboard)/sellers/comparison.tsx
+index 1936e8b..70e98d5 100644
+--- a/src/app/(dashboard)/sellers/comparison.tsx
++++ b/src/app/(dashboard)/sellers/comparison.tsx
+@@ -50,23 +50,23 @@ export function SellerPerformance({rows,people=[],trend,hourly=false,range,path,
+   const money=active.some(metric=>metric.axis==="money"),count=active.some(metric=>metric.axis==="count");
+   const show=!!currency&&graph.length>0&&active.length>0;
+ 
+-  return <div className="space-y-4">
++  return <div className="min-w-0 space-y-4">
+     <PeriodFilter key={`${range.key}:${range.from}:${range.to}`} path={path} range={range} extra={{
+       ...(selected!==null&&comparing?{people:selection.join(",")}:{}) ,...(hidden.length?{hiddenMetrics:hidden.join(",")}:{})
+     }}/>
+     <div className="flex flex-wrap items-center gap-2">
+       {comparing&&<DropdownMenu>
+-        <DropdownMenuTrigger asChild><Button type="button" variant="outline" className="max-w-full justify-start"><Users/>
++        <DropdownMenuTrigger asChild><Button type="button" variant="outline" className="w-full min-w-0 max-w-full justify-start sm:w-auto"><Users/>
+           <span className="truncate">{selection.length===roster.length?"All sellers":selection.length===1?roster.find(([id])=>id===selection[0])?.[1]??"1 seller":`${selection.length} sellers selected`}</span><ChevronDown/>
+         </Button></DropdownMenuTrigger>
+-        <DropdownMenuContent align="start" className={`${popupSurface} max-h-72 min-w-56 overflow-y-auto`}>
++        <DropdownMenuContent align="start" className={`${popupSurface} max-h-72 w-64 max-w-[calc(100vw-1.5rem)] overflow-y-auto`}>
+           <DropdownMenuLabel>Compare sellers</DropdownMenuLabel>
+           <DropdownMenuItem className={popupItem} onSelect={event=>{event.preventDefault();setSelected(null);}}>Select all</DropdownMenuItem>
+           <DropdownMenuItem className={popupItem} onSelect={event=>{event.preventDefault();setSelected([]);}}>Clear selection</DropdownMenuItem>
+           <DropdownMenuSeparator/>
+           {roster.map(([id,name],index)=><DropdownMenuCheckboxItem key={id} className={popupItem} checked={selection.includes(id)}
+             onSelect={event=>event.preventDefault()} onCheckedChange={checked=>setSelected(checked?[...selection,id]:selection.filter(value=>value!==id))}>
+-            <span aria-hidden className="mr-2 inline-block size-2.5 rounded-full" style={{backgroundColor:sellerColors[index%sellerColors.length]}}/>{name}
++            <span aria-hidden className="mr-2 inline-block size-2.5 shrink-0 rounded-full" style={{backgroundColor:sellerColors[index%sellerColors.length]}}/><span className="min-w-0 truncate">{name}</span>
+           </DropdownMenuCheckboxItem>)}
+         </DropdownMenuContent>
+       </DropdownMenu>}
+diff --git a/src/app/(dashboard)/sellers/dashboard.tsx b/src/app/(dashboard)/sellers/dashboard.tsx
+index 15520de..40fae6c 100644
+--- a/src/app/(dashboard)/sellers/dashboard.tsx
++++ b/src/app/(dashboard)/sellers/dashboard.tsx
+@@ -32,7 +32,7 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
+     subtotal.sales+=row.sales;subtotal.returns+=row.returns;subtotal.net+=invoiceUnits(row.net);
+     totals.set(row.currency,subtotal);
+   }
+-  return <div className="space-y-5">
++  return <div className="min-w-0 space-y-5">
+     {seller&&canWrite&&<section className="overflow-hidden rounded-2xl border bg-card">
+       <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-br from-primary/15 via-primary/5 to-transparent p-5 sm:p-6">
+         <div className="flex items-center gap-4">
+@@ -41,7 +41,7 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
+         </div>
+         {available("/sales/pos")&&<Button asChild size="lg" className="w-full gap-3 sm:w-auto"><Link href="/sales/pos">New sale<ArrowRight/></Link></Button>}
+       </div>
+-      <div className="grid grid-cols-2 gap-2 border-t p-3 sm:flex sm:flex-wrap sm:p-4">
++      <div className="grid grid-cols-1 gap-2 border-t p-3 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap sm:p-4">
+         {available("/sales/all")&&<Button variant="ghost" asChild><Link href="/sales/all"><Receipt/>My sales</Link></Button>}
+         {available("/sales/returns")&&<Button variant="ghost" asChild><Link href="/sales/returns"><RotateCcw/>My returns</Link></Button>}
+         {available("/delivery/orders")&&<Button variant="ghost" asChild><Link href="/delivery/orders"><Truck/>Deliveries</Link></Button>}
+@@ -71,10 +71,10 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
+         initialHidden={typeof search.hiddenMetrics==="string"?search.hiddenMetrics.split(",").filter(key=>["sales","returns","net"].includes(key)):undefined}/>
+     </section>}
+     {seller&&!overviewOnly&&<div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+-      {available("/sales/all")&&<section className={panelStyle}>
++      {available("/sales/all")&&<section className={`${panelStyle} min-w-0`}>
+         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Recent sales</h2>
+           <ActionLink href={canWrite?"/sales/all":`/sales/all?seller=${seller.id}`}>View sales</ActionLink></div>
+-        <LedgerTable title="Recent sales" columns={["Invoice","Customer","Date","Total","Status"]} rows={sales.map(s=>[
++        <LedgerTable mobileCards title="Recent sales" columns={["Invoice","Customer","Date","Total","Status"]} rows={sales.map(s=>[
+           <Link key={s.id} className="font-semibold text-primary hover:underline" href={`/sales/all/${s.id}`}>{s.reference}</Link>,s.customer||"Walk-in",formatDateTime(s.posted_at),formatCurrency(s.total??"0",s.currency),<SaleStatus key="status" status={s.payment_status}/>,
+         ])}/>
+       </section>}
+@@ -84,8 +84,8 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
+           <Button size="icon" aria-label="Add task"><Plus/></Button>
+         </form>}
+         {!tasks.length&&<p className="text-sm text-muted-foreground">No tasks yet.</p>}
+-        <ul className="space-y-2">{tasks.map(task=><li key={task.id} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
+-          <span className={`min-w-0 flex-1 break-words ${task.completed?"text-muted-foreground line-through":""}`}>{task.title}</span>
++        <ul className="space-y-2">{tasks.map(task=><li key={task.id} className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm">
++          <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${task.completed?"text-muted-foreground line-through":""}`}>{task.title}</span>
+           {canWrite?<form className="flex items-center gap-1" action={updateSellerTask}>
+             <input type="hidden" name="id" value={task.id}/>
+             <Button name="operation" value="toggle" size="icon" variant="ghost" aria-label={task.completed?"Reopen task":"Complete task"} aria-pressed={task.completed}><Check/></Button>
+@@ -99,7 +99,7 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
+         <h2 className="font-semibold">Recently added customers</h2>
+         {canWrite&&<ActionLink href="/customers/all/new"><Plus/>Add customer</ActionLink>}
+       </div>
+-      <LedgerTable title="Recently added customers" columns={["Customer","Customer ID","Type","Added"]} rows={customers.map(c=>[
++      <LedgerTable mobileCards title="Recently added customers" columns={["Customer","Customer ID","Type","Added"]} rows={customers.map(c=>[
+         <Link key={c.id} href={`/customers/all/${c.id}`} className="font-semibold text-primary hover:underline">{c.name}</Link>,
+         c.customer_code,c.kind==="pharmacy"?"Pharmacy":"Individual",formatDateTime(c.joined_at),
+       ])}/>
+diff --git a/src/components/charts/InventoryChart.tsx b/src/components/charts/InventoryChart.tsx
+index ff002ee..2c9f31c 100644
+--- a/src/components/charts/InventoryChart.tsx
++++ b/src/components/charts/InventoryChart.tsx
+@@ -26,7 +26,7 @@ export default function InventoryChart({ data }: InventoryChartProps) {
+   const isDark = theme === "dark";
+ 
+   return (
+-    <div className="bg-card rounded-xl border border-border p-4 sm:p-5">
++    <div className="min-w-0 bg-card rounded-xl border border-border p-4 sm:p-5">
+       <div className="mb-4 sm:mb-6">
+         <h3 className="font-semibold text-foreground">Inventory by Category</h3>
+         <p className="text-sm text-muted-foreground mt-0.5">
+diff --git a/src/components/charts/SalesChart.tsx b/src/components/charts/SalesChart.tsx
+index 6b9e30d..d2cbb88 100644
+--- a/src/components/charts/SalesChart.tsx
++++ b/src/components/charts/SalesChart.tsx
+@@ -8,6 +8,8 @@ import type { TimeRange } from "@/lib/business-period";
+ import type { ChartPoint } from "@/lib/reporting/data";
+ import { cn } from "@/lib/utils";
+ 
++const compactAmount=new Intl.NumberFormat("en",{notation:"compact",maximumFractionDigits:1});
++
+ const series=[
+   {key:"sales",label:"Sales before refunds",color:"#2563eb"},
+   {key:"purchases",label:"Net purchases",color:"#b47412"},
+@@ -20,7 +22,7 @@ export default function SalesChart({data,range,showPurchases=true}:{data:ChartPo
+   const [hidden,setHidden]=useState<Series[]>([]);
+   const visible=series.filter(s=>s.key!=="purchases"||showPurchases);
+   const total=(key:Series)=>data?.reduce((sum,point)=>sum+point[key],0)??0;
+-  return <section className="space-y-5 rounded-xl border bg-card p-4 sm:p-6" aria-label="Sales, purchases and revenue trend">
++  return <section className="min-w-0 space-y-5 rounded-xl border bg-card p-4 sm:p-6" aria-label="Sales, purchases and revenue trend">
+     <div className="flex flex-wrap items-start justify-between gap-4">
+       <div><h2 className="text-lg font-bold">Sales & Purchase Overview</h2>
+         <p className="text-sm text-muted-foreground">Posted activity · {range.from} to {range.to} · PKT</p></div>
+@@ -29,7 +31,7 @@ export default function SalesChart({data,range,showPurchases=true}:{data:ChartPo
+     <div className="flex flex-wrap gap-2">
+       {visible.map(item=><button key={item.key} type="button" aria-pressed={!hidden.includes(item.key)}
+         onClick={()=>setHidden(current=>current.includes(item.key)?current.filter(key=>key!==item.key):[...current,item.key])}
+-        className={cn("flex items-center gap-2 rounded-xl border px-3 py-2 text-xs transition-colors hover:bg-muted",hidden.includes(item.key)?"opacity-55":"bg-background")}>
++        className={cn("flex max-w-full flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors hover:bg-muted",hidden.includes(item.key)?"opacity-55":"bg-background")}>
+         <span className="size-2 rounded-full" style={{background:item.color}}/><span>{item.label}</span>
+         {data&&<strong>{formatCurrency(total(item.key))}</strong>}
+       </button>)}
+@@ -42,7 +44,7 @@ export default function SalesChart({data,range,showPurchases=true}:{data:ChartPo
+           </linearGradient>)}</defs>
+           <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" vertical={false}/>
+           <XAxis dataKey="period" tick={{fontSize:11,fill:"var(--muted-foreground)"}} minTickGap={12} tickLine={false} axisLine={false}/>
+-          <YAxis width={88} tick={{fontSize:11,fill:"var(--muted-foreground)"}} tickLine={false} axisLine={false} tickFormatter={value=>formatCurrency(Number(value))}/>
++          <YAxis width={54} tick={{fontSize:11,fill:"var(--muted-foreground)"}} tickLine={false} axisLine={false} tickFormatter={value=>compactAmount.format(Number(value))}/>
+           <Tooltip formatter={(value)=>formatCurrency(Number(value))} contentStyle={{background:"var(--card)",borderColor:"var(--border)",borderRadius:10,color:"var(--foreground)"}}/>
+           {visible.map(item=><Area key={item.key} dataKey={item.key} name={item.label} hide={hidden.includes(item.key)}
+             type="monotone" strokeWidth={2} stroke={item.color} fill={`url(#${id+item.key})`} isAnimationActive={false}/>)}
+diff --git a/src/components/dashboard/QuickActions.tsx b/src/components/dashboard/QuickActions.tsx
+index 5995c2f..d33280e 100644
+--- a/src/components/dashboard/QuickActions.tsx
++++ b/src/components/dashboard/QuickActions.tsx
+@@ -57,12 +57,12 @@ export default function QuickActions() {
+   return (
+     <div className="bg-card rounded-xl border border-border p-5">
+       <h3 className="font-semibold text-foreground mb-4">Quick Actions</h3>
+-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
++      <div className="grid grid-cols-2 gap-2 min-[360px]:grid-cols-3 lg:grid-cols-6">
+         {visibleActions.map((action) => (
+           <Link
+             key={action.label}
+             href={action.href}
+-            className="flex flex-col items-center gap-2 p-3 rounded-xl hover:bg-muted transition-colors group"
++            className="flex min-w-0 flex-col items-center gap-2 p-2 sm:p-3 rounded-xl hover:bg-muted transition-colors group"
+           >
+             <div
+               className={`w-11 h-11 rounded-xl flex items-center justify-center ${action.color} group-hover:scale-105 transition-transform`}
+diff --git a/src/components/dashboard/StatCard.tsx b/src/components/dashboard/StatCard.tsx
+index a6a431a..6fdf37f 100644
+--- a/src/components/dashboard/StatCard.tsx
++++ b/src/components/dashboard/StatCard.tsx
+@@ -31,15 +31,15 @@ export default function StatCard({
+   const isNeutral = !change || change === 0;
+ 
+   return (
+-    <div className="flex h-full flex-col bg-card rounded-xl border border-border p-5">
+-      <div className="flex items-start justify-between">
+-        <div className="flex-1">
++    <div className="flex h-full min-w-0 flex-col bg-card rounded-xl border border-border p-5">
++      <div className="flex items-start justify-between gap-3">
++        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+           <p className="text-sm font-medium text-muted-foreground">{title}</p>
+           <p className="text-2xl font-bold text-foreground mt-1">{value}</p>
+         </div>
+         <div
+           className={cn(
+-            "flex items-center justify-center w-11 h-11 rounded-xl",
++            "flex items-center justify-center size-11 shrink-0 rounded-xl",
+             iconBg
+           )}
+         >
+diff --git a/src/lib/features/definitions.ts b/src/lib/features/definitions.ts
+index 80149c9..d29f38b 100644
+--- a/src/lib/features/definitions.ts
++++ b/src/lib/features/definitions.ts
+@@ -24,14 +24,21 @@ const hiddenByDefault = new Set(["/inventory/medicine-history", "/inventory/adju
+   "/sales/quotations", "/prescriptions", "/finance", "/reports/profit-loss", "/reports/tax",
+   "/staff", "/settings/tax", "/settings/payment"]);
+ 
++const unreleasedWorkspacePaths = ["/finance/payments", "/sales/quotations", "/prescriptions", "/staff/members"];
++
++export function unreleasedWorkspacePath(path: string) {
++  const pathname = path.split(/[?#]/, 1)[0].toLowerCase();
++  return unreleasedWorkspacePaths.some(base => pathname === base || pathname.startsWith(base + "/"));
++}
++
+ function routeFeature({ href, title }: Pick<NavItem, "href" | "title">, parent?: string): Feature {
+   return { path: href, parent, label: title, key: "route" + href.replaceAll(/[/\-]/g, "_"),
+     initial: hiddenByDefault.has(href) ? { enabled: true, hidden: true } : undefined, ...special[href] };
+ }
+ 
+-export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard").map((item) => {
++export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard" && !unreleasedWorkspacePath(href)).map((item) => {
+   const feature = routeFeature(item);
+-  const children = item.children?.map((child) => routeFeature(child, feature.key)) ?? [];
++  const children = item.children?.filter(({href}) => !unreleasedWorkspacePath(href)).map((child) => routeFeature(child, feature.key)) ?? [];
+   if (item.href === "/notifications") children.push({key:"expiry_email_alerts",label:"Expiry alert emails",parent:feature.key,
+     description:"Allow the workspace to send expiry reminder digests.",initial:{enabled:true,hidden:false}});
+   if (item.href === "/notifications") children.push({key:"stock_email_alerts",label:"Low and out-of-stock emails",parent:feature.key,
+@@ -75,6 +82,7 @@ export function featureState(key: string, policies: FeaturePolicies): FeatureSta
+ }
+ 
+ export function routeFeatureState(path: string, policies: FeaturePolicies): FeatureState {
++  if (unreleasedWorkspacePath(path)) return "hidden";
+   const feature = routeFeatureFor(path);
+   return feature ? featureState(feature.key, policies) : "available";
+ }
+diff --git a/src/lib/features/settings.ts b/src/lib/features/settings.ts
+index 3a2eb3e..cfa4385 100644
+--- a/src/lib/features/settings.ts
++++ b/src/lib/features/settings.ts
+@@ -40,7 +40,8 @@ export async function readCatalogFeatures() {
+ export async function writeFeatureSetting(key: string, field: "hidden" | "enabled", value: boolean) {
+   const { sql, distributor } = developmentConnection();
+   const feature = findFeature(key);
+-  const initial = feature?.initial ?? { enabled: true, hidden: false };
++  if (!feature) throw new Error("Unknown workspace feature.");
++  const initial = feature.initial ?? { enabled: true, hidden: false };
+   const [setting] = await sql`
+     INSERT INTO distributor_feature_flags (distributor_id, feature_key, enabled, hidden)
+     SELECT id, ${key}, ${field === "enabled" ? value : initial.enabled}, ${field === "hidden" ? value : initial.hidden}
+diff --git a/src/lib/inventory/ledger-types.ts b/src/lib/inventory/ledger-types.ts
+index 18de095..3b79628 100644
+--- a/src/lib/inventory/ledger-types.ts
++++ b/src/lib/inventory/ledger-types.ts
+@@ -2,7 +2,7 @@ export type Warehouse = { id: string; name: string; code: string; location: stri
+ export type Batch = {
+   warehouse_names: string[]; id: string; medicine_id: string; medicine: string; sku: string; lot_number: string; expires_on: string; expires_time: string | null; expiry_cutoff: string; selling_price: string | null; effective_price: string; held: boolean; notes: string; version: string; physical: string; saleable: string; in_transit: string; received: string; cost_min: string; cost_max: string };
+ export type Layer = { held: boolean; selling_price: string | null; medicine_id: string; id: string; batch_id: string; warehouse_id: string; warehouse: string; medicine: string; lot: string; quantity: string; unit_cost: string | null; receipt_reference: string; receipt_id: string; origin_reference:string; origin_id:string; origin_kind:string; origin_supplier:string|null; sku:string };
+-export type Movement = { id: string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; sku?:string; medicine_type?:string|null; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
++export type Movement = { id: string; layer_id?:string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; sku?:string; medicine_type?:string|null; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
+ export type InventoryDocument = {
+   seller_name?: string;
+   walk_in_note?:string|null;
+diff --git a/src/lib/inventory/ledger.ts b/src/lib/inventory/ledger.ts
+index 724e442..d031169 100644
+--- a/src/lib/inventory/ledger.ts
++++ b/src/lib/inventory/ledger.ts
+@@ -140,7 +140,7 @@ export async function readAdjustmentCount(documentId: string) {
+ export async function readMovements(target: { batch?: string; document?: string; warehouse?: string }, offset = 0) {
+   const { sql, distributor } = developmentConnection();
+   return await sql`
+-    SELECT g.id::text,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,m.sku,t.name AS medicine_type,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
++    SELECT g.id::text,g.layer_id,g.document_id,a.kind,w.name AS warehouse,v.name AS destination,m.name AS medicine,m.sku,t.name AS medicine_type,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+            CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
+            g.quantity_delta AS delta,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,g.unit_selling_price::text AS unit_price,g.revenue::text,
+            a.currency,coalesce(number.invoice_number,a.reference) AS reference,a.posted_at::text,a.result->>'groupCode' AS group_code
+diff --git a/src/lib/inventory/purchase-snapshots.ts b/src/lib/inventory/purchase-snapshots.ts
+new file mode 100644
+index 0000000..dd300a0
+--- /dev/null
++++ b/src/lib/inventory/purchase-snapshots.ts
+@@ -0,0 +1,34 @@
++import "server-only";
++import { developmentConnection } from "@/lib/db/development";
++import { invoiceDefaults, type InvoiceSettings } from "./invoices";
++import { readInvoiceSettings } from "./sales";
++
++type ItemSnapshot = {
++  name?: string | null;
++  sku?: string | null;
++  type?: string | null;
++  lot?: string;
++  expiry?: string | null;
++};
++
++type PurchaseSnapshot = {
++  settings?: Partial<InvoiceSettings>;
++  supplier?: string | null;
++  warehouse?: string | null;
++  items?: Record<string, ItemSnapshot>;
++};
++
++export async function readPurchaseSnapshot(id: string, order = false) {
++  const { sql, distributor } = developmentConnection();
++  const [row] = order
++    ? await sql`SELECT o.document_snapshot::text AS snapshot FROM inventory_order_drafts o
++        JOIN distributors d ON d.id=o.distributor_id WHERE d.code=${distributor} AND o.id=${id}`
++    : await sql`SELECT p.snapshot::text AS snapshot FROM purchase_document_snapshots p
++        JOIN distributors d ON d.id=p.distributor_id WHERE d.code=${distributor} AND p.document_id=${id}`;
++  const snapshot: PurchaseSnapshot = row?.snapshot ? JSON.parse(row.snapshot) : {};
++  return {
++    ...snapshot,
++    settings: snapshot.settings ? { ...invoiceDefaults, ...snapshot.settings } : await readInvoiceSettings(),
++    items: snapshot.items ?? {},
++  };
++}
+diff --git a/src/lib/media/upload-budget.ts b/src/lib/media/upload-budget.ts
+new file mode 100644
+index 0000000..f882382
+--- /dev/null
++++ b/src/lib/media/upload-budget.ts
+@@ -0,0 +1,13 @@
++// Reserve space for the Server Action envelope and the non-file form fields.
++const maxCombinedFileBytes = 4 * 1024 * 1024;
++
++export const uploadBudgetHint = "New images must total 4 MB or less per save. To add more, save the first batch and reopen the record.";
++
++export function exceedsUploadBudget(form: FormData) {
++  let bytes = 0;
++  for (const value of form.values()) {
++    if (typeof value !== "string") bytes += value.size;
++    if (bytes > maxCombinedFileBytes) return true;
++  }
++  return false;
++}
+diff --git a/src/proxy.ts b/src/proxy.ts
+index 13ba04f..3cf47c2 100644
+--- a/src/proxy.ts
++++ b/src/proxy.ts
+@@ -1,6 +1,6 @@
+ import { sellerRoute } from "@/lib/auth/seller-routes";
+ import { NextResponse, type NextRequest } from "next/server";
+-import { featureState, routeFeatureFor } from "@/lib/features/definitions";
++import { featureState, routeFeatureFor, unreleasedWorkspacePath } from "@/lib/features/definitions";
+ import { readProjectSettings } from "@/lib/features/settings";
+ import { missingPageMarkup } from "@/lib/ui/missing-page";
+ import { activationSecret, clientSuspended, isAdmin, isStaff, readAccess, readAdminGate } from "@/lib/auth/access";
+@@ -55,7 +55,7 @@ export async function proxy(request: NextRequest) {
+     return NextResponse.redirect(login, { headers: privateHeaders });
+   }
+ 
+-  if (access?.seller && !sellerRoute(path)) return lostPage(request);
++  if (unreleasedWorkspacePath(path) || (access?.seller && !sellerRoute(path))) return lostPage(request);
+ 
+   const feature = routeFeatureFor(path);
+   if (!feature) return NextResponse.next({ headers: privateHeaders });

@@ -57,12 +57,12 @@ export default function QuickActions() {
   return (
     <div className="bg-card rounded-xl border border-border p-5">
       <h3 className="font-semibold text-foreground mb-4">Quick Actions</h3>
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 gap-2 min-[360px]:grid-cols-3 lg:grid-cols-6">
         {visibleActions.map((action) => (
           <Link
             key={action.label}
             href={action.href}
-            className="flex flex-col items-center gap-2 p-3 rounded-xl hover:bg-muted transition-colors group"
+            className="flex min-w-0 flex-col items-center gap-2 p-2 sm:p-3 rounded-xl hover:bg-muted transition-colors group"
           >
             <div
               className={`w-11 h-11 rounded-xl flex items-center justify-center ${action.color} group-hover:scale-105 transition-transform`}

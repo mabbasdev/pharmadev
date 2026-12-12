@@ -12,11 +12,11 @@ export default async function ReadOnlySellerDashboard({params,searchParams}:{par
   if(!sellerIdPattern.test(id))notFound();
   const [[seller],{policies},search]=await Promise.all([readSellers(id),readFeatureSettings(),searchParams]);
   if(!seller)notFound();
-  return <main className="space-y-5">
+  return <div className="min-w-0 space-y-5">
     <SellerIdentity seller={seller}>
       <ActionLink href="/dashboard">Distributor dashboard</ActionLink>
       <ActionLink href={`/sellers/${id}`}>Seller profile</ActionLink>
     </SellerIdentity>
     <SellerDashboard seller={seller} search={search} policies={policies}/>
-  </main>;
+  </div>;
 }

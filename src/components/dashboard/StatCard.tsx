@@ -31,15 +31,15 @@ export default function StatCard({
   const isNeutral = !change || change === 0;
 
   return (
-    <div className="flex h-full flex-col bg-card rounded-xl border border-border p-5">
-      <div className="flex items-start justify-between">
-        <div className="flex-1">
+    <div className="flex h-full min-w-0 flex-col bg-card rounded-xl border border-border p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
           <p className="text-sm font-medium text-muted-foreground">{title}</p>
           <p className="text-2xl font-bold text-foreground mt-1">{value}</p>
         </div>
         <div
           className={cn(
-            "flex items-center justify-center w-11 h-11 rounded-xl",
+            "flex items-center justify-center size-11 shrink-0 rounded-xl",
             iconBg
           )}
         >

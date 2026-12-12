@@ -21,10 +21,10 @@ export default async function DashboardPage({searchParams}:{searchParams:Promise
   if(access.seller){
     const [seller]=await readSellers(access.user.id);
     if(!seller)notFound();
-    return <main className="space-y-5">
+    return <div className="min-w-0 space-y-5">
       <Header title={`Welcome, ${seller.name}`} description="Your sales, returns and tasks."/>
       <SellerDashboard seller={seller} search={search} canWrite policies={policies}/>
-    </main>;
+    </div>;
   }
   const sellers=await readSellers();
   const medicines = ["/inventory/medicines", "/inventory/stock"].some((path) => routeFeatureState(path, policies) === "available")
@@ -55,13 +55,13 @@ export default async function DashboardPage({searchParams}:{searchParams:Promise
     catalogCounts["Expiry Alerts"]=notices.length;
   }
   const categoryData = [...categoryCounts].map(([category, value]) => ({ category, value }));
-  return <><DashboardClient catalogCounts={catalogCounts} categoryData={categoryData} ledger={ledger} range={range} trend={trend?.map(point=>({
+  return <><DashboardClient operatorName={access.user.name} catalogCounts={catalogCounts} categoryData={categoryData} ledger={ledger} range={range} trend={trend?.map(point=>({
     ...point,purchases:routeFeatureState("/purchases/all",policies)==="available"?point.purchases:0,
   }))??null}
     sales={sales.slice(0,6)} expiry={expiry.filter(b=>Number(b.physical)>0).slice(0,6)} />
-    <div className="mt-6 space-y-3" id="seller-performance">
+    <div className="mt-6 min-w-0 space-y-3" id="seller-performance">
       <div className="flex flex-wrap gap-2"><ActionLink href="/sellers">Manage sellers</ActionLink>
-        {sellers.filter(s=>!s.archived_at).map(s=><ActionLink key={s.id} href={`/sellers/${s.id}/dashboard`}>{s.name}’s dashboard</ActionLink>)}
+        {sellers.filter(s=>!s.archived_at).map(s=><ActionLink key={s.id} href={`/sellers/${s.id}/dashboard`} className="h-auto max-w-full whitespace-normal text-left [overflow-wrap:anywhere]">{s.name}’s dashboard</ActionLink>)}
       </div>
       <SellerDashboard search={search} policies={policies}/>
     </div>

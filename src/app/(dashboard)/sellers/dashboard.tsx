@@ -32,7 +32,7 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
     subtotal.sales+=row.sales;subtotal.returns+=row.returns;subtotal.net+=invoiceUnits(row.net);
     totals.set(row.currency,subtotal);
   }
-  return <div className="space-y-5">
+  return <div className="min-w-0 space-y-5">
     {seller&&canWrite&&<section className="overflow-hidden rounded-2xl border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-br from-primary/15 via-primary/5 to-transparent p-5 sm:p-6">
         <div className="flex items-center gap-4">
@@ -41,7 +41,7 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
         </div>
         {available("/sales/pos")&&<Button asChild size="lg" className="w-full gap-3 sm:w-auto"><Link href="/sales/pos">New sale<ArrowRight/></Link></Button>}
       </div>
-      <div className="grid grid-cols-2 gap-2 border-t p-3 sm:flex sm:flex-wrap sm:p-4">
+      <div className="grid grid-cols-1 gap-2 border-t p-3 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap sm:p-4">
         {available("/sales/all")&&<Button variant="ghost" asChild><Link href="/sales/all"><Receipt/>My sales</Link></Button>}
         {available("/sales/returns")&&<Button variant="ghost" asChild><Link href="/sales/returns"><RotateCcw/>My returns</Link></Button>}
         {available("/delivery/orders")&&<Button variant="ghost" asChild><Link href="/delivery/orders"><Truck/>Deliveries</Link></Button>}
@@ -71,10 +71,10 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
         initialHidden={typeof search.hiddenMetrics==="string"?search.hiddenMetrics.split(",").filter(key=>["sales","returns","net"].includes(key)):undefined}/>
     </section>}
     {seller&&!overviewOnly&&<div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      {available("/sales/all")&&<section className={panelStyle}>
+      {available("/sales/all")&&<section className={`${panelStyle} min-w-0`}>
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Recent sales</h2>
           <ActionLink href={canWrite?"/sales/all":`/sales/all?seller=${seller.id}`}>View sales</ActionLink></div>
-        <LedgerTable title="Recent sales" columns={["Invoice","Customer","Date","Total","Status"]} rows={sales.map(s=>[
+        <LedgerTable mobileCards title="Recent sales" columns={["Invoice","Customer","Date","Total","Status"]} rows={sales.map(s=>[
           <Link key={s.id} className="font-semibold text-primary hover:underline" href={`/sales/all/${s.id}`}>{s.reference}</Link>,s.customer||"Walk-in",formatDateTime(s.posted_at),formatCurrency(s.total??"0",s.currency),<SaleStatus key="status" status={s.payment_status}/>,
         ])}/>
       </section>}
@@ -84,8 +84,8 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
           <Button size="icon" aria-label="Add task"><Plus/></Button>
         </form>}
         {!tasks.length&&<p className="text-sm text-muted-foreground">No tasks yet.</p>}
-        <ul className="space-y-2">{tasks.map(task=><li key={task.id} className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
-          <span className={`min-w-0 flex-1 break-words ${task.completed?"text-muted-foreground line-through":""}`}>{task.title}</span>
+        <ul className="space-y-2">{tasks.map(task=><li key={task.id} className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm">
+          <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${task.completed?"text-muted-foreground line-through":""}`}>{task.title}</span>
           {canWrite?<form className="flex items-center gap-1" action={updateSellerTask}>
             <input type="hidden" name="id" value={task.id}/>
             <Button name="operation" value="toggle" size="icon" variant="ghost" aria-label={task.completed?"Reopen task":"Complete task"} aria-pressed={task.completed}><Check/></Button>
@@ -99,7 +99,7 @@ export async function SellerDashboard({seller,search,canWrite,policies,overviewO
         <h2 className="font-semibold">Recently added customers</h2>
         {canWrite&&<ActionLink href="/customers/all/new"><Plus/>Add customer</ActionLink>}
       </div>
-      <LedgerTable title="Recently added customers" columns={["Customer","Customer ID","Type","Added"]} rows={customers.map(c=>[
+      <LedgerTable mobileCards title="Recently added customers" columns={["Customer","Customer ID","Type","Added"]} rows={customers.map(c=>[
         <Link key={c.id} href={`/customers/all/${c.id}`} className="font-semibold text-primary hover:underline">{c.name}</Link>,
         c.customer_code,c.kind==="pharmacy"?"Pharmacy":"Individual",formatDateTime(c.joined_at),
       ])}/>

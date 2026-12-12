@@ -1,5 +1,6 @@
 "use client";
 
+import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
 import { useRouter } from "next/navigation";
 import { useId,useState } from "react";
 import { ContactRound, FileCheck2, IdCard, UserRound } from "lucide-react";
@@ -35,6 +36,7 @@ export function RiderForm({rider}:{rider?:Rider}){
   return <form className="min-w-0 space-y-5" onSubmit={async event=>{
     event.preventDefault();
     const form=new FormData(event.currentTarget);
+    if(exceedsUploadBudget(form)){setMessage(uploadBudgetHint);return;}
     setPending(true);setMessage("");
     try{
       const result=await saveRider(rider?.id??null,form);
@@ -78,7 +80,7 @@ export function RiderForm({rider}:{rider?:Rider}){
           </div>
         </div>
         <ImageField key={rider?.version??"new"} name="photo" label="Profile image" variant="avatar" stored={storedImage("photo")}
-          accept={accept} maxBytes={imageLimit} disabled={pending} removeName="remove-photo" hint="JPEG, PNG or WebP up to 4 MB."/>
+          accept={accept} maxBytes={imageLimit} disabled={pending} removeName="remove-photo" hint={uploadBudgetHint}/>
         <div className="grid gap-2 border-t border-border pt-4 text-sm">
           <div className="flex items-center gap-2"><Checkbox id={activeId} checked={active} name="active" disabled={pending} onCheckedChange={value=>setActive(value===true)}/>
             <label htmlFor={activeId}>Available for assignments</label></div>
@@ -86,7 +88,7 @@ export function RiderForm({rider}:{rider?:Rider}){
             <label htmlFor={verifiedId}>Verified by the workspace</label></div>
         </div>
       </FormSection>
-      <FormSection title="Identity documents" icon={FileCheck2} className="lg:col-span-2" description="Visible in the workspace and excluded from shared profiles.">
+      <FormSection title="Identity documents" icon={FileCheck2} className="lg:col-span-2" description={`Visible in the workspace and excluded from shared profiles. ${uploadBudgetHint}`}>
         <div className="grid gap-4 sm:grid-cols-2">
           {imageFields.map(([slot,label])=><div key={`${slot}-${rider?.version??"new"}`} className="min-w-0 rounded-xl border border-border p-3">
             <ImageField name={slot} label={label} stored={storedImage(slot)} accept={accept} maxBytes={imageLimit}

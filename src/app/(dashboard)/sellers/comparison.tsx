@@ -50,23 +50,23 @@ export function SellerPerformance({rows,people=[],trend,hourly=false,range,path,
   const money=active.some(metric=>metric.axis==="money"),count=active.some(metric=>metric.axis==="count");
   const show=!!currency&&graph.length>0&&active.length>0;
 
-  return <div className="space-y-4">
+  return <div className="min-w-0 space-y-4">
     <PeriodFilter key={`${range.key}:${range.from}:${range.to}`} path={path} range={range} extra={{
       ...(selected!==null&&comparing?{people:selection.join(",")}:{}) ,...(hidden.length?{hiddenMetrics:hidden.join(",")}:{})
     }}/>
     <div className="flex flex-wrap items-center gap-2">
       {comparing&&<DropdownMenu>
-        <DropdownMenuTrigger asChild><Button type="button" variant="outline" className="max-w-full justify-start"><Users/>
+        <DropdownMenuTrigger asChild><Button type="button" variant="outline" className="w-full min-w-0 max-w-full justify-start sm:w-auto"><Users/>
           <span className="truncate">{selection.length===roster.length?"All sellers":selection.length===1?roster.find(([id])=>id===selection[0])?.[1]??"1 seller":`${selection.length} sellers selected`}</span><ChevronDown/>
         </Button></DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className={`${popupSurface} max-h-72 min-w-56 overflow-y-auto`}>
+        <DropdownMenuContent align="start" className={`${popupSurface} max-h-72 w-64 max-w-[calc(100vw-1.5rem)] overflow-y-auto`}>
           <DropdownMenuLabel>Compare sellers</DropdownMenuLabel>
           <DropdownMenuItem className={popupItem} onSelect={event=>{event.preventDefault();setSelected(null);}}>Select all</DropdownMenuItem>
           <DropdownMenuItem className={popupItem} onSelect={event=>{event.preventDefault();setSelected([]);}}>Clear selection</DropdownMenuItem>
           <DropdownMenuSeparator/>
           {roster.map(([id,name],index)=><DropdownMenuCheckboxItem key={id} className={popupItem} checked={selection.includes(id)}
             onSelect={event=>event.preventDefault()} onCheckedChange={checked=>setSelected(checked?[...selection,id]:selection.filter(value=>value!==id))}>
-            <span aria-hidden className="mr-2 inline-block size-2.5 rounded-full" style={{backgroundColor:sellerColors[index%sellerColors.length]}}/>{name}
+            <span aria-hidden className="mr-2 inline-block size-2.5 shrink-0 rounded-full" style={{backgroundColor:sellerColors[index%sellerColors.length]}}/><span className="min-w-0 truncate">{name}</span>
           </DropdownMenuCheckboxItem>)}
         </DropdownMenuContent>
       </DropdownMenu>}

@@ -1,4 +1,5 @@
 "use server";
+import { exceedsUploadBudget, uploadBudgetHint } from "@/lib/media/upload-budget";
 import { requireStaff,requireWorkspace } from "@/lib/auth/access";
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -47,6 +48,7 @@ const riderSchema=z.object({name:short(160).min(1),phone:short(30).refine(validP
   verified:z.boolean(),active:z.boolean(),version:z.string().max(80)});
 export async function saveRider(id:string|null,form:FormData){
   await requireStaff();
+  if(exceedsUploadBudget(form))return {error:uploadBudgetHint};
   const data=riderSchema.safeParse({...Object.fromEntries(form),verified:form.get("verified")==="on",active:form.get("active")==="on"});
   if(!data.success||(id&&!z.uuid().safeParse(id).success))return {error:"Check the name, CNIC, license, and contact fields. Phone numbers need 7 to 15 digits."};
   try{

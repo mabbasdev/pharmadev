@@ -24,14 +24,21 @@ const hiddenByDefault = new Set(["/inventory/medicine-history", "/inventory/adju
   "/sales/quotations", "/prescriptions", "/finance", "/reports/profit-loss", "/reports/tax",
   "/staff", "/settings/tax", "/settings/payment"]);
 
+const unreleasedWorkspacePaths = ["/finance/payments", "/sales/quotations", "/prescriptions", "/staff/members"];
+
+export function unreleasedWorkspacePath(path: string) {
+  const pathname = path.split(/[?#]/, 1)[0].toLowerCase();
+  return unreleasedWorkspacePaths.some(base => pathname === base || pathname.startsWith(base + "/"));
+}
+
 function routeFeature({ href, title }: Pick<NavItem, "href" | "title">, parent?: string): Feature {
   return { path: href, parent, label: title, key: "route" + href.replaceAll(/[/\-]/g, "_"),
     initial: hiddenByDefault.has(href) ? { enabled: true, hidden: true } : undefined, ...special[href] };
 }
 
-export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard").map((item) => {
+export const featureGroups = navigation.filter(({ href }) => href !== "/dashboard" && !unreleasedWorkspacePath(href)).map((item) => {
   const feature = routeFeature(item);
-  const children = item.children?.map((child) => routeFeature(child, feature.key)) ?? [];
+  const children = item.children?.filter(({href}) => !unreleasedWorkspacePath(href)).map((child) => routeFeature(child, feature.key)) ?? [];
   if (item.href === "/notifications") children.push({key:"expiry_email_alerts",label:"Expiry alert emails",parent:feature.key,
     description:"Allow the workspace to send expiry reminder digests.",initial:{enabled:true,hidden:false}});
   if (item.href === "/notifications") children.push({key:"stock_email_alerts",label:"Low and out-of-stock emails",parent:feature.key,
@@ -75,6 +82,7 @@ export function featureState(key: string, policies: FeaturePolicies): FeatureSta
 }
 
 export function routeFeatureState(path: string, policies: FeaturePolicies): FeatureState {
+  if (unreleasedWorkspacePath(path)) return "hidden";
   const feature = routeFeatureFor(path);
   return feature ? featureState(feature.key, policies) : "available";
 }
