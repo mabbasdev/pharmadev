@@ -11,9 +11,11 @@ const keys = catalogColumns("medicines").map(column => column.key);
 export const catalogViewSchema = z.object({
   q: z.string().max(160),
   category: scope,
-  brand: scope,
+  brand: scope.optional(),
+  supplier: scope.optional(),
   stock: z.enum(["all", "in-stock", "low-stock", "out-of-stock", "unrecorded"]),
-  columns: z.array(z.enum(keys)).max(keys.length),
+  columns: z.array(z.union([z.enum(keys),z.literal("brand")])).max(keys.length+1)
+    .transform(columns=>columns.filter(key=>key!=="brand")),
 });
 
 export type CatalogViewRequest = z.infer<typeof catalogViewSchema>;

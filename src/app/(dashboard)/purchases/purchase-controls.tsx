@@ -48,7 +48,7 @@ function DraftDelete({targets,onClose}:{targets:Draft[];onClose:()=>void}){
   </Dialog>;
 }
 
-export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore}:{href:string;edit?:string;returns?:string;receive?:string;revoke?:string;draft?:Draft;restore?:Draft}){
+export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore,editLabel="Edit order"}:{href:string;edit?:string;editLabel?:string;returns?:string;receive?:string;revoke?:string;draft?:Draft;restore?:Draft}){
   const [deleting,setDeleting]=useState(false);
   const [restoring,startRestore]=useTransition();
   const router=useRouter();
@@ -66,7 +66,7 @@ export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore}
           toast.success("Order restored. Find it in Current orders.");
         }catch{toast.error("Could not confirm restoration. Refresh the order list before retrying.");}
       })}><RotateCcw className="text-primary"/>Restore order</DropdownMenuItem>}
-      {edit&&<DropdownMenuItem asChild className={menuItem}><Link href={edit}><Pencil className="text-primary"/>Edit order</Link></DropdownMenuItem>}
+      {edit&&<DropdownMenuItem asChild className={menuItem}><Link href={edit}><Pencil className="text-primary"/>{editLabel}</Link></DropdownMenuItem>}
       {receive&&<DropdownMenuItem asChild className={menuItem}><Link href={receive}><PackageCheck className="text-primary"/>Receive goods</Link></DropdownMenuItem>}
       {returns&&<DropdownMenuItem asChild className={menuItem}><Link href={returns}><RotateCcw className="text-primary"/>Return items</Link></DropdownMenuItem>}
       {(revoke||draft)&&<DropdownMenuSeparator className="my-1 bg-border"/>}

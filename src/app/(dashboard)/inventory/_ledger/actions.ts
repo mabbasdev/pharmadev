@@ -5,6 +5,7 @@ import { after } from "next/server";
 import { sendPendingSaleNotices } from "@/lib/sellers/sale-notices";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { localPostgresEnabled } from "@/lib/db/local-postgres";
 import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
 import { routeFeatureState } from "@/lib/features/definitions";
 import { readFeatureSettings } from "@/lib/features/settings";
@@ -114,12 +115,14 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
           ...("previousPayments" in data.data ? (data.data.previousPayments??[]).map(payment=>
             sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${payment.saleId})`) : []),
         ] : []),
-        sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`,
+        localPostgresEnabled()
+          ?sql`SELECT pharmadev_checkout_local(${distributor},${request},${user.id},${JSON.stringify(data.data)}::jsonb)::text AS result`
+          :sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`,
       ])).at(-1)!
       : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(payload)}::jsonb)::text AS result`;
     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
-    if(kind==="sale")after(()=>sendPendingSaleNotices(posted.id).catch(()=>console.error("Sale email queue is temporarily unavailable.")));
+    if(kind==="sale"&&!localPostgresEnabled())after(()=>sendPendingSaleNotices(posted.id).catch(()=>console.error("Sale email queue is temporarily unavailable.")));
     refresh();
     return { posted:seller?{...posted,cost:null,profit:null}:posted };
   } catch (error) {

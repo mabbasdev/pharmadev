@@ -1,4 +1,5 @@
 import "server-only";
+import { localPostgresEnabled,localSql } from "./local-postgres";
 import { neon } from "@neondatabase/serverless";
 
 export function isDevelopment() {
@@ -12,5 +13,6 @@ export function workspaceConfigured() {
 export function developmentConnection() {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is missing.");
-  return { sql: neon(url), distributor: process.env.PHARMADEV_DISTRIBUTOR_CODE?.trim() || "primary-distributor" };
+  const sql=localPostgresEnabled()?localSql as unknown as ReturnType<typeof neon<false,false>>:neon(url);
+  return { sql, distributor: process.env.PHARMADEV_DISTRIBUTOR_CODE?.trim() || "primary-distributor" };
 }

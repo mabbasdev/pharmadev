@@ -35,7 +35,7 @@ export async function proxy(request: NextRequest) {
     if (await clientSuspended().catch(() => true)) return lostPage(request);
     return NextResponse.next({ headers: privateHeaders });
   }
-  if (path === "/access/activate" || path.startsWith("/api/auth/") || path === "/api/expiry-email") {
+  if (path === "/access/activate" || path.startsWith("/api/auth/") || path === "/api/expiry-email" || path === "/api/offline/checkout") {
     return NextResponse.next({ headers: privateHeaders });
   }
   if (["/auth", "/register", "/forgot-password", "/reset-password"].includes(path)) return lostPage(request);

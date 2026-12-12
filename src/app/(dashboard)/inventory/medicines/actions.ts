@@ -17,7 +17,7 @@ const medicineInput = z.object({
   sku: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9._-]{0,63}$/),
   barcode: z.string().trim().regex(/^\d{0,32}$/),
   categoryId: z.uuid(),
-  brandId: z.uuid(),
+  supplierId: z.union([z.uuid(),z.literal("none")]).optional().default("none"),
   unitId: z.uuid(),
   medicineType: z.string().regex(/^[a-z]+$/).max(32),
   sellingPrice: money,
@@ -34,7 +34,7 @@ const costInput = z.object({
 function databaseError(error: unknown) {
   const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
   if (code === "23505") return "This SKU or barcode is already in use.";
-  if (code === "23503") return "A selected category, brand, unit, medicine type or supplier is unavailable.";
+  if (code === "23503") return "A selected category, unit, medicine type or supplier is unavailable.";
   return "Could not save to the catalog. Check your development database configuration.";
 }
 
@@ -88,7 +88,7 @@ export async function saveMedicine(form: FormData) {
       ? sql`
           UPDATE medicines m SET medicine_type_code = ${m.medicineType}, sku = ${m.sku}, name = ${m.name}, generic_name = ${m.genericName},
             formula = ${m.formula || null}, barcode = ${m.barcode || null}, category_id = ${m.categoryId},
-            brand_id = ${m.brandId}, base_unit_id = ${m.unitId}, selling_price = ${m.sellingPrice},
+            preferred_supplier_id = ${m.supplierId==="none"?null:m.supplierId}, base_unit_id = ${m.unitId}, selling_price = ${m.sellingPrice},
             status = ${m.status}, requires_prescription = ${m.requiresPrescription === "yes"}, updated_at = now()
           FROM distributors d WHERE m.id = ${id} AND d.id = m.distributor_id AND d.code = ${distributor}
             AND m.archived_at IS NULL
@@ -96,9 +96,9 @@ export async function saveMedicine(form: FormData) {
         `
       : sql`
           INSERT INTO medicines (id, distributor_id, sku, name, generic_name, formula, barcode, category_id,
-                                 brand_id, base_unit_id, selling_price, status, requires_prescription, medicine_type_code)
+                                 preferred_supplier_id, base_unit_id, selling_price, status, requires_prescription, medicine_type_code)
           SELECT ${id}, d.id, ${m.sku}, ${m.name}, ${m.genericName}, ${m.formula || null}, ${m.barcode || null},
-                 ${m.categoryId}, ${m.brandId}, ${m.unitId}, ${m.sellingPrice}, ${m.status},
+                 ${m.categoryId}, ${m.supplierId==="none"?null:m.supplierId}, ${m.unitId}, ${m.sellingPrice}, ${m.status},
                  ${m.requiresPrescription === "yes"}, ${m.medicineType}
           FROM distributors d WHERE d.code = ${distributor}
           RETURNING id

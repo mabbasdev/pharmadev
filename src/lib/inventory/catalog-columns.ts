@@ -3,7 +3,7 @@ export const selectableColumns = [
   { key: "formula", label: "Formula" },
   { key: "sku", label: "SKU" },
   { key: "category", label: "Category" },
-  { key: "brand", label: "Brand" },
+  { key: "supplier", label: "Preferred supplier" },
   { key: "barcode", label: "Barcode" },
   { key: "expiry", label: "Next lot expiry (PKT)" },
   { key: "stock", label: "Available stock" },
@@ -18,7 +18,7 @@ export const selectableColumns = [
 
 export type CatalogColumnKey = (typeof selectableColumns)[number]["key"];
 
-export const defaultHiddenColumns: CatalogColumnKey[] = ["expiry", "brand", "barcode", "prescription"];
+export const defaultHiddenColumns: CatalogColumnKey[] = ["expiry", "barcode", "prescription"];
 
 export function isCatalogColumnKey(value: unknown): value is CatalogColumnKey {
   return selectableColumns.some(({ key }) => key === value);
@@ -30,4 +30,4 @@ export function catalogColumns(view: CatalogView) {
   return view === "stock" ? selectableColumns : selectableColumns.filter(({ key }) => key !== "threshold" && key !== "medicineStatus");
 }
 
-export const defaultStockHiddenColumns: CatalogColumnKey[] = ["expiry", "formula", "brand", "barcode", "purchase", "oldPurchase", "selling", "prescription"];
+export const defaultStockHiddenColumns: CatalogColumnKey[] = ["expiry", "formula", "supplier", "barcode", "purchase", "oldPurchase", "selling", "prescription"];

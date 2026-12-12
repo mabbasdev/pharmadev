@@ -20,7 +20,7 @@ const special: Record<string, Partial<Feature>> = {
   "/inventory/stock": { key: "stock_management", label: "Stock Levels management" },
 };
 
-const hiddenByDefault = new Set(["/inventory/medicine-history", "/inventory/brands", "/inventory/adjustments",
+const hiddenByDefault = new Set(["/inventory/medicine-history", "/inventory/adjustments",
   "/sales/quotations", "/prescriptions", "/finance", "/reports/profit-loss", "/reports/tax",
   "/staff", "/settings/tax", "/settings/payment"]);
 

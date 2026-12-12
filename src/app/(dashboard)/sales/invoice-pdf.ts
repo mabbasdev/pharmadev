@@ -41,7 +41,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     ...(data.originalReference?[]:[["Balance due",money(data.balance)] as [string,string]]),
   ];
   const receiptLength=Math.min(297,Math.max(80,70+(qr?38:0)+totals.length*step+
-    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
+    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+(line.supplier?8+Math.floor(line.supplier.length/14)*step:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
     [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
   const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
   doc.setProperties({title:data.reference,author:settings.merchant,subject:receipt?"Goods receipt":purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
@@ -123,13 +123,14 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     font(size,true);
     const names=lines(line.name,usable-(modern?71:21));
     const lot=line.lot?lines(`Lot ${line.lot}`,usable-(modern?71:21)):[];
-    const height=(names.length+lot.length+(modern?0:1))*step+2;
+    const supplier=line.supplier?lines(`Supplier: ${line.supplier}`,Math.max(12,usable-(modern?71:21))):[];
+    const height=(names.length+lot.length+supplier.length+(modern?0:1))*step+2;
     if(y+height>=doc.internal.pageSize.getHeight()-margin){fit(height);tableHeader();}
     if(modern&&index%2===0)doc.setFillColor(surface).rect(margin,y-3.7,usable,height,"F");
     font(size,true);text(money(line.amount),right-(modern?3:0),"right");
     if(modern){font(size);text(String(line.quantity),right-58,"right");text(money(line.unitPrice),right-32,"right");}
     for(const value of names){font(size,true);text(value,margin+(modern?3:0));y+=step;}
-    for(const value of lot){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
+    for(const value of [...lot,...supplier]){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
     if(!modern){font();text(`${line.quantity} x ${money(line.unitPrice)}`);y+=step;}
     y+=2;
   }

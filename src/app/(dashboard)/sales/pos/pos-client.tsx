@@ -64,8 +64,8 @@ const categoryColors: Record<string, string> = {
   Vitamins: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
 };
 
-export default function POSClient({ products, warehouses, quantities,customers,groups,canCreateCustomer,canSavePrice }: {
-  customers:POSCustomer[];groups:CustomerGroup[];canCreateCustomer:boolean;canSavePrice:boolean;
+export default function POSClient({ products, warehouses, quantities,customers,groups,canCreateCustomer,canSavePrice,offlineCheckout=false }: {
+  customers:POSCustomer[];groups:CustomerGroup[];canCreateCustomer:boolean;canSavePrice:boolean;offlineCheckout?:boolean;
   products: (PosMedicine & { threshold: number })[];
   warehouses: { id: string; name: string }[];
   quantities: { medicine_id: string; warehouse_id: string; quantity: number }[];
@@ -531,7 +531,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                 placeholder="Add an internal note about this sale" className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm"/>
               <span className="text-xs font-normal text-muted-foreground">Optional · {walkInNote.length}/500</span>
             </label>}
-            {customer && access("/customers/all")==="available" && <OutstandingBalances key={customer.id} customerId={customer.id}/>}
+            {!offlineCheckout&&customer && access("/customers/all")==="available" && <OutstandingBalances key={customer.id} customerId={customer.id}/>}
           </div>
         </div>
 
@@ -641,7 +641,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
             <div className="flex justify-between border-t pt-2 font-bold"><dt>Total</dt><dd>{formatCurrency(grandTotal)}</dd></div>
           </dl>
           <div className="grid grid-cols-3 gap-2" aria-label="Payment method">
-            {([{id:"cash",label:"Cash",icon:Banknote},{id:"card",label:"Card",icon:CreditCard},{id:"mobile",label:"Mobile",icon:Smartphone}]).map(({id,label,icon:Icon})=>
+            {([{id:"cash",label:"Cash",icon:Banknote},{id:"card",label:"Card",icon:CreditCard},{id:"mobile",label:"Mobile",icon:Smartphone}]).filter(method=>!offlineCheckout||method.id==="cash").map(({id,label,icon:Icon})=>
               <Button key={id} type="button" aria-pressed={paymentMethod===id} variant={paymentMethod===id?"default":"outline"}
                 onClick={()=>{setPaymentMethod(id);if(id!=="cash"&&collected>grandTotal)setAmountReceived(grandTotal.toFixed(2));}}><Icon className="size-4"/>{label}</Button>)}
           </div>
@@ -655,7 +655,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
               <Button size="sm" variant="outline" disabled={!customer} onClick={()=>setAmountReceived("0")}>Mark unpaid</Button>
             </div>
           </div>
-          {customer && <OutstandingBalances customerId={customer.id} selection={{currency,amounts:previous,toggle:sale=>setPrevious(current=>{
+          {!offlineCheckout&&customer && <OutstandingBalances customerId={customer.id} selection={{currency,amounts:previous,toggle:sale=>setPrevious(current=>{
             const next={...current}; if(Object.hasOwn(next,sale.id))delete next[sale.id];else next[sale.id]=sale.balance;return next;
           })}}/>}
           <dl className="space-y-2 rounded-xl bg-muted p-3 text-sm">

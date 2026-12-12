@@ -8,7 +8,8 @@ export const allCatalogOptions = "all";
 export type CatalogSelection = {
   q: string;
   category: string;
-  brand: string;
+  brand?:string;
+  supplier?:string;
   stock: string;
 };
 
@@ -20,12 +21,13 @@ export function filterCatalog(medicines: CatalogMedicine[], selection: CatalogSe
   const needle = normalizeSearch(selection.q);
   const barcodeNeedle = /^[0-9\s-]+$/.test(needle) ? needle.replace(/[\s-]/g, "") : "";
   return medicines.filter(medicine => {
-    const matchesSearch = !needle || [medicine.name, medicine.generic_name, medicine.formula, medicine.sku, medicine.barcode]
+    const matchesSearch = !needle || [medicine.name, medicine.generic_name, medicine.formula, medicine.sku, medicine.barcode, medicine.preferred_supplier]
       .some(value => value !== null && normalizeSearch(value).includes(needle))
       || (barcodeNeedle !== "" && medicine.barcode?.includes(barcodeNeedle));
     return matchesSearch
       && (selection.category === allCatalogOptions || medicine.category_id === selection.category)
-      && (selection.brand === allCatalogOptions || medicine.brand_id === selection.brand)
+      && (!selection.brand || selection.brand === allCatalogOptions || medicine.brand_id === selection.brand)
+      && (!selection.supplier || selection.supplier===allCatalogOptions || medicine.preferred_supplier_id===selection.supplier)
       && (selection.stock === allCatalogOptions || medicineAvailability(medicine) === selection.stock);
   });
 }
@@ -35,14 +37,14 @@ export function medicineTableColumns(keys: CatalogColumnKey[]) {
 }
 
 export function publicMedicineColumns(keys: CatalogColumnKey[]) {
-  return keys.filter(key => key !== "purchase" && key !== "oldPurchase");
+  return keys.filter(key => key !== "purchase" && key !== "oldPurchase" && key !== "supplier");
 }
 
 export function medicineTableCells(medicine: CatalogMedicine): Record<CatalogColumnKey, string | number | null> {
   const stock = availability[medicineAvailability(medicine)].label;
   return {
     type: medicine.medicine_type, formula: medicine.formula, sku: medicine.sku,
-    category: medicine.category, brand: medicine.brand, barcode: medicine.barcode,
+    category: medicine.category, supplier: medicine.preferred_supplier, barcode: medicine.barcode,
     expiry: medicine.nearest_expiry ? formatExpiryCutoff(medicine.nearest_expiry) : null,
     stock: medicine.available_quantity, purchase: medicine.purchase_price === null ? null : Number(medicine.purchase_price),
     oldPurchase: medicine.old_purchase_price === null ? null : Number(medicine.old_purchase_price),

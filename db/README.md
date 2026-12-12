@@ -211,3 +211,9 @@ Apply `db/migrations/027_seller_operations.sql` after 026. Sellers can use the a
 Configure the existing SMTP settings for sale emails. On a posted sale, PharmaDev queues one email and one in-app notification for each active distributor account and for the seller who posted it. Owner checkouts notify active distributor accounts. Revisions and checkout retries do not add new sale alerts. Pending email attempts are retried while someone uses the workspace. Email includes the invoice reference and sale ID. Walk-in notes appear on internal sale details.
 
 On staging, use an owner and two seller logins. Test customer creation, walk-in checkout, notifications and independent read status, scoped delivery transitions, sales report exports, and a profile photo and PDF. Test separate seller comparison, a custom period, and narrow viewport layouts.
+
+## Supplier profiles and offline checkout
+
+Apply migrations 028 and 029 after 027. Supplier profiles and QA reset commands expect the updated schema. Use the preferred supplier on medicines for catalog lookup. Invoice supplier attribution follows the posted lot's receipt source. The license attachment requires workspace access and is excluded from public supplier history.
+
+See [Offline workstation setup](OFFLINE_WORKSTATION.md) for the local PostgreSQL checkout pilot, release updates, and staging reconciliation.

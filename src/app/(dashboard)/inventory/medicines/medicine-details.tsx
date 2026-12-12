@@ -33,7 +33,7 @@ export function MedicineDetails({ medicine, quick = false }: { medicine: Catalog
   const price = (value: string | null) => value === null ? "—" : formatCurrency(Number(value), medicine.currency);
   const cells = [
     ["Generic name", medicine.generic_name], ["Formula", medicine.formula], ["SKU", medicine.sku],
-    ["Type", medicine.medicine_type], ["Category", medicine.category], ["Brand", medicine.brand], ["Selling price", price(medicine.selling_price)],
+    ["Type", medicine.medicine_type], ["Category", medicine.category], ["Preferred supplier", medicine.preferred_supplier], ["Selling price", price(medicine.selling_price)],
     ["Status", medicine.status], ["Reference purchase price", price(medicine.purchase_price)],
     ["Available stock", medicine.available_quantity?.toLocaleString("en") ?? "Not recorded"],
   ];

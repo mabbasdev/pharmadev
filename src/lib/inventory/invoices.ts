@@ -49,6 +49,7 @@ export type InvoiceLine = {
   amount: string;
   expiry?: string | null;
   layerId?: string;
+  supplier?:string;
   discount?: string;
   unknownCost?: boolean;
 };

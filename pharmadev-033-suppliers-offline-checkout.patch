@@ -1,0 +1,1818 @@
+diff --git a/db/OFFLINE_WORKSTATION.md b/db/OFFLINE_WORKSTATION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..7801a2bc19857d0b57979a1256dcc990124610a0
+--- /dev/null
++++ b/db/OFFLINE_WORKSTATION.md
+@@ -0,0 +1,68 @@
++# PharmaDev offline checkout pilot
++
++## Release updates
++
++The hosted app and the Windows workstation use releases built from the same source repository. Deploying code to the hosted app only updates that deployment. To update the workstation, back up its local database and queue, stop the workstation app and sync worker, install the tested release and any missing database migrations, then restart. Record the installed commit for both environments. The installed workstation build can start during an internet outage.
++
++## What the pilot supports
++
++The workstation can open the local catalog and post cash sales against its local PostgreSQL stock. Saving a sale saves the local invoice and its sync record together. The invoice uses a stable OFF reference and the hosted import retains it. The sync process checks for uploads while running and retries temporary network failures. Use the hosted app for procurement, stock changes, seller or supplier edits, online links, refunds, and delivery actions. Local operation writes outside cash checkout are restricted. Browser authentication still uses the local PostgreSQL login records.
++
++This release has a manual starting snapshot, with automatic uploads for supported cash checkouts. The missing parts are continuous online-to-local updates and cloud allocation/dispatch for a shortage that needs a later batch. If the hosted sale cannot be posted against its original stock or price, the request remains in the local ledger and hosted review queue. No matching cloud inventory or payment is created until the transaction is posted. Use this only on a staging branch until those flows are verified. Keep an updated local backup and do not overwrite an offline database containing unsynced sales.
++
++## Set up a workstation on staging
++
++1. Apply migrations 028 and 029 after 027 to the hosted QA database. Confirm the hosted branch uses test accounts and inventory. Register a dedicated QA checkout user and keep its actor ID the same on the two databases.
++2. Install PostgreSQL and the PostgreSQL client tools on the Windows PC. Create an empty local database and a password-protected local application role. Configure PostgreSQL and the app to listen on loopback. Keep the workspace private to the designated PC.
++3. Create a QA snapshot archive with `pg_dump -Fc` using the authorized direct QA connection. Exclude stored deployment credentials, old sessions, registered browsers and authentication verification tokens. Preserve the QA account identity and transactional UUIDs. The command examples below use PowerShell. Populate the connection variables in your local session and keep the archive in a restricted directory.
++
++   ```powershell
++   pg_dump --format=custom --file=pharmadev-workstation-qa.dump `
++     --exclude-table-data=public.pharmadev_deployment_credentials `
++     --exclude-table-data=public.pharmadev_auth_session `
++     --exclude-table-data=public.pharmadev_auth_verification `
++     --exclude-table-data=public.pharmadev_auth_rate_limit `
++     --exclude-table-data=public.pharmadev_access_browser `
++     --exclude-table-data=public.pharmadev_browser_session `
++     --exclude-table-data=public.pharmadev_offline_checkout `
++     $env:PHARMADEV_QA_SOURCE_URL
++
++   pg_restore --exit-on-error --no-owner --no-privileges `
++     --dbname=$env:PHARMADEV_QA_LOCAL_URL pharmadev-workstation-qa.dump
++   ```
++
++   A snapshot can still contain login hashes and business records. Use an isolated QA source and an encrypted or access-controlled location. Use a different local Better Auth secret and avoid copying cloud mail credentials or link secrets into the local environment.
++
++4. In the workstation copy, configure `.env.local`. For the app origin, consistently use the address below in your browser. The import key belongs only in the trusted workstation environment and the hosted server deployment.
++
++   ```dotenv
++   DATABASE_URL=postgresql://WORKSTATION_USER:WORKSTATION_PASSWORD@127.0.0.1:5432/pharmadev_workstation
++   BETTER_AUTH_URL=http://127.0.0.1:3000
++   BETTER_AUTH_SECRET=use-a-separate-high-entropy-workstation-secret
++   PHARMADEV_DISTRIBUTOR_CODE=primary-distributor
++   PHARMADEV_LOCAL_POSTGRES=1
++   PHARMADEV_OFFLINE_CLOUD_URL=https://your-staging-workspace.example.com
++   PHARMADEV_OFFLINE_IMPORT_KEY=replace-with-a-unique-random-base64url-key
++   ```
++
++5. Set the same `PHARMADEV_OFFLINE_IMPORT_KEY` on the hosted deployment and leave `PHARMADEV_LOCAL_POSTGRES` off there. Generate a unique key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`. The key authorizes that workstation to submit cash checkouts on behalf of its enrolled workspace accounts. Keep it out of Git, browser code, logs and customer material.
++6. Prepare the build while connected, then run the two commands in separate terminals from the same release folder. The local app can start with the internet disconnected.
++
++   ```powershell
++   npm ci
++   npm run build
++   npm run start -- --hostname 127.0.0.1
++   ```
++
++   ```powershell
++   node --env-file=.env.local scripts/offline-sync.mjs --watch
++   ```
++
++7. Open `http://127.0.0.1:3000`, sign in with the QA account and open POS. Sign in again with the network disconnected to verify your actual local credentials work. Use a saved customer for any invoice with a balance. Use cash in the pilot and collect older invoice balances on the hosted app.
++
++## Staging verification
++
++- Disconnect the internet. Post one cash sale, print the receipt and reboot while still disconnected. Verify local stock, receipt and queue persist.
++- Reconnect. Confirm the same OFF reference appears once in the hosted sales ledger, with one payment and the correct lot deduction. Run sync again and confirm it creates no extra posting.
++- Post an online sale while the workstation is down, first with enough stock left and then on a separate test where it conflicts. An accepted offline checkout uploads once. A conflict remains visible at `/offline-sync` in the hosted owner session with its original checkout details and reason. The printed local receipt remains valid evidence of the local transaction.
++- Take a local PostgreSQL backup before refreshing the workstation snapshot. Refresh from the hosted database into a separate empty local database only when the old queue has no pending or review records. Verify counts, invoice IDs and a sample balance before switching the local service to the refreshed database. Copying a cloud backup over active local work can lose unsynced records.
+diff --git a/db/README.md b/db/README.md
+index a6620c460a2c3c99b5b30c0e56e75ab2e6c5feae..e451111b6679347eda7c1c77d6f673fa43188a1d 100644
+--- a/db/README.md
++++ b/db/README.md
+@@ -211,3 +211,9 @@ Apply `db/migrations/027_seller_operations.sql` after 026. Sellers can use the a
+ Configure the existing SMTP settings for sale emails. On a posted sale, PharmaDev queues one email and one in-app notification for each active distributor account and for the seller who posted it. Owner checkouts notify active distributor accounts. Revisions and checkout retries do not add new sale alerts. Pending email attempts are retried while someone uses the workspace. Email includes the invoice reference and sale ID. Walk-in notes appear on internal sale details.
+ 
+ On staging, use an owner and two seller logins. Test customer creation, walk-in checkout, notifications and independent read status, scoped delivery transitions, sales report exports, and a profile photo and PDF. Test separate seller comparison, a custom period, and narrow viewport layouts.
++
++## Supplier profiles and offline checkout
++
++Apply migrations 028 and 029 after 027. Supplier profiles and QA reset commands expect the updated schema. Use the preferred supplier on medicines for catalog lookup. Invoice supplier attribution follows the posted lot's receipt source. The license attachment requires workspace access and is excluded from public supplier history.
++
++See [Offline workstation setup](OFFLINE_WORKSTATION.md) for the local PostgreSQL checkout pilot, release updates, and staging reconciliation.
+diff --git a/db/migrations/028_supplier_workspace.sql b/db/migrations/028_supplier_workspace.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5aeb236b339e4c84defd69bedaf058f2bad7499
+--- /dev/null
++++ b/db/migrations/028_supplier_workspace.sql
+@@ -0,0 +1,74 @@
++BEGIN;
++
++ALTER TABLE suppliers
++  ADD COLUMN contact_name text NOT NULL DEFAULT '',
++  ADD COLUMN email text NOT NULL DEFAULT '',
++  ADD COLUMN phone text NOT NULL DEFAULT '',
++  ADD COLUMN address text NOT NULL DEFAULT '',
++  ADD COLUMN drug_license text NOT NULL DEFAULT '',
++  ADD COLUMN license_expires_on date,
++  ADD COLUMN tax_number text NOT NULL DEFAULT '',
++  ADD COLUMN notes text NOT NULL DEFAULT '',
++  ADD COLUMN license_pdf bytea,
++  ADD COLUMN license_filename text,
++  ADD COLUMN share_hash text,
++  ADD COLUMN share_token text,
++  ADD COLUMN share_expires_at timestamptz,
++  ADD COLUMN profile_version bigint NOT NULL DEFAULT 0,
++  ADD CONSTRAINT supplier_license_pdf_size CHECK (octet_length(license_pdf)<=4194304);
++
++CREATE UNIQUE INDEX suppliers_share_hash ON suppliers(share_hash) WHERE share_hash IS NOT NULL;
++
++ALTER TABLE medicines ALTER COLUMN brand_id DROP NOT NULL;
++ALTER TABLE medicines ADD COLUMN preferred_supplier_id uuid,
++  ADD CONSTRAINT medicine_preferred_supplier FOREIGN KEY(distributor_id,preferred_supplier_id) REFERENCES suppliers(distributor_id,id);
++CREATE INDEX medicines_preferred_supplier ON medicines(distributor_id,preferred_supplier_id);
++
++-- Keep the original view columns stable for existing readers.
++CREATE OR REPLACE VIEW medicine_catalog AS
++SELECT m.id,m.distributor_id,m.sku,m.name,m.generic_name,m.formula,m.barcode,m.category_id,m.brand_id,m.base_unit_id,
++       m.requires_prescription,m.status,m.selling_price,m.created_at,m.updated_at,
++       d.currency,c.name AS category,b.name AS brand,u.name AS base_unit,
++       prices.amounts[1] AS purchase_price,prices.amounts[2] AS old_purchase_price,
++       latest.amount AS latest_purchase_price,supplier.name AS latest_supplier
++FROM medicines m
++JOIN distributors d ON d.id=m.distributor_id
++JOIN medicine_categories c ON (c.distributor_id,c.id)=(m.distributor_id,m.category_id)
++LEFT JOIN medicine_brands b ON (b.distributor_id,b.id)=(m.distributor_id,m.brand_id)
++JOIN medicine_units u ON (u.distributor_id,u.id)=(m.distributor_id,m.base_unit_id)
++LEFT JOIN LATERAL (
++  SELECT ARRAY(SELECT pc.amount FROM medicine_purchase_costs pc WHERE pc.distributor_id=m.distributor_id
++    AND pc.medicine_id=m.id AND pc.updates_reference ORDER BY pc.id DESC LIMIT 2) AS amounts
++) prices ON true
++LEFT JOIN LATERAL (
++  SELECT pc.amount,pc.supplier_id FROM medicine_purchase_costs pc
++  WHERE pc.distributor_id=m.distributor_id AND pc.medicine_id=m.id ORDER BY pc.id DESC LIMIT 1
++) latest ON true
++LEFT JOIN suppliers supplier ON (supplier.distributor_id,supplier.id)=(m.distributor_id,latest.supplier_id);
++
++CREATE FUNCTION sale_line_supplier_names(tenant uuid, sale uuid)
++RETURNS jsonb LANGUAGE sql STABLE AS $$
++  SELECT coalesce(jsonb_object_agg(e.layer_id::text,e.supplier),'{}'::jsonb) FROM (
++    SELECT DISTINCT l.id AS layer_id,coalesce(nullif(o.details->>'vendorName',''),s.name) AS supplier
++    FROM inventory_ledger g
++    JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(g.distributor_id,g.layer_id)
++    JOIN inventory_cost_layers origin ON (origin.distributor_id,origin.id)=(l.distributor_id,coalesce(l.source_layer_id,l.id))
++    JOIN inventory_documents o ON (o.distributor_id,o.id)=(origin.distributor_id,origin.receipt_id)
++    LEFT JOIN suppliers s ON s.distributor_id=o.distributor_id AND s.id::text=o.details->>'supplierId'
++    WHERE g.distributor_id=tenant AND g.document_id=sale AND g.quantity_delta<0
++  ) e WHERE e.supplier IS NOT NULL;
++$$;
++
++CREATE FUNCTION snapshot_sales_suppliers() RETURNS trigger LANGUAGE plpgsql AS $$
++BEGIN
++  NEW.sales_snapshot:=coalesce(NEW.sales_snapshot,'{}'::jsonb)
++    ||jsonb_build_object('suppliers',sale_line_supplier_names(NEW.distributor_id,NEW.sale_id));
++  RETURN NEW;
++END;
++$$;
++
++-- Runs after the existing sales snapshot trigger by name.
++CREATE TRIGGER zz_sale_supplier_snapshot BEFORE INSERT ON sale_invoice_numbers
++FOR EACH ROW EXECUTE FUNCTION snapshot_sales_suppliers();
++
++COMMIT;
+diff --git a/db/migrations/029_offline_checkout.sql b/db/migrations/029_offline_checkout.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..be97e5c67fba8d27d0daab9129b59f642678aad9
+--- /dev/null
++++ b/db/migrations/029_offline_checkout.sql
+@@ -0,0 +1,106 @@
++BEGIN;
++
++CREATE TABLE pharmadev_offline_checkout (
++  sale_id uuid PRIMARY KEY,
++  distributor_id uuid NOT NULL REFERENCES distributors(id),
++  actor_id text NOT NULL,
++  payload jsonb NOT NULL,
++  currency text NOT NULL,
++  recorded_at timestamptz NOT NULL,
++  state text NOT NULL CHECK (state IN ('local','review','posted')),
++  detail text,
++  updated_at timestamptz NOT NULL DEFAULT now()
++);
++CREATE INDEX ON pharmadev_offline_checkout(distributor_id,state,recorded_at);
++
++CREATE FUNCTION pharmadev_offline_sale_date() RETURNS trigger LANGUAGE plpgsql AS $$
++BEGIN
++  IF current_setting('pharmadev.offline_sale',true)=NEW.id::text THEN
++    NEW.posted_at:=nullif(current_setting('pharmadev.offline_posted_at',true),'')::timestamptz;
++  END IF;
++  RETURN NEW;
++END;
++$$;
++CREATE TRIGGER pharmadev_offline_sale_date BEFORE INSERT ON inventory_documents
++FOR EACH ROW WHEN (NEW.kind='sale') EXECUTE FUNCTION pharmadev_offline_sale_date();
++
++CREATE FUNCTION pharmadev_offline_invoice_ref() RETURNS trigger LANGUAGE plpgsql AS $$
++BEGIN
++  IF current_setting('pharmadev.offline_sale',true)=NEW.sale_id::text THEN
++    NEW.invoice_number:='OFF-'||upper(NEW.sale_id::text);
++  END IF;
++  RETURN NEW;
++END;
++$$;
++CREATE TRIGGER pharmadev_offline_invoice_ref BEFORE INSERT ON sale_invoice_numbers
++FOR EACH ROW EXECUTE FUNCTION pharmadev_offline_invoice_ref();
++
++CREATE FUNCTION pharmadev_checkout_local(tenant_code text,request_id uuid,actor text,payload jsonb)
++RETURNS jsonb LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; curr text; recorded timestamptz; output jsonb; prior pharmadev_offline_checkout%ROWTYPE;
++BEGIN
++  IF payload->>'payment' IS DISTINCT FROM 'cash'
++    OR coalesce(jsonb_array_length(payload->'previousPayments'),0)<>0
++    OR EXISTS(SELECT 1 FROM jsonb_array_elements(payload->'items') item WHERE item ? 'rememberPrice') THEN
++    RAISE EXCEPTION 'Offline checkout supports cash sales without older invoice payments or saved prices';
++  END IF;
++  SELECT id,currency INTO STRICT tenant,curr FROM distributors WHERE code=tenant_code FOR UPDATE;
++  SELECT * INTO prior FROM pharmadev_offline_checkout WHERE sale_id=request_id;
++  IF FOUND THEN
++    IF (prior.distributor_id,prior.actor_id,prior.payload) IS DISTINCT FROM (tenant,actor,payload)
++    THEN RAISE EXCEPTION 'This offline sale ID already belongs to a different checkout'; END IF;
++  ELSIF EXISTS(SELECT FROM inventory_documents WHERE id=request_id) THEN
++    RAISE EXCEPTION 'The invoice ID exists outside offline checkout';
++  END IF;
++  recorded:=coalesce(prior.recorded_at,clock_timestamp());
++  PERFORM set_config('pharmadev.offline_sale',request_id::text,true);
++  PERFORM set_config('pharmadev.offline_posted_at',recorded::text,true);
++  output:=post_pos_checkout(tenant_code,request_id,payload);
++  INSERT INTO pharmadev_offline_checkout(sale_id,distributor_id,actor_id,payload,currency,recorded_at,state)
++  VALUES(request_id,tenant,actor,payload,curr,recorded,'local') ON CONFLICT(sale_id) DO NOTHING;
++  RETURN output||jsonb_build_object('invoice','OFF-'||upper(request_id::text));
++END;
++$$;
++
++CREATE FUNCTION pharmadev_import_offline_checkout(tenant_code text,request_id uuid,actor text,checkout jsonb,original_currency text,recorded timestamptz)
++RETURNS text LANGUAGE plpgsql AS $$
++DECLARE tenant uuid; curr text; name text; access_role text; seller_id text; previous pharmadev_offline_checkout%ROWTYPE;
++BEGIN
++  IF checkout->>'payment' IS DISTINCT FROM 'cash'
++    OR coalesce(jsonb_array_length(checkout->'previousPayments'),0)<>0
++    OR EXISTS(SELECT 1 FROM jsonb_array_elements(checkout->'items') item WHERE item ? 'rememberPrice') THEN
++    RAISE EXCEPTION 'Unsupported offline checkout';
++  END IF;
++  SELECT id,currency INTO STRICT tenant,curr FROM distributors WHERE code=tenant_code FOR UPDATE;
++  SELECT * INTO previous FROM pharmadev_offline_checkout WHERE sale_id=request_id;
++  IF FOUND AND (previous.distributor_id,previous.actor_id,previous.payload,previous.currency,previous.recorded_at)
++    IS DISTINCT FROM (tenant,actor,checkout,original_currency,recorded) THEN
++    RAISE EXCEPTION 'This offline sale ID already belongs to a different checkout';
++  END IF;
++  IF previous.state='posted' THEN RETURN 'posted'; END IF;
++
++  INSERT INTO pharmadev_offline_checkout(sale_id,distributor_id,actor_id,payload,currency,recorded_at,state)
++  VALUES(request_id,tenant,actor,checkout,original_currency,recorded,'review') ON CONFLICT(sale_id) DO NOTHING;
++
++  BEGIN
++    SELECT u.name,a.role,s.user_id INTO name,access_role,seller_id
++    FROM pharmadev_auth_user u JOIN pharmadev_access_account a ON a.user_id=u.id
++    LEFT JOIN pharmadev_sellers s ON s.user_id=u.id
++    WHERE u.id=actor AND a.revoked_at IS NULL AND s.archived_at IS NULL AND (s.user_id IS NULL OR s.distributor_id=tenant);
++    IF access_role IS DISTINCT FROM 'staff' THEN RAISE EXCEPTION 'The original operator is unavailable'; END IF;
++    IF curr<>original_currency THEN RAISE EXCEPTION 'The workspace currency changed'; END IF;
++    IF seller_id IS NOT NULL THEN PERFORM pharmadev_assert_seller_sale(tenant_code,actor,request_id,true); END IF;
++    IF EXISTS(SELECT 1 FROM inventory_documents WHERE id=request_id) THEN RAISE EXCEPTION 'The invoice ID exists outside offline sync'; END IF;
++    PERFORM set_config('pharmadev.invoice_issuer',name,true),set_config('pharmadev.document_operator',actor,true),
++      set_config('pharmadev.offline_sale',request_id::text,true),set_config('pharmadev.offline_posted_at',recorded::text,true);
++    PERFORM post_pos_checkout(tenant_code,request_id,checkout);
++    UPDATE pharmadev_offline_checkout SET state='posted',detail=NULL,updated_at=now() WHERE sale_id=request_id;
++    RETURN 'posted';
++  EXCEPTION WHEN raise_exception OR check_violation OR foreign_key_violation THEN
++    UPDATE pharmadev_offline_checkout SET state='review',detail=left(SQLERRM,300),updated_at=now() WHERE sale_id=request_id;
++    RETURN 'review';
++  END;
++END;
++$$;
++
++COMMIT;
+diff --git a/db/qa/reset.sql b/db/qa/reset.sql
+index 5b151e27d744ae4c6bbeb77f25097e67234a20cb..ca56ecf5570dfd44ba6cb4cd4567cd93fe432c13 100644
+--- a/db/qa/reset.sql
++++ b/db/qa/reset.sql
+@@ -20,7 +20,7 @@ DECLARE
+     'medicines', 'operator_profiles', 'pharmadev_access_account', 'pharmadev_access_browser',
+     'pharmadev_admin_notice', 'pharmadev_admin_notice_ack', 'pharmadev_auth_account', 'pharmadev_auth_rate_limit',
+     'pharmadev_auth_session', 'pharmadev_auth_user', 'pharmadev_auth_verification', 'pharmadev_browser_session',
+-    'pharmadev_sellers', 'pharmadev_sale_notices', 'pharmadev_seller_shares', 'pharmadev_seller_tasks', 'pharmadev_client_access', 'pharmadev_deployment_credentials', 'pos_customer_groups', 'pos_customer_history',
++    'pharmadev_sellers', 'pharmadev_offline_checkout', 'pharmadev_sale_notices', 'pharmadev_seller_shares', 'pharmadev_seller_tasks', 'pharmadev_client_access', 'pharmadev_deployment_credentials', 'pos_customer_groups', 'pos_customer_history',
+     'pos_customers', 'pos_delivery_dispatches', 'pos_item_refund_lines', 'pos_item_refunds',
+     'pos_sale_payments', 'profile_images', 'purchase_order_history', 'purchase_returns',
+     'purchase_settlements', 'sale_fulfillment', 'sale_invoice_numbers', 'sale_reversals',
+@@ -35,8 +35,8 @@ BEGIN
+   IF current_setting('pharmadev.reset_confirm') <> 'RESET ALL PHARMADEV DATA' THEN
+     RAISE EXCEPTION 'Verify the selected database, then set the explicit reset confirmation.';
+   END IF;
+-  IF to_regprocedure('public.pharmadev_notify_sale()') IS NULL THEN
+-    RAISE EXCEPTION 'Apply migration 027 before using this reset script.';
++  IF to_regprocedure('public.pharmadev_offline_invoice_ref()') IS NULL THEN
++    RAISE EXCEPTION 'Apply migration 029 before using this reset script.';
+   END IF;
+   LOCK TABLE public.distributors IN ACCESS EXCLUSIVE MODE;
+   SELECT name INTO actual_name FROM public.distributors WHERE code=target_code;
+@@ -51,7 +51,7 @@ BEGIN
+          AND NOT c.relname=ANY(expected_tables)
+          AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
+      ) THEN
+-    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 027 required).';
++    RAISE EXCEPTION 'Public schema differs from the reviewed PharmaDev schema (migration 029 required).';
+   END IF;
+   SELECT string_agg(format('public.%I', name), ', ' ORDER BY name)
+   INTO table_list FROM unnest(expected_tables) AS t(name);
+diff --git a/scripts/offline-sync.mjs b/scripts/offline-sync.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..82d90b60afb681f86fd10f86cf7ebb40872bdb9c
+--- /dev/null
++++ b/scripts/offline-sync.mjs
+@@ -0,0 +1,53 @@
++import { Pool } from "pg";
++
++const local=new URL(process.env.DATABASE_URL??"");
++const endpoint=new URL("/api/offline/checkout",process.env.PHARMADEV_OFFLINE_CLOUD_URL??"");
++const key=process.env.PHARMADEV_OFFLINE_IMPORT_KEY??"";
++if(process.env.PHARMADEV_LOCAL_POSTGRES!=="1"||!["postgres:","postgresql:"].includes(local.protocol)||
++   !["127.0.0.1","localhost","[::1]"].includes(local.hostname)||endpoint.protocol!=="https:"||
++   endpoint.username||endpoint.password||!/^[-_\w]{43,128}$/.test(key)){
++  throw new Error("Configure the loopback PostgreSQL database, HTTPS cloud URL and workstation import key.");
++}
++const pool=new Pool({connectionString:local.href,max:1,connectionTimeoutMillis:5000});
++const code=process.env.PHARMADEV_DISTRIBUTOR_CODE?.trim()||"primary-distributor";
++const watch=process.argv.includes("--watch");
++let running=true;
++process.once("SIGINT",()=>{running=false;});
++process.once("SIGTERM",()=>{running=false;});
++
++async function sync(){
++  const {rows}=await pool.query(`SELECT q.sale_id AS "saleId",q.actor_id AS actor,q.payload,q.currency,
++      to_char(q.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recorded
++    FROM pharmadev_offline_checkout q JOIN distributors d ON d.id=q.distributor_id
++    WHERE d.code=$1 AND (q.state='local' OR (q.state='review' AND q.updated_at<now()-interval '5 minutes'))
++    ORDER BY q.recorded_at,q.sale_id LIMIT 50`,[code]);
++  for(const sale of rows){
++    let response;
++    try{
++      response=await fetch(endpoint,{method:"POST",redirect:"error",signal:AbortSignal.timeout(12000),
++        headers:{authorization:`Bearer ${key}`,"content-type":"application/json"},body:JSON.stringify(sale)});
++    }catch{console.log("Cloud unavailable. Local sales remain queued.");return;}
++    if(!response.ok){
++      console.warn(`Checkout ${sale.saleId} returned HTTP ${response.status}. Its local record is retained.`);
++      if(response.status===400||response.status===409){
++        await pool.query("UPDATE pharmadev_offline_checkout SET state='review', detail=$2,updated_at=now() WHERE sale_id=$1 AND state<>'posted'",
++          [sale.saleId,`Hosted checkout response ${response.status}`]);
++        continue;
++      }
++      return;
++    }
++    const reply=await response.json();
++    if(reply.saleId!==sale.saleId||!["posted","review"].includes(reply.state))throw new Error("Invalid checkout acknowledgment.");
++    await pool.query(`UPDATE pharmadev_offline_checkout SET state=$2,
++      detail=CASE WHEN $2='review' THEN 'See the hosted Offline sync review.' ELSE NULL END,
++      updated_at=now() WHERE sale_id=$1 AND state<>'posted'`,[sale.saleId,reply.state]);
++    console.log(`Checkout ${sale.saleId}: ${reply.state}`);
++  }
++}
++
++try{
++  do{
++    try{await sync();}catch(error){console.error(error instanceof Error?error.message:"Sync failed.");if(!watch)process.exitCode=1;}
++    if(watch&&running)await new Promise(resolve=>setTimeout(resolve,15000));
++  }while(watch&&running);
++}finally{await pool.end();}
+diff --git a/src/app/(dashboard)/inventory/_ledger/actions.ts b/src/app/(dashboard)/inventory/_ledger/actions.ts
+index 07c74266249955a62fa6b6d3b53ce2e4998e30c1..8997cefa4955c763058c17d2629461188bccb376 100644
+--- a/src/app/(dashboard)/inventory/_ledger/actions.ts
++++ b/src/app/(dashboard)/inventory/_ledger/actions.ts
+@@ -5,6 +5,7 @@ import { after } from "next/server";
+ import { sendPendingSaleNotices } from "@/lib/sellers/sale-notices";
+ import { revalidatePath } from "next/cache";
+ import { z } from "zod";
++import { localPostgresEnabled } from "@/lib/db/local-postgres";
+ import { developmentConnection, workspaceConfigured } from "@/lib/db/development";
+ import { routeFeatureState } from "@/lib/features/definitions";
+ import { readFeatureSettings } from "@/lib/features/settings";
+@@ -114,12 +115,14 @@ export async function saveInventoryDocument(kind: keyof typeof documents, reques
+           ...("previousPayments" in data.data ? (data.data.previousPayments??[]).map(payment=>
+             sql`SELECT pharmadev_assert_seller_sale(${distributor},${user.id},${payment.saleId})`) : []),
+         ] : []),
+-        sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`,
++        localPostgresEnabled()
++          ?sql`SELECT pharmadev_checkout_local(${distributor},${request},${user.id},${JSON.stringify(data.data)}::jsonb)::text AS result`
++          :sql`SELECT post_pos_checkout(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`,
+       ])).at(-1)!
+       : kind==="receipt" ? await sql`SELECT post_new_goods_receipt(${distributor},${request},${JSON.stringify(data.data)}::jsonb)::text AS result`
+       : await sql`SELECT post_inventory_document(${distributor},${request},${kind},${JSON.stringify(payload)}::jsonb)::text AS result`;
+     const posted = JSON.parse(row.result) as { id: string } & Partial<SaleQuote>;
+-    if(kind==="sale")after(()=>sendPendingSaleNotices(posted.id).catch(()=>console.error("Sale email queue is temporarily unavailable.")));
++    if(kind==="sale"&&!localPostgresEnabled())after(()=>sendPendingSaleNotices(posted.id).catch(()=>console.error("Sale email queue is temporarily unavailable.")));
+     refresh();
+     return { posted:seller?{...posted,cost:null,profit:null}:posted };
+   } catch (error) {
+diff --git a/src/app/(dashboard)/inventory/medicines/actions.ts b/src/app/(dashboard)/inventory/medicines/actions.ts
+index 22da1dc28a0d25481dcb44ce80eec50eb2e39a88..d851601bc920b1a359548ba384173a899bb95952 100644
+--- a/src/app/(dashboard)/inventory/medicines/actions.ts
++++ b/src/app/(dashboard)/inventory/medicines/actions.ts
+@@ -17,7 +17,7 @@ const medicineInput = z.object({
+   sku: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9._-]{0,63}$/),
+   barcode: z.string().trim().regex(/^\d{0,32}$/),
+   categoryId: z.uuid(),
+-  brandId: z.uuid(),
++  supplierId: z.union([z.uuid(),z.literal("none")]).optional().default("none"),
+   unitId: z.uuid(),
+   medicineType: z.string().regex(/^[a-z]+$/).max(32),
+   sellingPrice: money,
+@@ -34,7 +34,7 @@ const costInput = z.object({
+ function databaseError(error: unknown) {
+   const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+   if (code === "23505") return "This SKU or barcode is already in use.";
+-  if (code === "23503") return "A selected category, brand, unit, medicine type or supplier is unavailable.";
++  if (code === "23503") return "A selected category, unit, medicine type or supplier is unavailable.";
+   return "Could not save to the catalog. Check your development database configuration.";
+ }
+ 
+@@ -88,7 +88,7 @@ export async function saveMedicine(form: FormData) {
+       ? sql`
+           UPDATE medicines m SET medicine_type_code = ${m.medicineType}, sku = ${m.sku}, name = ${m.name}, generic_name = ${m.genericName},
+             formula = ${m.formula || null}, barcode = ${m.barcode || null}, category_id = ${m.categoryId},
+-            brand_id = ${m.brandId}, base_unit_id = ${m.unitId}, selling_price = ${m.sellingPrice},
++            preferred_supplier_id = ${m.supplierId==="none"?null:m.supplierId}, base_unit_id = ${m.unitId}, selling_price = ${m.sellingPrice},
+             status = ${m.status}, requires_prescription = ${m.requiresPrescription === "yes"}, updated_at = now()
+           FROM distributors d WHERE m.id = ${id} AND d.id = m.distributor_id AND d.code = ${distributor}
+             AND m.archived_at IS NULL
+@@ -96,9 +96,9 @@ export async function saveMedicine(form: FormData) {
+         `
+       : sql`
+           INSERT INTO medicines (id, distributor_id, sku, name, generic_name, formula, barcode, category_id,
+-                                 brand_id, base_unit_id, selling_price, status, requires_prescription, medicine_type_code)
++                                 preferred_supplier_id, base_unit_id, selling_price, status, requires_prescription, medicine_type_code)
+           SELECT ${id}, d.id, ${m.sku}, ${m.name}, ${m.genericName}, ${m.formula || null}, ${m.barcode || null},
+-                 ${m.categoryId}, ${m.brandId}, ${m.unitId}, ${m.sellingPrice}, ${m.status},
++                 ${m.categoryId}, ${m.supplierId==="none"?null:m.supplierId}, ${m.unitId}, ${m.sellingPrice}, ${m.status},
+                  ${m.requiresPrescription === "yes"}, ${m.medicineType}
+           FROM distributors d WHERE d.code = ${distributor}
+           RETURNING id
+diff --git a/src/app/(dashboard)/inventory/medicines/export/route.ts b/src/app/(dashboard)/inventory/medicines/export/route.ts
+index e7ebe882149dc94d08a93e8840c4fa74c54c0a7d..b6f7ae1d6925ece1ee08b41bba7604b78468363c 100644
+--- a/src/app/(dashboard)/inventory/medicines/export/route.ts
++++ b/src/app/(dashboard)/inventory/medicines/export/route.ts
+@@ -15,7 +15,7 @@ export async function GET(request: Request) {
+   const rawColumns = params.get("columns");
+   const parsed = catalogViewSchema.safeParse({
+     q: params.get("q") ?? "", category: params.get("category") ?? "all",
+-    brand: params.get("brand") ?? "all", stock: params.get("stock") ?? "all",
++    brand: params.get("brand") ?? "all", supplier:params.get("supplier")??"all", stock: params.get("stock") ?? "all",
+     columns: rawColumns === null ? catalogColumns("medicines").map(({ key }) => key) : rawColumns ? rawColumns.split(",") : [],
+   });
+   if (!parsed.success) return new Response("Choose valid medicine filters and columns.", { status: 400 });
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-details.tsx b/src/app/(dashboard)/inventory/medicines/medicine-details.tsx
+index d8b66719fddb778e05af7c33c888a030383a22eb..975c91a79e024929dd3225174da215473a6839a3 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicine-details.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicine-details.tsx
+@@ -33,7 +33,7 @@ export function MedicineDetails({ medicine, quick = false }: { medicine: Catalog
+   const price = (value: string | null) => value === null ? "—" : formatCurrency(Number(value), medicine.currency);
+   const cells = [
+     ["Generic name", medicine.generic_name], ["Formula", medicine.formula], ["SKU", medicine.sku],
+-    ["Type", medicine.medicine_type], ["Category", medicine.category], ["Brand", medicine.brand], ["Selling price", price(medicine.selling_price)],
++    ["Type", medicine.medicine_type], ["Category", medicine.category], ["Preferred supplier", medicine.preferred_supplier], ["Selling price", price(medicine.selling_price)],
+     ["Status", medicine.status], ["Reference purchase price", price(medicine.purchase_price)],
+     ["Available stock", medicine.available_quantity?.toLocaleString("en") ?? "Not recorded"],
+   ];
+diff --git a/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+index 6d76cca5309a058032e5edaefc2ee9b7ad18e9f7..5dca19c309c0a952dcfb6a74cfed9f421012f6da 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicine-editor.tsx
+@@ -82,7 +82,10 @@ export default function MedicineEditor({ medicine, options, currency, images, up
+           </h2>
+           <div className="grid min-w-0 gap-x-5 gap-y-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3">
+             <LookupField kind="category" label="Category" name="categoryId" value={medicine?.category_id} options={options} />
+-            <LookupField kind="brand" label="Brand" name="brandId" value={medicine?.brand_id} options={options} />
++            <Field label="Preferred supplier" name="supplierId">
++              <CatalogSelect label="Preferred supplier" id="supplierId" name="supplierId" defaultValue={medicine?.preferred_supplier_id??"none"}
++                items={[{value:"none",label:"No preferred supplier"},...options.filter(o=>o.kind==="supplier").map(o=>({value:o.id,label:o.name}))]}/>
++            </Field>
+             <LookupField kind="unit" label="Base unit" name="unitId" value={medicine?.base_unit_id} options={options} />
+             <Field label={`Selling price (${currency})`} name="sellingPrice">
+               <Input className={inputTheme} id="sellingPrice" name="sellingPrice" inputMode="decimal" required defaultValue={medicine?.selling_price ?? ""} />
+diff --git a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+index d21648a1084cfc18eea16b8f6e40c53828a8794a..e7115ebf8ac8c93c32597b55bddf1794e9c3623c 100644
+--- a/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
++++ b/src/app/(dashboard)/inventory/medicines/medicines-catalog.tsx
+@@ -42,7 +42,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+   const [panelOpen, setPanelOpen] = useState(false);
+   const [search, setSearch] = useState("");
+   const [category, setCategory] = useState(allOptions);
+-  const [brand, setBrand] = useState(allOptions);
++  const [supplier, setSupplier] = useState(allOptions);
+   const [warehouse,setWarehouse] = useState(allOptions);
+   const [stock, setStock] = useState(allOptions);
+   const [page, setPage] = useState(1);
+@@ -55,7 +55,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+   const view = stockEditor ? "stock" : "medicines";
+   const columnChoices = catalogColumns(view).map((column) => column.key === "status" && stockEditor ? { ...column, label: "Stock status" } : column);
+   const columns = columnChoices.filter((column) => !hiddenColumns.includes(column.key));
+-  const selection = { q: search, category, brand, stock };
++  const selection = { q: search, category, supplier, stock };
+   const warehouseQuantities=new Map(stockEditor?.saleable.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.quantity]));
+   const warehouseExpiries=new Map(stockEditor?.expiries.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.nearest_expiry]));
+   const scoped=warehouse===allOptions?medicines:medicines.map(medicine=>({...medicine,
+@@ -88,7 +88,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+       formula: medicine.formula || "—",
+       sku: <span className="font-mono">{medicine.sku}</span>,
+       category: medicine.category,
+-      brand: medicine.brand,
++      supplier: medicine.preferred_supplier??"—",
+       barcode: medicine.barcode || "—",
+       expiry: medicine.nearest_expiry ? formatExpiryCutoff(medicine.nearest_expiry) : "—",
+       stock: medicine.available_quantity === null ? "—" : medicine.available_quantity.toLocaleString("en"),
+@@ -125,7 +125,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
+         <div className="grid gap-2 min-[570px]:grid-cols-3 sm:flex sm:flex-wrap">
+           {([
+             { kind: "category", selected: category, set: setCategory, label: "All categories" },
+-            ...(stockEditor ? [] : [{ kind: "brand", selected: brand, set: setBrand, label: "All brands" }] as const),
++            ...(stockEditor ? [] : [{ kind: "supplier", selected: supplier, set: setSupplier, label: "All suppliers" }] as const),
+           ] as const).map(({ kind, selected, set, label }) => (
+             <div key={kind} className="min-w-0 sm:w-40">
+               <CatalogSelect label={`Filter by ${kind}`} value={selected}
+diff --git a/src/app/(dashboard)/layout.tsx b/src/app/(dashboard)/layout.tsx
+index 9505f2d8c3a10416835670ef21d0b625a021b031..73660df3cfe7d2df5ebd83f543868b37ef014891 100644
+--- a/src/app/(dashboard)/layout.tsx
++++ b/src/app/(dashboard)/layout.tsx
+@@ -1,19 +1,22 @@
++import { OfflineCheckoutStatus } from "@/components/layout/OfflineCheckoutStatus";
+ import { requireWorkspace } from "@/lib/auth/access";
+ import ClientNotices from "@/components/layout/ClientNotices";
+ import ActiveAlertDigests from "@/components/layout/ActiveAlertDigests";
+ import AppLayout from "@/components/layout/AppLayout";
++import { localPostgresEnabled } from "@/lib/db/local-postgres";
+ import { alertMailSettings } from "@/lib/inventory/alert-mail";
+ 
+ import { readOperatorHeader } from "@/lib/operator-profile";
+ 
+ export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
+-  const {seller} = await requireWorkspace();
+-  const emailConfigured = Boolean(process.env.DATABASE_URL && alertMailSettings()?.sender);
++  const {seller,user} = await requireWorkspace();
++  const emailConfigured = Boolean(!localPostgresEnabled()&&process.env.DATABASE_URL && alertMailSettings()?.sender);
+ 
+   const operator = await readOperatorHeader().catch(() => null);
+   return <AppLayout operator={operator ? {...operator,seller} : null}>
+     {emailConfigured && <ActiveAlertDigests />}
+     <ClientNotices/>
++    {localPostgresEnabled()&&<OfflineCheckoutStatus sellerId={seller?user.id:null}/>}
+     {children}
+   </AppLayout>;
+ }
+diff --git a/src/app/(dashboard)/offline-sync/page.tsx b/src/app/(dashboard)/offline-sync/page.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..a326d1e47fdcbb302c50559f4586d440f11cee85
+--- /dev/null
++++ b/src/app/(dashboard)/offline-sync/page.tsx
+@@ -0,0 +1,24 @@
++import { requireStaff } from "@/lib/auth/access";
++import { developmentConnection } from "@/lib/db/development";
++import { localPostgresEnabled } from "@/lib/db/local-postgres";
++import { formatCurrency,formatDateTime } from "@/lib/utils";
++import { Header,LedgerTable,panelStyle } from "../inventory/_ledger/ui";
++
++export default async function OfflineSyncPage(){
++  await requireStaff();
++  const {sql,distributor}=developmentConnection();
++  const rows=await sql`SELECT q.sale_id,q.currency,q.payload->>'quotedTotal' AS total,q.payload->>'paidAmount' AS received,
++    q.recorded_at::text,q.state,q.detail FROM pharmadev_offline_checkout q JOIN distributors d ON d.id=q.distributor_id
++    WHERE d.code=${distributor} ORDER BY q.recorded_at DESC LIMIT 100`;
++  const local=localPostgresEnabled();
++  return <main className="space-y-5">
++    <Header title="Offline checkout sync" description={local?"Workstation checkout queue":"Hosted checkout import and review"}/>
++    <section className={panelStyle}><p className="text-sm text-muted-foreground">
++      {local?"A queued transaction and its receipt are saved on this PC.":"Review entries preserve the offline checkout. Inventory and payment posting complete when the checkout can be accepted."}
++    </p></section>
++    <LedgerTable title="Latest offline checkouts" columns={["Invoice","Recorded","Total","Cash tendered","Status","Details"]} rows={rows.map(row=>[
++      `OFF-${String(row.sale_id).toUpperCase()}`,formatDateTime(row.recorded_at),formatCurrency(row.total??"0",row.currency),formatCurrency(row.received??"0",row.currency),
++      row.state==="posted"?"Posted":row.state==="review"?"Needs review":"Queued",row.detail??"—",
++    ])}/>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/purchase-controls.tsx b/src/app/(dashboard)/purchases/purchase-controls.tsx
+index 033e037194ed8ef88adbe134eac469daf326657b..6fab686e316cdaf87151b3b633382c09c091efa3 100644
+--- a/src/app/(dashboard)/purchases/purchase-controls.tsx
++++ b/src/app/(dashboard)/purchases/purchase-controls.tsx
+@@ -48,7 +48,7 @@ function DraftDelete({targets,onClose}:{targets:Draft[];onClose:()=>void}){
+   </Dialog>;
+ }
+ 
+-export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore}:{href:string;edit?:string;returns?:string;receive?:string;revoke?:string;draft?:Draft;restore?:Draft}){
++export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore,editLabel="Edit order"}:{href:string;edit?:string;editLabel?:string;returns?:string;receive?:string;revoke?:string;draft?:Draft;restore?:Draft}){
+   const [deleting,setDeleting]=useState(false);
+   const [restoring,startRestore]=useTransition();
+   const router=useRouter();
+@@ -66,7 +66,7 @@ export function PurchaseActions({href,edit,returns,receive,revoke,draft,restore}
+           toast.success("Order restored. Find it in Current orders.");
+         }catch{toast.error("Could not confirm restoration. Refresh the order list before retrying.");}
+       })}><RotateCcw className="text-primary"/>Restore order</DropdownMenuItem>}
+-      {edit&&<DropdownMenuItem asChild className={menuItem}><Link href={edit}><Pencil className="text-primary"/>Edit order</Link></DropdownMenuItem>}
++      {edit&&<DropdownMenuItem asChild className={menuItem}><Link href={edit}><Pencil className="text-primary"/>{editLabel}</Link></DropdownMenuItem>}
+       {receive&&<DropdownMenuItem asChild className={menuItem}><Link href={receive}><PackageCheck className="text-primary"/>Receive goods</Link></DropdownMenuItem>}
+       {returns&&<DropdownMenuItem asChild className={menuItem}><Link href={returns}><RotateCcw className="text-primary"/>Return items</Link></DropdownMenuItem>}
+       {(revoke||draft)&&<DropdownMenuSeparator className="my-1 bg-border"/>}
+diff --git a/src/app/(dashboard)/purchases/suppliers/[id]/edit/page.tsx b/src/app/(dashboard)/purchases/suppliers/[id]/edit/page.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d520b81973620e54ad2c7d5ff2db6dc2bd6d974
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/suppliers/[id]/edit/page.tsx
+@@ -0,0 +1,15 @@
++import { notFound } from "next/navigation";
++import { requireStaff } from "@/lib/auth/access";
++import { readSupplierProfile } from "@/lib/inventory/suppliers";
++import { requireInventoryProject } from "../../../../inventory/_ledger/page-data";
++import { ActionLink,Header } from "../../../../inventory/_ledger/ui";
++import { SupplierEditor } from "../../supplier-editor";
++export default async function EditSupplier({params}:{params:Promise<{id:string}>}){
++  await requireStaff();const {id}=await params;await requireInventoryProject(id);
++  const supplier=await readSupplierProfile(id);
++  if(!supplier)notFound();
++  return <main className="mx-auto max-w-4xl space-y-5">
++    <Header title={`Edit ${supplier.name}`} actions={<ActionLink href={`/purchases/suppliers/${id}`}>Supplier profile</ActionLink>}/>
++    <SupplierEditor supplier={supplier}/>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/suppliers/[id]/license/route.ts b/src/app/(dashboard)/purchases/suppliers/[id]/license/route.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6198cde9b07637af1140d0035d1cd2c1ab2960c4
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/suppliers/[id]/license/route.ts
+@@ -0,0 +1,16 @@
++import { z } from "zod";
++import { requireStaff } from "@/lib/auth/access";
++import { developmentConnection } from "@/lib/db/development";
++import { deliveryAccess } from "@/lib/inventory/delivery-directory";
++export async function GET(_:Request,{params}:{params:Promise<{id:string}>}){
++  await requireStaff();const {id}=await params;
++  if(!z.uuid().safeParse(id).success||!await deliveryAccess("/purchases/suppliers"))return new Response(null,{status:404});
++  const {sql,distributor}=developmentConnection();
++  const [row]=await sql`SELECT encode(s.license_pdf,'base64') AS pdf
++    FROM suppliers s JOIN distributors d ON d.id=s.distributor_id WHERE s.id=${id} AND d.code=${distributor}`;
++  if(!row?.pdf)return new Response(null,{status:404});
++  return new Response(Uint8Array.from(Buffer.from(row.pdf,"base64")),{headers:{
++    "Content-Type":"application/pdf","Content-Disposition":'attachment; filename="supplier-license.pdf"',
++    "X-Content-Type-Options":"nosniff","Cache-Control":"private, no-store",
++  }});
++}
+diff --git a/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx b/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
+index 6b0ebb34e060dad1d65b88b80135feef12babda5..6b45cce26bae04ac6712117159b0d257aa11ff5b 100644
+--- a/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
++++ b/src/app/(dashboard)/purchases/suppliers/[id]/page.tsx
+@@ -1,22 +1,69 @@
+ import { notFound } from "next/navigation";
++import { Building2,PackageCheck } from "lucide-react";
+ import Link from "@/components/ui/feature-link";
+-import { readPurchases,readSuppliers } from "@/lib/inventory/purchases";
++import { requireStaff } from "@/lib/auth/access";
++import { readSupplierProfile,readPreferredMedicines,readSupplierTotals,readSupplierItems,supplierShareUrl } from "@/lib/inventory/suppliers";
+ import { formatCurrency,formatDateTime } from "@/lib/utils";
++import { Button } from "@/components/ui/button";
++import { SearchInput } from "@/components/ui/search-input";
+ import { requireInventoryProject,pageOffset } from "../../../inventory/_ledger/page-data";
+-import { ActionLink,Header,LedgerTable } from "../../../inventory/_ledger/ui";
+-import { PurchaseStatus } from "../../purchase-controls";
++import { ActionLink,LedgerTable,panelStyle } from "../../../inventory/_ledger/ui";
++import { ExportButtons } from "../../../reports/report-controls";
++import { SupplierSharing } from "../supplier-editor";
+ 
+-export default async function Page({params,searchParams}:{params:Promise<{id:string}>;searchParams:Promise<{page?:string}>}){
+-  const {id}=await params;await requireInventoryProject(id);
+-  const offset=pageOffset((await searchParams).page);
+-  const [[supplier],purchases]=await Promise.all([readSuppliers(id),readPurchases(null,"","","",id,offset)]);
++export default async function Page({params,searchParams}:{params:Promise<{id:string}>;searchParams:Promise<{page?:string;q?:string}>}){
++  await requireStaff();const {id}=await params;await requireInventoryProject(id);
++  const search=await searchParams,offset=pageOffset(search.page);
++  const q=typeof search.q==="string"?search.q.trim().slice(0,160):"";
++  const [supplier,totals,rows,preferred]=await Promise.all([readSupplierProfile(id),readSupplierTotals(id),readSupplierItems(id,q,51,offset),readPreferredMedicines(id)]);
+   if(!supplier)notFound();
+-  return <main className="space-y-5"><Header title={supplier.name} description={`${supplier.purchases} posted purchases · ${supplier.units} units originally received`}
+-    actions={<ActionLink href="/purchases/suppliers">Back to suppliers</ActionLink>}/>
+-    <LedgerTable title="Supplier purchase history" columns={["Purchase","Warehouse","Received","Units originally received","Gross","Credits","Balance","Status"]}
+-      rows={purchases.slice(0,50).map(p=>[<Link key="purchase" className="font-semibold text-primary hover:underline" href={`/purchases/all/${p.id}`}>{p.reference}</Link>,
+-        p.warehouse,formatDateTime(p.posted_at),p.units,formatCurrency(p.total,p.currency),formatCurrency(p.credit,p.currency),formatCurrency(p.balance,p.currency),<PurchaseStatus key="status" value={p.status}/>])}/>
+-    <div className="flex gap-2">{offset>0&&<ActionLink href={`?page=${offset/50}`}>Previous</ActionLink>}
+-      {purchases.length>50&&<ActionLink href={`?page=${offset/50+2}`}>Next</ActionLink>}</div>
++  const filter=new URLSearchParams({q}),exports=new URLSearchParams({id,q});
++  const url=supplierShareUrl(supplier.share_token,supplier.share_expires_at);
++  return <main className="space-y-5">
++    <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border bg-gradient-to-br from-primary/15 via-card to-card p-5">
++      <div className="flex min-w-0 items-center gap-4">
++        <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-primary/15 text-primary"><Building2/></span>
++        <div className="min-w-0"><p className="text-sm text-muted-foreground">Supplier profile</p><h1 className="break-words text-2xl font-bold">{supplier.name}</h1></div>
++      </div>
++      <div className="flex flex-wrap gap-2"><ActionLink href="/purchases/suppliers">Directory</ActionLink><ActionLink primary href={`/purchases/suppliers/${id}/edit`}>Edit profile</ActionLink></div>
++    </header>
++    <section className={panelStyle}>
++      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Contact and license</h2>
++        <ExportButtons path="/purchases/suppliers/export" query={new URLSearchParams({id,section:"profile"}).toString()}/></div>
++      <dl className="grid gap-4 text-sm sm:grid-cols-2 xl:grid-cols-3">
++        {[[ "Contact",supplier.contact_name],["Phone",supplier.phone],["Email",supplier.email],["Address",supplier.address],
++          ["Drug license",supplier.drug_license],["License expiry",supplier.license_expires_on],["Tax registration",supplier.tax_number],["Internal notes",supplier.notes]].map(([label,value])=>
++          <div key={label} className="min-w-0"><dt className="text-muted-foreground">{label}</dt><dd className="whitespace-pre-wrap break-words">{value||"—"}</dd></div>)}
++      </dl>
++      {supplier.license_filename&&<Button asChild variant="outline"><a href={`/purchases/suppliers/${id}/license`} download>Download license PDF</a></Button>}
++    </section>
++    {totals.map(t=><section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label={`Supplier totals in ${t.currency}`} key={t.currency}>
++      {[[ "Receipts · original units",`${t.receipts} · ${t.units}`],["Net purchases",formatCurrency(t.net,t.currency)],
++        ["Payable",formatCurrency(t.payable,t.currency)],["Refund outstanding",formatCurrency(t.refund_due,t.currency)]].map(([label,value])=>
++        <div className="flex items-center gap-3 rounded-xl border bg-card p-4" key={label}>
++          <PackageCheck className="size-5 shrink-0 text-primary"/><div><p className="text-sm text-muted-foreground">{label}</p><p className="font-semibold tabular-nums">{value}</p></div>
++        </div>)}
++    </section>)}
++    <section className="space-y-3">
++      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Supply history by lot</h2>
++        <ExportButtons path="/purchases/suppliers/export" query={exports.toString()}/></div>
++      <form className="flex flex-wrap gap-2 rounded-xl border bg-card p-3">
++        <SearchInput name="q" maxLength={160} defaultValue={q} aria-label="Search incoming lots" placeholder="Search medicine, lot, SKU or receipt" className="min-w-0 flex-1 basis-48"/>
++        <Button variant="outline">Search</Button>
++      </form>
++      <LedgerTable title="Supply history" columns={["Receipt","Posted","Medicine","SKU","Lot","Expiry","Originally received"]}
++        rows={rows.slice(0,50).map((r,index)=>[<Link key={index} className="font-medium text-primary hover:underline" href={`/purchases/all/${r.receipt}`}>{r.reference}</Link>,
++          formatDateTime(r.posted_at),r.name,r.sku,r.lot||"—",r.expiry||"—",r.units])}/>
++      <nav className="flex gap-2" aria-label="Supply history pages">{offset>0&&<ActionLink href={`?${filter}&page=${offset/50}`}>Previous</ActionLink>}
++        {rows.length>50&&<ActionLink href={`?${filter}&page=${offset/50+2}`}>Next</ActionLink>}</nav>
++    </section>
++    <section className="space-y-3">
++      <h2 className="text-lg font-semibold">Preferred supplier for</h2>
++      {preferred.length>50&&<p className="text-sm text-muted-foreground">Showing the first 50. Use the medicine catalog supplier filter for the full list.</p>}
++      <LedgerTable title="Linked medicines" columns={["Medicine","SKU"]} rows={preferred.slice(0,50).map(m=>[
++        <Link key={m.id} href={`/inventory/medicines/${m.id}`} className="font-semibold text-primary hover:underline">{m.name}</Link>,m.sku,
++      ])}/>
++    </section>
++    <SupplierSharing id={id} url={url} expiry={supplier.share_expires_at?formatDateTime(supplier.share_expires_at):""} disabled={process.env.PHARMADEV_LOCAL_POSTGRES==="1"}/>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/suppliers/actions.ts b/src/app/(dashboard)/purchases/suppliers/actions.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a27ad9329b96e386a4069187e36cf20b313e6575
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/suppliers/actions.ts
+@@ -0,0 +1,73 @@
++"use server";
++
++import { randomBytes,randomUUID } from "node:crypto";
++import { revalidatePath } from "next/cache";
++import { z } from "zod";
++import { requireStaff } from "@/lib/auth/access";
++import { developmentConnection } from "@/lib/db/development";
++import { deliveryAccess } from "@/lib/inventory/delivery-directory";
++import { supplierShareUrl,supplierTokenHash } from "@/lib/inventory/suppliers";
++import { sealStatementToken } from "@/lib/reporting/statement-token";
++
++const short=(max:number)=>z.string().trim().max(max);
++const profile=z.object({
++  name:short(160).min(2),contact_name:short(160),phone:short(40),email:z.union([z.literal(""),z.email().max(160)]),
++  address:short(400),drug_license:short(120),license_expires_on:z.union([z.literal(""),z.iso.date()]),
++  tax_number:short(120),notes:short(1000),version:z.string().regex(/^\d{1,19}$/).optional(),
++});
++
++export async function saveSupplier(id:string|null,form:FormData){
++  await requireStaff();
++  const parsed=profile.safeParse(Object.fromEntries(form));
++  if(!parsed.success||(id&&(!z.uuid().safeParse(id).success||!parsed.data.version)))return {error:"Check the required fields and contact details."};
++  const data=parsed.data,file=form.get("license_pdf");
++  const remove=form.get("remove_license")==="on";
++  let contents:string|null=null;
++  let filename:string|null=null;
++  if(file instanceof File&&file.size){
++    const signature=await file.slice(0,5).text();
++    if(file.type!=="application/pdf"||file.size>4*1024*1024||signature!=="%PDF-")return {error:"Choose a valid PDF up to 4 MB."};
++    contents=Buffer.from(await file.arrayBuffer()).toString("base64");
++    filename=file.name.replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,100);
++  }
++  if((contents||data.license_expires_on)&&!data.drug_license)return {error:"Enter the drug license number."};
++  if(!await deliveryAccess("/purchases/suppliers"))return {error:"Supplier access is unavailable."};
++  const {sql,distributor}=developmentConnection(),key=id??randomUUID();
++  try{
++    const [row]=id?await sql`UPDATE suppliers s SET name=${data.name},contact_name=${data.contact_name},phone=${data.phone},email=${data.email},
++      address=${data.address},drug_license=${data.drug_license},license_expires_on=${data.license_expires_on||null}::date,
++      tax_number=${data.tax_number},notes=${data.notes},profile_version=s.profile_version+1,
++      license_pdf=CASE WHEN ${contents}::text IS NOT NULL THEN decode(${contents},'base64') WHEN ${remove} THEN NULL ELSE s.license_pdf END,
++      license_filename=CASE WHEN ${contents}::text IS NOT NULL THEN ${filename} WHEN ${remove} THEN NULL ELSE s.license_filename END
++      FROM distributors d WHERE d.id=s.distributor_id AND d.code=${distributor} AND s.id=${key}
++        AND s.profile_version=${data.version}::bigint AND (${data.drug_license}<>'' OR s.license_pdf IS NULL OR ${remove}) RETURNING s.id`
++      :await sql`INSERT INTO suppliers(id,distributor_id,name,contact_name,phone,email,address,drug_license,license_expires_on,tax_number,notes,license_pdf,license_filename)
++        SELECT ${key},d.id,${data.name},${data.contact_name},${data.phone},${data.email},${data.address},${data.drug_license},${data.license_expires_on||null}::date,
++          ${data.tax_number},${data.notes},decode(${contents},'base64'),${filename} FROM distributors d WHERE d.code=${distributor} RETURNING id`;
++    if(!row)return {error:"Reload the supplier before saving. Remove the stored PDF if clearing its license number."};
++    revalidatePath("/purchases/suppliers","layout");
++    revalidatePath("/inventory/medicines","layout");
++    return {id:key};
++  }catch(error){
++    return {error:error&&typeof error==="object"&&"code" in error&&error.code==="23505"?"This supplier name already exists.":"Could not save the supplier."};
++  }
++}
++
++export async function changeSupplierLink(id:string,days:number){
++  await requireStaff();
++  if(!z.uuid().safeParse(id).success||!Number.isInteger(days)||days<0||days>90)return {error:"Choose an expiry between 1 and 90 days."};
++  if(!await deliveryAccess("/purchases/suppliers"))return {error:"Supplier access is unavailable."};
++  if(process.env.PHARMADEV_LOCAL_POSTGRES==="1")return {error:"Create or revoke public links in the hosted workspace."};
++  const token=days?randomBytes(32).toString("base64url"):null;
++  const sealed=token?sealStatementToken(token):null;
++  if(days&&!supplierShareUrl(sealed,new Date(Date.now()+86400000).toISOString()))return {error:"Configure APP_PUBLIC_URL to share supplier history."};
++  const {sql,distributor}=developmentConnection();
++  try{
++    const [row]=await sql`UPDATE suppliers s SET share_hash=${token?supplierTokenHash(token):null},share_token=${sealed},
++      share_expires_at=CASE WHEN ${days}>0 THEN now()+make_interval(days=>${days}::int) END
++      FROM distributors d WHERE d.id=s.distributor_id AND d.code=${distributor} AND s.id=${id} RETURNING s.id`;
++    if(!row)return {error:"Supplier is unavailable."};
++    revalidatePath(`/purchases/suppliers/${id}`);
++    return {success:true};
++  }catch{return {error:"Could not update the supplier link."};}
++}
+diff --git a/src/app/(dashboard)/purchases/suppliers/export/route.ts b/src/app/(dashboard)/purchases/suppliers/export/route.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..11615c4700a8aa7ef5ffabd0b9febf8690bbf115
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/suppliers/export/route.ts
+@@ -0,0 +1,37 @@
++import { z } from "zod";
++import { requireStaff } from "@/lib/auth/access";
++import { deliveryAccess } from "@/lib/inventory/delivery-directory";
++import { readSupplierDirectory,readSupplierItems,readSupplierProfile,supplierShareUrl } from "@/lib/inventory/suppliers";
++import { reportDownload } from "@/lib/reporting/download";
++import { formatDateTime } from "@/lib/utils";
++
++export async function GET(request:Request){
++  await requireStaff();
++  if(!await deliveryAccess("/purchases/suppliers"))return new Response(null,{status:404});
++  const params=new URL(request.url).searchParams,format=params.get("format"),id=params.get("id"),q=params.get("q")?.slice(0,160).trim()??"";
++  if(format!=="pdf"&&format!=="xlsx")return new Response("Choose PDF or Excel.",{status:400});
++  if(!id){
++    const rows=await readSupplierDirectory(q,5001);
++    if(rows.length>5000)return new Response("Filter to 5,000 suppliers or fewer.",{status:422});
++    return reportDownload(format,"supplier-directory","Suppliers","PharmaDev · Supplier directory",{
++      columns:["Supplier","Contact","Email","Phone","Drug license","License expiry","Linked medicines","Receipts"],
++      rows:rows.map(r=>[r.name,r.contact_name,r.email,r.phone,r.drug_license,r.license_expires_on,r.linked,r.purchases]),
++    });
++  }
++  if(!z.uuid().safeParse(id).success)return new Response(null,{status:404});
++  const supplier=await readSupplierProfile(id);
++  if(!supplier)return new Response(null,{status:404});
++  const url=supplierShareUrl(supplier.share_token,supplier.share_expires_at)??undefined;
++  const caption=supplier.name+(url&&supplier.share_expires_at?` · Link expires ${formatDateTime(supplier.share_expires_at)}`:"");
++  const profile=params.get("section")==="profile";
++  const rows=profile?[]:await readSupplierItems(id,q,5001);
++  if(rows.length>5000)return new Response("Filter to 5,000 lot records or fewer.",{status:422});
++  return reportDownload(format,profile?"supplier-profile":"supplier-supply-history",profile?"Supplier profile":"Supplier supply history",caption,profile?{
++    columns:["Field","Value"],
++    rows:[["Supplier",supplier.name],["Contact",supplier.contact_name],["Email",supplier.email],["Phone",supplier.phone],["Address",supplier.address],
++      ["Drug license",supplier.drug_license],["License expiry",supplier.license_expires_on],["Tax registration",supplier.tax_number]],
++  }:{
++    columns:["Receipt","Posted","Medicine","SKU","Lot","Expiry","Originally received"],
++    rows:rows.map(r=>[r.reference,formatDateTime(r.posted_at),r.name,r.sku,r.lot,r.expiry,r.units]),
++  },[],false,"a4",url);
++}
+diff --git a/src/app/(dashboard)/purchases/suppliers/new/page.tsx b/src/app/(dashboard)/purchases/suppliers/new/page.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..81ff438da56e0f9eb1e6c5f365ca4ad2594629fe
+--- /dev/null
++++ b/src/app/(dashboard)/purchases/suppliers/new/page.tsx
+@@ -0,0 +1,11 @@
++import { requireStaff } from "@/lib/auth/access";
++import { requireInventoryProject } from "../../../inventory/_ledger/page-data";
++import { ActionLink,Header } from "../../../inventory/_ledger/ui";
++import { SupplierEditor } from "../supplier-editor";
++export default async function NewSupplier(){
++  await requireStaff();await requireInventoryProject();
++  return <main className="mx-auto max-w-4xl space-y-5">
++    <Header title="Add supplier" actions={<ActionLink href="/purchases/suppliers">Suppliers</ActionLink>}/>
++    <SupplierEditor/>
++  </main>;
++}
+diff --git a/src/app/(dashboard)/purchases/suppliers/page.tsx b/src/app/(dashboard)/purchases/suppliers/page.tsx
+index 0a65a4e9955820e72af2f04aa1b16752553472f0..4625d8418cde541e771a0c481cea4d61495482bc 100644
+--- a/src/app/(dashboard)/purchases/suppliers/page.tsx
++++ b/src/app/(dashboard)/purchases/suppliers/page.tsx
+@@ -1,18 +1,30 @@
+-import { readSuppliers } from "@/lib/inventory/purchases";
++import { requireStaff } from "@/lib/auth/access";
++import { readSupplierDirectory } from "@/lib/inventory/suppliers";
+ import Link from "@/components/ui/feature-link";
+ import { SearchInput } from "@/components/ui/search-input";
+ import { Button } from "@/components/ui/button";
+-import { requireInventoryProject } from "../../inventory/_ledger/page-data";
+-import { Header,LedgerTable } from "../../inventory/_ledger/ui";
+-import { SupplierEditor } from "./supplier-editor";
++import { requireInventoryProject,pageOffset } from "../../inventory/_ledger/page-data";
++import { ActionLink,Header,LedgerTable } from "../../inventory/_ledger/ui";
++import { ExportButtons } from "../../reports/report-controls";
++import { PurchaseActions } from "../purchase-controls";
+ 
+-export default async function Page({searchParams}:{searchParams:Promise<{q?:string}>}){
+-  await requireInventoryProject();const q=(await searchParams).q?.slice(0,160)??"",suppliers=await readSuppliers(null,q);
+-  return <main className="space-y-5"><Header title="Suppliers" description="Find registered suppliers and review their purchase records."/>
+-    <div className="grid gap-3 lg:grid-cols-2"><form className="flex items-end gap-3 rounded-xl border bg-card p-4">
+-      <SearchInput name="q" defaultValue={q} placeholder="Find a supplier"/><Button>Search</Button>
+-    </form><SupplierEditor/></div>
+-    <LedgerTable title="Suppliers" columns={["Supplier","Posted purchases","Units originally received"]}
+-      rows={suppliers.map(s=>[<Link key="supplier" className="font-semibold text-primary hover:underline" href={`/purchases/suppliers/${s.id}`}>{s.name}</Link>,s.purchases,s.units])}/>
++export default async function Page({searchParams}:{searchParams:Promise<{q?:string;page?:string}>}){
++  await requireStaff();await requireInventoryProject();
++  const search=await searchParams,offset=pageOffset(search.page);
++  const q=typeof search.q==="string"?search.q.trim().slice(0,160):"";
++  const suppliers=await readSupplierDirectory(q,51,offset);
++  const filter=new URLSearchParams({q});
++  return <main className="space-y-5">
++    <Header title="Suppliers" actions={<><ExportButtons path="/purchases/suppliers/export" query={filter.toString()}/><ActionLink href="/purchases/suppliers/new" primary>Add supplier</ActionLink></>}/>
++    <form className="flex flex-wrap gap-3 rounded-xl border bg-card p-4">
++      <SearchInput className="min-w-0 flex-1 basis-48" aria-label="Search suppliers" name="q" defaultValue={q} maxLength={160} placeholder="Search supplier, contact or license"/>
++      <Button>Search</Button>
++    </form>
++    <LedgerTable title="Supplier directory" columns={["Supplier","Contact","Phone","Drug license","Linked medicines","Receipts","Actions"]}
++      rows={suppliers.slice(0,50).map(s=>[<Link key="supplier" className="font-semibold text-primary hover:underline" href={`/purchases/suppliers/${s.id}`}>{s.name}</Link>,
++        s.contact_name||s.email||"—",s.phone||"—",s.drug_license||"—",s.linked,s.purchases,
++        <PurchaseActions key="actions" href={`/purchases/suppliers/${s.id}`} edit={`/purchases/suppliers/${s.id}/edit`} editLabel="Edit supplier"/>])}/>
++    <nav className="flex gap-2" aria-label="Supplier pages">{offset>0&&<ActionLink href={`?${filter}&page=${offset/50}`}>Previous</ActionLink>}
++      {suppliers.length>50&&<ActionLink href={`?${filter}&page=${offset/50+2}`}>Next</ActionLink>}</nav>
+   </main>;
+ }
+diff --git a/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx b/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
+index 38bde89b7ec5493702f8a656ac1073ac27205899..a388a5dbb3e33df1abb56cd99489a31f0b5ac90d 100644
+--- a/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
++++ b/src/app/(dashboard)/purchases/suppliers/supplier-editor.tsx
+@@ -1,18 +1,73 @@
+ "use client";
+ import { useRouter } from "next/navigation";
+-import { toast } from "sonner";
+-import { useTransition } from "react";
++import { useState,useTransition } from "react";
+ import { Button } from "@/components/ui/button";
+-import { Input } from "@/components/ui/input";
+-import { addPurchaseSupplier } from "../actions";
++import { ReportDatePicker } from "@/components/ui/report-date-picker";
++import type { SupplierProfile } from "@/lib/inventory/suppliers";
++import { Field,inputStyle,panelStyle } from "../../inventory/_ledger/ui";
++import { saveSupplier,changeSupplierLink } from "./actions";
+ 
+-export function SupplierEditor(){
+-  const router=useRouter(),[pending,start]=useTransition();
+-  return <form className="space-y-2 rounded-xl border bg-card p-4" onSubmit={event=>{
+-    event.preventDefault();const form=event.currentTarget,value=new FormData(form).get("name");
+-    start(async()=>{const result=await addPurchaseSupplier(value);if(result.error){toast.error(result.error);return;}toast.success("Supplier saved");form.reset();router.refresh();});
++export function SupplierEditor({supplier}:{supplier?:SupplierProfile}){
++  const router=useRouter(),[pending,start]=useTransition(),[error,setError]=useState("");
++  const fields=[
++    {key:"name",title:"Supplier name",max:160,required:true,type:"text"},
++    {key:"contact_name",title:"Contact person",max:160,type:"text"},
++    {key:"phone",title:"Phone",max:40,type:"tel"},
++    {key:"email",title:"Email",max:160,type:"email"},
++    {key:"tax_number",title:"Tax registration number",max:120,type:"text"},
++    {key:"drug_license",title:"Drug license number",max:120,type:"text"},
++  ] as const;
++  return <form className={panelStyle} onSubmit={event=>{
++    event.preventDefault();setError("");const values=new FormData(event.currentTarget);
++    start(async()=>{try{
++      const result=await saveSupplier(supplier?.id??null,values);
++      if(result.error)setError(result.error);
++      else{router.push(`/purchases/suppliers/${result.id}`);router.refresh();}
++    }catch{setError("Could not save the supplier.");}});
+   }}>
+-    <label htmlFor="supplier-name" className="block text-sm font-semibold">Register a supplier</label>
+-    <div className="flex gap-3"><Input id="supplier-name" name="name" placeholder="Supplier name" required minLength={2} maxLength={160}/><Button disabled={pending}>Save</Button></div>
++    <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
++      {supplier&&<input type="hidden" name="version" value={supplier.version}/>}
++      {fields.map(f=><Field key={f.key} label={f.title}><input className={inputStyle} name={f.key} type={f.type}
++        maxLength={f.max} required={"required" in f} defaultValue={supplier?.[f.key]}/></Field>)}
++      <div className="space-y-1.5"><p className="text-sm font-medium">License expiry</p>
++        <ReportDatePicker name="license_expires_on" label="License expiry" optional initial={supplier?.license_expires_on??""}/></div>
++      <Field label="Drug license PDF" hint="Optional · up to 4 MB · visible only in the workspace">
++        <input name="license_pdf" type="file" accept=".pdf,application/pdf" className={`${inputStyle} py-2`}/>
++      </Field>
++      {supplier?.license_filename&&<label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" name="remove_license"/>Remove stored PDF</label>}
++      <Field label="Address"><textarea name="address" rows={3} maxLength={400} defaultValue={supplier?.address}
++        className={`${inputStyle} h-auto py-2`}/></Field>
++      <Field label="Internal notes"><textarea name="notes" rows={3} maxLength={1000} defaultValue={supplier?.notes}
++        className={`${inputStyle} h-auto py-2`}/></Field>
++    </fieldset>
++    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
++    <Button disabled={pending}>{pending?"Saving…":"Save supplier"}</Button>
+   </form>;
+ }
++
++export function SupplierSharing({id,url,expiry,disabled}:{id:string;url:string|null;expiry:string;disabled:boolean}){
++  const router=useRouter(),[days,setDays]=useState("30"),[pending,start]=useTransition(),[message,setMessage]=useState("");
++  function change(value:number){
++    setMessage("");
++    start(async()=>{try{
++      const result=await changeSupplierLink(id,value);
++      if(result.error)setMessage(result.error);else router.refresh();
++    }catch{setMessage("Could not update the link.");}});
++  }
++  return <section className={panelStyle}>
++    <div><h2 className="font-semibold">Read-only supply history</h2>
++      <p className="text-sm text-muted-foreground">Anyone with the link can view received medicines, lots and quantities. Replacing a link invalidates its previous QR code.</p></div>
++    {url&&<div className="flex flex-wrap items-center gap-2">
++      <input aria-label="Public supplier link" value={url} readOnly className={`${inputStyle} flex-1 basis-48`} onFocus={event=>event.currentTarget.select()}/>
++      <Button type="button" variant="outline" onClick={()=>void navigator.clipboard.writeText(url).then(()=>setMessage("Copied.")).catch(()=>setMessage("Select and copy the URL directly."))}>Copy</Button>
++      <span className="text-sm text-muted-foreground">Expires {expiry}</span>
++    </div>}
++    {!disabled&&<div className="flex flex-wrap items-end gap-2">
++      <Field label="Expiry in days"><input type="number" className={`${inputStyle} w-28`} value={days} min={1} max={90} onChange={e=>setDays(e.target.value)}/></Field>
++      <Button disabled={pending||!Number.isInteger(Number(days))||Number(days)<1||Number(days)>90} onClick={()=>change(Number(days))}>{url?"Replace link":"Create link"}</Button>
++      {url&&<Button variant="outline" disabled={pending} onClick={()=>change(0)}>Revoke link</Button>}
++    </div>}
++    {disabled&&<p className="text-sm text-muted-foreground">Manage public links in the hosted workspace.</p>}
++    {message&&<p role="status" className="text-sm">{message}</p>}
++  </section>;
++}
+diff --git a/src/app/(dashboard)/sales/credit-document-data.ts b/src/app/(dashboard)/sales/credit-document-data.ts
+index ea77b59be6f4cb21ab60c880cbca751150bc9c53..45a420c3904066581a0ccf4049d82f07bcb8b840 100644
+--- a/src/app/(dashboard)/sales/credit-document-data.ts
++++ b/src/app/(dashboard)/sales/credit-document-data.ts
+@@ -16,6 +16,6 @@ export async function creditDocumentData(id:string){
+   const data={...original,shareUrl:documentShareUrl("credit",id),documentLabel:"Credit note",originalReference:sale.reference,documentNote:refund.reason,appliedCredit:invoiceAmount(credit-invoiceUnits(refund.payout)),reference:refund.reference,date:refund.posted_at,
+     status:"Credit issued",issuer:refund.issuer,saleState:undefined,payment:refund.method,paid:"0",balance:"0",change:"0",refunded:refund.payout,
+     subtotal:invoiceAmount(gross),discount:invoiceDiscount(gross,refund.net),net:refund.net,tax:refund.tax,total:invoiceAmount(credit),
+-    lines:lines.map(line=>({name:line.name,lot:line.lot??"",quantity:line.quantity,unitPrice:line.unit_price,amount:line.net,expiry:original.lines.find(item=>item.layerId===line.layer_id)?.expiry,discount:invoiceDiscount(lineGross(line.unit_price,line.quantity),line.net)}))};
++    lines:lines.map(line=>({name:line.name,lot:line.lot??"",quantity:line.quantity,unitPrice:line.unit_price,amount:line.net,expiry:original.lines.find(item=>item.layerId===line.layer_id)?.expiry,supplier:original.lines.find(item=>item.layerId===line.layer_id)?.supplier,discount:invoiceDiscount(lineGross(line.unit_price,line.quantity),line.net)}))};
+   return {refund,data,total:Number(data.total)};
+ }
+diff --git a/src/app/(dashboard)/sales/invoice-content.tsx b/src/app/(dashboard)/sales/invoice-content.tsx
+index 80bf1fe74e6052eba29138b41faa5dc4fcbac105..be9619343a44b82b2c0dcbf5668861c5fa296359 100644
+--- a/src/app/(dashboard)/sales/invoice-content.tsx
++++ b/src/app/(dashboard)/sales/invoice-content.tsx
+@@ -27,7 +27,7 @@ export function InvoiceContent({data,showShare=true,legacy=false}: {data:Invoice
+     <table data-paper-table className={styles.items}>
+       <thead><tr><th>Medicine / item</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
+       <tbody>{data.lines.map((line,index)=><tr key={index}>
+-        <td>{line.name}{line.lot&&<small>Lot {line.lot}</small>}</td>
++        <td>{line.name}{line.supplier&&<small>Supplier: {line.supplier}</small>}{line.lot&&<small>Lot {line.lot}</small>}</td>
+         <td>{line.quantity}</td><td>{money(line.unitPrice)}</td><td>{money(line.amount)}</td>
+       </tr>)}</tbody>
+     </table>
+diff --git a/src/app/(dashboard)/sales/invoice-data.ts b/src/app/(dashboard)/sales/invoice-data.ts
+index 7a09f9c97093eb7e2c3bd74bf084c4094f6cb563..28587a5deaba50daf5c8d78020a35167286844b4 100644
+--- a/src/app/(dashboard)/sales/invoice-data.ts
++++ b/src/app/(dashboard)/sales/invoice-data.ts
+@@ -6,12 +6,13 @@ import type { InventoryDocument, SaleQuote } from "@/lib/inventory/ledger-types"
+ import { invoiceAmount,invoiceDiscount,lineGross } from "@/lib/inventory/invoice-arithmetic";
+ import { readInvoiceSettings } from "@/lib/inventory/sales";
+ 
+-type Snapshot={issuer?:string;customer?:{id?:string;phone?:string;address?:string;license?:string}|null;expiries?:Record<string,string|null>};
++type Snapshot={issuer?:string;customer?:{id?:string;phone?:string;address?:string;license?:string}|null;expiries?:Record<string,string|null>;suppliers?:Record<string,string>};
+ 
+ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
+   const {sql,distributor}=developmentConnection();
+   const [row]=await sql`
+-    SELECT n.sales_snapshot::text AS snapshot,n.delivery_snapshot->>'address' AS original_address,
++    SELECT n.sales_snapshot::text AS snapshot,
++      (CASE WHEN n.sales_snapshot ? 'suppliers' THEN n.sales_snapshot->'suppliers' ELSE sale_line_supplier_names(n.distributor_id,n.sale_id) END)::text AS suppliers,n.delivery_snapshot->>'address' AS original_address,
+       c.customer_code,a.paid::text AS recorded_payments,r.rider_name,r.rider_phone
+     FROM sale_invoice_numbers n JOIN distributors d ON d.id=n.distributor_id
+     JOIN inventory_documents i ON (i.distributor_id,i.id)=(n.distributor_id,n.sale_id)
+@@ -21,8 +22,9 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
+     WHERE d.code=${distributor} AND n.sale_id=${sale.id}`;
+   const snapshot:Snapshot|null=row?.snapshot?JSON.parse(row.snapshot):null;
+   const settings=sale.invoice_appearance?{...invoiceDefaults,...JSON.parse(sale.invoice_appearance)}:await readInvoiceSettings();
++  const suppliers:Record<string,string>=row?.suppliers?JSON.parse(row.suppliers):{};
+   const lines=(JSON.parse(sale.sale_lines??"[]") as SaleQuote["lines"]).map(line=>({
+-    name:line.name,lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
++    name:line.name,supplier:suppliers[line.layerId],lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
+     layerId:line.layerId,expiry:snapshot?.expiries?.[line.layerId],
+     discount:invoiceDiscount(lineGross(line.unitPrice,line.quantity),line.revenue),
+   }));
+diff --git a/src/app/(dashboard)/sales/invoice-pdf.ts b/src/app/(dashboard)/sales/invoice-pdf.ts
+index 5b5322570a4be4976a8f1e679b076fdc16fd6d9c..d9c7bddab56c660096a280bfef6d5a4ba9a961ba 100644
+--- a/src/app/(dashboard)/sales/invoice-pdf.ts
++++ b/src/app/(dashboard)/sales/invoice-pdf.ts
+@@ -41,7 +41,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+     ...(data.originalReference?[]:[["Balance due",money(data.balance)] as [string,string]]),
+   ];
+   const receiptLength=Math.min(297,Math.max(80,70+(qr?38:0)+totals.length*step+
+-    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
++    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+(line.supplier?8+Math.floor(line.supplier.length/14)*step:0)+Math.floor(line.name.length/(width===58?21:32))*step,0)+
+     [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
+   const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
+   doc.setProperties({title:data.reference,author:settings.merchant,subject:receipt?"Goods receipt":purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
+@@ -123,13 +123,14 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
+     font(size,true);
+     const names=lines(line.name,usable-(modern?71:21));
+     const lot=line.lot?lines(`Lot ${line.lot}`,usable-(modern?71:21)):[];
+-    const height=(names.length+lot.length+(modern?0:1))*step+2;
++    const supplier=line.supplier?lines(`Supplier: ${line.supplier}`,Math.max(12,usable-(modern?71:21))):[];
++    const height=(names.length+lot.length+supplier.length+(modern?0:1))*step+2;
+     if(y+height>=doc.internal.pageSize.getHeight()-margin){fit(height);tableHeader();}
+     if(modern&&index%2===0)doc.setFillColor(surface).rect(margin,y-3.7,usable,height,"F");
+     font(size,true);text(money(line.amount),right-(modern?3:0),"right");
+     if(modern){font(size);text(String(line.quantity),right-58,"right");text(money(line.unitPrice),right-32,"right");}
+     for(const value of names){font(size,true);text(value,margin+(modern?3:0));y+=step;}
+-    for(const value of lot){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
++    for(const value of [...lot,...supplier]){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
+     if(!modern){font();text(`${line.quantity} x ${money(line.unitPrice)}`);y+=step;}
+     y+=2;
+   }
+diff --git a/src/app/(dashboard)/sales/pos/page.tsx b/src/app/(dashboard)/sales/pos/page.tsx
+index 69e6dc8e7a97e7555a36b1f81eedc2aa3cdb4bef..cd38c773796264ffd9470e7d8a2e1dfa7f859301 100644
+--- a/src/app/(dashboard)/sales/pos/page.tsx
++++ b/src/app/(dashboard)/sales/pos/page.tsx
+@@ -1,3 +1,4 @@
++import { localPostgresEnabled } from "@/lib/db/local-postgres";
+ import { requireWorkspace } from "@/lib/auth/access";
+ import { readCustomerDirectory } from "@/lib/inventory/shop";
+ import { readProjectSettings } from "@/lib/features/settings";
+@@ -15,7 +16,7 @@ export default async function POSPage() {
+   const customerAccess=!!project&&routeFeatureState("/customers/all",project.policies)==="available";
+   const [medicines, stock, directory] = await Promise.all([readCurrentMedicines(), workspaceConfigured()
+     ? readWarehouseStock() : {warehouses:[],quantities:[]},customerAccess?readCustomerDirectory():{customers:[],groups:[]}]);
+-  return <POSClient customers={directory.customers} groups={directory.groups} canCreateCustomer={customerAccess} canSavePrice={!seller} warehouses={stock.warehouses} quantities={stock.quantities}
++  return <POSClient customers={directory.customers} groups={directory.groups} canCreateCustomer={customerAccess&&!localPostgresEnabled()} canSavePrice={!seller&&!localPostgresEnabled()} offlineCheckout={localPostgresEnabled()} warehouses={stock.warehouses} quantities={stock.quantities}
+     products={medicines.filter(m => m.status==="active").map(m=>({
+       id:m.id,name:m.name,sku:m.sku,formula:m.formula??"",barcode:m.barcode??"",price:Number(m.selling_price),
+       stock:0,recorded:false,batch:"Allocated at checkout",category:m.category,unit:m.base_unit,
+diff --git a/src/app/(dashboard)/sales/pos/pos-client.tsx b/src/app/(dashboard)/sales/pos/pos-client.tsx
+index ff8f44e1cbaaeb5be25e44f36f74c703a7322ff3..b9f7f732365653856549be6cbfa8d95259f15938 100644
+--- a/src/app/(dashboard)/sales/pos/pos-client.tsx
++++ b/src/app/(dashboard)/sales/pos/pos-client.tsx
+@@ -64,8 +64,8 @@ const categoryColors: Record<string, string> = {
+   Vitamins: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+ };
+ 
+-export default function POSClient({ products, warehouses, quantities,customers,groups,canCreateCustomer,canSavePrice }: {
+-  customers:POSCustomer[];groups:CustomerGroup[];canCreateCustomer:boolean;canSavePrice:boolean;
++export default function POSClient({ products, warehouses, quantities,customers,groups,canCreateCustomer,canSavePrice,offlineCheckout=false }: {
++  customers:POSCustomer[];groups:CustomerGroup[];canCreateCustomer:boolean;canSavePrice:boolean;offlineCheckout?:boolean;
+   products: (PosMedicine & { threshold: number })[];
+   warehouses: { id: string; name: string }[];
+   quantities: { medicine_id: string; warehouse_id: string; quantity: number }[];
+@@ -531,7 +531,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+                 placeholder="Add an internal note about this sale" className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm"/>
+               <span className="text-xs font-normal text-muted-foreground">Optional · {walkInNote.length}/500</span>
+             </label>}
+-            {customer && access("/customers/all")==="available" && <OutstandingBalances key={customer.id} customerId={customer.id}/>}
++            {!offlineCheckout&&customer && access("/customers/all")==="available" && <OutstandingBalances key={customer.id} customerId={customer.id}/>}
+           </div>
+         </div>
+ 
+@@ -641,7 +641,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+             <div className="flex justify-between border-t pt-2 font-bold"><dt>Total</dt><dd>{formatCurrency(grandTotal)}</dd></div>
+           </dl>
+           <div className="grid grid-cols-3 gap-2" aria-label="Payment method">
+-            {([{id:"cash",label:"Cash",icon:Banknote},{id:"card",label:"Card",icon:CreditCard},{id:"mobile",label:"Mobile",icon:Smartphone}]).map(({id,label,icon:Icon})=>
++            {([{id:"cash",label:"Cash",icon:Banknote},{id:"card",label:"Card",icon:CreditCard},{id:"mobile",label:"Mobile",icon:Smartphone}]).filter(method=>!offlineCheckout||method.id==="cash").map(({id,label,icon:Icon})=>
+               <Button key={id} type="button" aria-pressed={paymentMethod===id} variant={paymentMethod===id?"default":"outline"}
+                 onClick={()=>{setPaymentMethod(id);if(id!=="cash"&&collected>grandTotal)setAmountReceived(grandTotal.toFixed(2));}}><Icon className="size-4"/>{label}</Button>)}
+           </div>
+@@ -655,7 +655,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
+               <Button size="sm" variant="outline" disabled={!customer} onClick={()=>setAmountReceived("0")}>Mark unpaid</Button>
+             </div>
+           </div>
+-          {customer && <OutstandingBalances customerId={customer.id} selection={{currency,amounts:previous,toggle:sale=>setPrevious(current=>{
++          {!offlineCheckout&&customer && <OutstandingBalances customerId={customer.id} selection={{currency,amounts:previous,toggle:sale=>setPrevious(current=>{
+             const next={...current}; if(Object.hasOwn(next,sale.id))delete next[sale.id];else next[sale.id]=sale.balance;return next;
+           })}}/>}
+           <dl className="space-y-2 rounded-xl bg-muted p-3 text-sm">
+diff --git a/src/app/(dashboard)/sales/sales-invoice.tsx b/src/app/(dashboard)/sales/sales-invoice.tsx
+index 46eb784f3056a184145437c2e900c49c347a32f3..a75fd735d9d8b312cd9bbe2c90eb817a1a4afeef 100644
+--- a/src/app/(dashboard)/sales/sales-invoice.tsx
++++ b/src/app/(dashboard)/sales/sales-invoice.tsx
+@@ -29,7 +29,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
+       {view.lines.length>0&&<div className={styles.tableScroll}>
+         <table className={styles.items}>
+           <thead><tr>{view.headlines.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
+-          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{cell}</td>)}</tr>)}</tbody>
++          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===1?cell.split("\n").map((line,index)=>index===0?line:<small key={index} className="block">{line}</small>):cell}</td>)}</tr>)}</tbody>
+         </table>
+       </div>}
+       <div className={styles.summary}>
+diff --git a/src/app/api/offline/checkout/route.ts b/src/app/api/offline/checkout/route.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..18a1416935a125477c8a2c75345635c8e4d641e0
+--- /dev/null
++++ b/src/app/api/offline/checkout/route.ts
+@@ -0,0 +1,50 @@
++import { z } from "zod";
++import { secretMatches } from "@/lib/auth/access";
++import { developmentConnection } from "@/lib/db/development";
++import { localPostgresEnabled } from "@/lib/db/local-postgres";
++import { readFeatureSettings } from "@/lib/features/settings";
++import { routeFeatureState } from "@/lib/features/definitions";
++
++const decimal=z.string().regex(/^\d{1,22}(\.\d{1,4})?$/);
++const rate=z.number().min(0).max(100);
++const requestSchema=z.object({
++  saleId:z.uuid(),actor:z.string().min(1).max(160),currency:z.string().regex(/^[A-Z]{3}$/),recorded:z.iso.datetime(),
++  payload:z.object({
++    warehouseId:z.uuid(),customerId:z.uuid().nullish(),payment:z.literal("cash"),paidAmount:decimal,
++    discount:rate,taxRate:rate,walkInNote:z.string().max(500).optional(),previousPayments:z.array(z.never()).max(0).optional(),
++    items:z.array(z.object({medicineId:z.uuid(),quantity:z.number().int().min(1).max(1000000),discount:rate,unitPrice:decimal.optional()})).min(1).max(100),
++    quotedLines:z.array(z.object({layerId:z.uuid(),name:z.string().max(160),lot:z.string().max(160),
++      quantity:z.number().int().min(1).max(1000000),unitPrice:decimal,revenue:decimal})).min(1).max(500),
++    quotedTotal:decimal,
++  }).refine(payload=>!payload.customerId||!payload.walkInNote),
++});
++const headers={"Cache-Control":"private, no-store"};
++
++export async function POST(request:Request){
++  const key=process.env.PHARMADEV_OFFLINE_IMPORT_KEY??"";
++  if(localPostgresEnabled()||!/^[-_\w]{43,128}$/.test(key))return new Response(null,{status:404,headers});
++  const supplied=request.headers.get("authorization")??"";
++  if(supplied.length>135||!secretMatches(supplied,`Bearer ${key}`))return new Response(null,{status:401,headers});
++  if(Number(request.headers.get("content-length")??0)>300_000)return new Response(null,{status:413,headers});
++  const body=await request.text();
++  if(body.length>300_000)return new Response(null,{status:413,headers});
++  let raw:unknown;
++  try{raw=JSON.parse(body);}catch{return new Response(null,{status:400,headers});}
++  const parsed=requestSchema.safeParse(raw);
++  if(!parsed.success)return new Response(null,{status:400,headers});
++  const {saleId,actor,payload,recorded,currency}=parsed.data;
++  const {sql,distributor}=developmentConnection();
++  try{
++    const {policies}=await readFeatureSettings();
++    const [client]=await sql`SELECT suspended FROM pharmadev_client_access WHERE singleton`;
++    if(client?.suspended!==false||routeFeatureState("/sales/pos",policies)!=="available"||
++      (payload.customerId&&routeFeatureState("/customers/all",policies)!=="available"))return new Response(null,{status:403,headers});
++    const [row]=await sql`SELECT pharmadev_import_offline_checkout(${distributor},${saleId},${actor},
++      ${JSON.stringify(payload)}::jsonb,${currency},${recorded}::timestamptz) AS state`;
++    return Response.json({saleId,state:row.state},{headers});
++  }catch(error){
++    if(error&&typeof error==="object"&&"code" in error&&error.code==="P0001")return new Response(null,{status:409,headers});
++    console.error("Could not import an offline checkout.");
++    return new Response(null,{status:503,headers});
++  }
++}
+diff --git a/src/app/shared/supplier/[token]/page.tsx b/src/app/shared/supplier/[token]/page.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d3eddc8cfeae6c1fca9e7b253ec16ea5e7884fc
+--- /dev/null
++++ b/src/app/shared/supplier/[token]/page.tsx
+@@ -0,0 +1,32 @@
++import { notFound } from "next/navigation";
++import { Button } from "@/components/ui/button";
++import { SearchInput } from "@/components/ui/search-input";
++import { clientSuspended } from "@/lib/auth/access";
++import { deliveryAccess } from "@/lib/inventory/delivery-directory";
++import { readSharedSupplier,readSupplierItems } from "@/lib/inventory/suppliers";
++import { formatDateTime } from "@/lib/utils";
++import { pageOffset } from "../../../(dashboard)/inventory/_ledger/page-data";
++import { LedgerTable } from "../../../(dashboard)/inventory/_ledger/ui";
++
++export const dynamic="force-dynamic";
++export const metadata={title:"Supplier history | PharmaDev",robots:{index:false,follow:false},referrer:"no-referrer"};
++
++export default async function Page({params,searchParams}:{params:Promise<{token:string}>;searchParams:Promise<{q?:string;page?:string}>}){
++  if(await clientSuspended()||!await deliveryAccess("/purchases/suppliers"))notFound();
++  const {token}=await params;
++  const supplier=await readSharedSupplier(token);
++  if(!supplier)notFound();
++  const search=await searchParams,q=typeof search.q==="string"?search.q.trim().slice(0,160):"",offset=pageOffset(search.page);
++  const rows=await readSupplierItems(supplier.id,q,51,offset),query=new URLSearchParams({q});
++  return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-8">
++    <header className="rounded-xl border bg-card p-5"><p className="font-semibold text-primary">PharmaDev</p><h1 className="text-2xl font-bold">{supplier.name}</h1>
++      <p className="text-sm text-muted-foreground">Read-only supply history · Expires {formatDateTime(supplier.share_expires_at)}</p></header>
++    <form className="flex flex-wrap gap-2"><SearchInput name="q" maxLength={160} defaultValue={q} aria-label="Search supplier history" placeholder="Medicine, receipt or lot" className="min-w-0 flex-1 basis-44"/><Button variant="outline">Search</Button></form>
++    <LedgerTable title="Supply history" columns={["Receipt","Posted","Medicine","SKU","Lot","Expiry","Originally received"]}
++      rows={rows.slice(0,50).map(r=>[r.reference,formatDateTime(r.posted_at),r.name,r.sku,r.lot||"—",r.expiry||"—",r.units])}/>
++    <nav aria-label="Supply history pages" className="flex gap-3 text-sm text-primary">
++      {offset>0&&<a href={`?${query}&page=${offset/50}`}>Previous</a>}
++      {rows.length>50&&<a href={`?${query}&page=${offset/50+2}`}>Next</a>}
++    </nav>
++  </main>;
++}
+diff --git a/src/app/superAdmin/getting-started/page.tsx b/src/app/superAdmin/getting-started/page.tsx
+index 2fa4ae84a60d2c593ac5c787eef8f0989cb826ca..f1ff39779bf3a1aed584f2c827d29db39e6c981d 100644
+--- a/src/app/superAdmin/getting-started/page.tsx
++++ b/src/app/superAdmin/getting-started/page.tsx
+@@ -18,7 +18,7 @@ export default async function GettingStartedPage() {
+       <h2 className="font-semibold">Register a client</h2>
+       <ol className="list-decimal space-y-2 pl-5 text-sm">
+         <li>Create a Neon project, an ImageKit account if the workspace uses images, and a hosting deployment for the client. Configure the domain and environment values from <code>client.env.example</code>. Use a unique access secret and activation key.</li>
+-        <li>Run migrations 001–027 in order on a new database. If migration 026 is already applied, run only migration 027. Run <code>db/qa/bootstrap.sql</code> to fill missing basic settings.</li>
++        <li>Run migrations 001–029 in order on a new database. Apply any missing migrations on an existing database. Run <code>db/qa/bootstrap.sql</code> to fill missing basic settings.</li>
+         <li>The distributor creates seller logins from <strong>Sellers</strong> in the workspace. Use <strong>Settings → Security</strong> to reset a seller password.</li>
+         <li>Set <code>PHARMADEV_ADMIN_EMAIL</code> in the environment. Run the admin SQL generator below, then execute its output in the client’s database.</li>
+         <li>Open the private activation link <code>/access/activate#YOUR_ACTIVATION_KEY</code> and sign in. In local development, the exact <code>/superAdmin</code> route shows the activation link before sign-in. You have ten minutes after activation to sign in.</li>
+diff --git a/src/components/layout/NetworkStatus.tsx b/src/components/layout/NetworkStatus.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..48c3211232e82f1d46484935a7342da7d53da3eb
+--- /dev/null
++++ b/src/components/layout/NetworkStatus.tsx
+@@ -0,0 +1,17 @@
++"use client";
++
++import { useSyncExternalStore } from "react";
++
++function subscribe(listener:()=>void){
++  window.addEventListener("online",listener);
++  window.addEventListener("offline",listener);
++  return ()=>{
++    window.removeEventListener("online",listener);
++    window.removeEventListener("offline",listener);
++  };
++}
++
++export function NetworkStatus(){
++  const connected=useSyncExternalStore(subscribe,()=>navigator.onLine,()=>true);
++  return <span role="status">{connected?"Local workstation":"Offline · Local workstation"}</span>;
++}
+diff --git a/src/components/layout/OfflineCheckoutStatus.tsx b/src/components/layout/OfflineCheckoutStatus.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..955ed19e1d67b878888b14d3ecf445775bf52eb4
+--- /dev/null
++++ b/src/components/layout/OfflineCheckoutStatus.tsx
+@@ -0,0 +1,13 @@
++import { NetworkStatus } from "./NetworkStatus";
++import Link from "next/link";
++import { developmentConnection } from "@/lib/db/development";
++
++export async function OfflineCheckoutStatus({sellerId}:{sellerId:string|null}){
++  const {sql,distributor}=developmentConnection();
++  const [row]=await sql`SELECT count(*) FILTER(WHERE q.state='local')::int AS pending,count(*) FILTER(WHERE q.state='review')::int AS review
++    FROM pharmadev_offline_checkout q JOIN distributors d ON d.id=q.distributor_id WHERE d.code=${distributor} AND (${sellerId}::text IS NULL OR q.actor_id=${sellerId})`;
++  return <aside className="mb-4 flex flex-wrap justify-between gap-2 rounded-xl border bg-card px-4 py-2 text-sm">
++    <span><NetworkStatus/> · {row?.pending??0} queued · {row?.review??0} need review</span>
++    {!sellerId&&<Link href="/offline-sync" className="text-primary hover:underline">View sync queue</Link>}
++  </aside>;
++}
+diff --git a/src/config/navigation.ts b/src/config/navigation.ts
+index 0e9f4f8db2575b5cfffdf9be3bf08a79cf12c271..d1c9bf1fcc9e6d4c922e7da5113bbaff8d07d24e 100644
+--- a/src/config/navigation.ts
++++ b/src/config/navigation.ts
+@@ -64,7 +64,6 @@ export const navigation: NavItem[] = [
+       { title: "Medicines", href: "/inventory/medicines", icon: Pill },
+       { title: "Medicine History", href: "/inventory/medicine-history", icon: History },
+       { title: "Categories", href: "/inventory/categories", icon: Tags },
+-      { title: "Brands", href: "/inventory/brands", icon: Building2 },
+       { title: "Units", href: "/inventory/units", icon: Boxes },
+       { title: "Lot Management", href: "/inventory/batches", icon: PackageSearch },
+       { title: "Warehouses", href: "/inventory/warehouses", icon: Building2 },
+diff --git a/src/lib/auth/config.ts b/src/lib/auth/config.ts
+index 0d1e531e61d8685e99bd27ac7e5b1c2065aec884..532bb0fd0247dcd35f295bc38b4d343f9e3907b2 100644
+--- a/src/lib/auth/config.ts
++++ b/src/lib/auth/config.ts
+@@ -1,5 +1,6 @@
+ import "server-only";
+ import { betterAuth } from "better-auth";
++import { localDatabaseUrl,localPostgresEnabled } from "@/lib/db/local-postgres";
+ import { Pool } from "pg";
+ import nodemailer from "nodemailer";
+ import { alertMailSettings } from "@/lib/inventory/alert-mail";
+@@ -18,7 +19,7 @@ let instance: ReturnType<typeof createAuth> | undefined;
+ 
+ function createAuth() {
+   const secret = process.env.BETTER_AUTH_SECRET;
+-  const connectionString = process.env.DATABASE_URL;
++  const connectionString = localPostgresEnabled()?localDatabaseUrl():process.env.DATABASE_URL;
+   if (!secret || secret.length < 32 || !connectionString) {
+     throw new Error("Configure BETTER_AUTH_SECRET and DATABASE_URL.");
+   }
+diff --git a/src/lib/db/development.ts b/src/lib/db/development.ts
+index 0ecc70e99d62c7b59040b1034f0283e93577db05..bb7314be0318587f98a6aed9aa5cb07cfde9b7ea 100644
+--- a/src/lib/db/development.ts
++++ b/src/lib/db/development.ts
+@@ -1,4 +1,5 @@
+ import "server-only";
++import { localPostgresEnabled,localSql } from "./local-postgres";
+ import { neon } from "@neondatabase/serverless";
+ 
+ export function isDevelopment() {
+@@ -12,5 +13,6 @@ export function workspaceConfigured() {
+ export function developmentConnection() {
+   const url = process.env.DATABASE_URL;
+   if (!url) throw new Error("DATABASE_URL is missing.");
+-  return { sql: neon(url), distributor: process.env.PHARMADEV_DISTRIBUTOR_CODE?.trim() || "primary-distributor" };
++  const sql=localPostgresEnabled()?localSql as unknown as ReturnType<typeof neon<false,false>>:neon(url);
++  return { sql, distributor: process.env.PHARMADEV_DISTRIBUTOR_CODE?.trim() || "primary-distributor" };
+ }
+diff --git a/src/lib/db/local-postgres.ts b/src/lib/db/local-postgres.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..057d87aeeaf0f245ed8db2e162045d985bcfd214
+--- /dev/null
++++ b/src/lib/db/local-postgres.ts
+@@ -0,0 +1,65 @@
++import "server-only";
++
++import { Pool,type QueryConfig } from "pg";
++
++export function localPostgresEnabled(){
++  return process.env.PHARMADEV_LOCAL_POSTGRES==="1";
++}
++
++export function localDatabaseUrl(){
++  const url=new URL(process.env.DATABASE_URL??"");
++  if(!["postgres:","postgresql:"].includes(url.protocol)||!["127.0.0.1","localhost","[::1]"].includes(url.hostname))
++    throw new Error("The offline service requires a loopback PostgreSQL connection.");
++  if(process.env.BETTER_AUTH_URL&&
++    !["127.0.0.1","localhost","[::1]"].includes(new URL(process.env.BETTER_AUTH_URL).hostname))
++    throw new Error("The offline service must bind to a loopback app origin.");
++  return url.href;
++}
++
++let pool:Pool|undefined;
++
++function connection(){
++  return pool??=new Pool({connectionString:localDatabaseUrl(),max:6,connectionTimeoutMillis:5000});
++}
++
++function operationalWrite(query:QueryConfig){
++  return /^\s*SELECT pharmadev_checkout_local\(/.test(query.text);
++}
++
++function localOnlyWrite(query:QueryConfig){
++  return /^\s*(?:SELECT pharmadev_bind_browser\(|DELETE FROM pharmadev_auth_session WHERE)/.test(query.text);
++}
++
++async function localTransaction(queries:QueryConfig[],writable:boolean){
++  const client=await connection().connect();
++  try{
++    await client.query(writable?"BEGIN":"BEGIN READ ONLY");
++    const results=[];
++    for(const query of queries)results.push((await client.query(query)).rows);
++    await client.query("COMMIT");
++    return results;
++  }catch(error){
++    await client.query("ROLLBACK").catch(()=>{});
++    if(error&&typeof error==="object"&&"code" in error&&error.code==="25006")
++      throw Object.assign(new Error("This workflow requires the hosted workspace."),{code:"P0001"});
++    throw error;
++  }finally{client.release();}
++}
++
++function localQuery(strings:TemplateStringsArray,...params:unknown[]){
++  const text=strings.reduce((query,part,index)=>query+(index?"$"+index:"")+part,"");
++  const query={text,values:params.map(value=>value===undefined?null:value)};
++  return {
++    query,
++    then<T>(resolve:(rows:Record<string,unknown>[])=>T,reject?: (error:unknown)=>never){
++      return localTransaction([query],localOnlyWrite(query)).then(([rows])=>resolve(rows),reject);
++    },
++  };
++}
++
++export const localSql=Object.assign(localQuery,{
++  transaction(queries:ReturnType<typeof localQuery>[]){
++    const statements=queries.map(entry=>entry.query);
++    return localTransaction(statements,statements.some(operationalWrite));
++  },
++});
+diff --git a/src/lib/features/definitions.ts b/src/lib/features/definitions.ts
+index c030ab3cd8d1ddd7b47f69e6b0954ccc512141bc..80149c9695bcb92701a8bae0be51e2ac82c45992 100644
+--- a/src/lib/features/definitions.ts
++++ b/src/lib/features/definitions.ts
+@@ -20,7 +20,7 @@ const special: Record<string, Partial<Feature>> = {
+   "/inventory/stock": { key: "stock_management", label: "Stock Levels management" },
+ };
+ 
+-const hiddenByDefault = new Set(["/inventory/medicine-history", "/inventory/brands", "/inventory/adjustments",
++const hiddenByDefault = new Set(["/inventory/medicine-history", "/inventory/adjustments",
+   "/sales/quotations", "/prescriptions", "/finance", "/reports/profit-loss", "/reports/tax",
+   "/staff", "/settings/tax", "/settings/payment"]);
+ 
+diff --git a/src/lib/inventory/catalog-columns.ts b/src/lib/inventory/catalog-columns.ts
+index b6ae1ca72771b90d7a54349c88774d54342e2d7b..526d725d3248f52253cbbd73881b6a8ac3138d1f 100644
+--- a/src/lib/inventory/catalog-columns.ts
++++ b/src/lib/inventory/catalog-columns.ts
+@@ -3,7 +3,7 @@ export const selectableColumns = [
+   { key: "formula", label: "Formula" },
+   { key: "sku", label: "SKU" },
+   { key: "category", label: "Category" },
+-  { key: "brand", label: "Brand" },
++  { key: "supplier", label: "Preferred supplier" },
+   { key: "barcode", label: "Barcode" },
+   { key: "expiry", label: "Next lot expiry (PKT)" },
+   { key: "stock", label: "Available stock" },
+@@ -18,7 +18,7 @@ export const selectableColumns = [
+ 
+ export type CatalogColumnKey = (typeof selectableColumns)[number]["key"];
+ 
+-export const defaultHiddenColumns: CatalogColumnKey[] = ["expiry", "brand", "barcode", "prescription"];
++export const defaultHiddenColumns: CatalogColumnKey[] = ["expiry", "barcode", "prescription"];
+ 
+ export function isCatalogColumnKey(value: unknown): value is CatalogColumnKey {
+   return selectableColumns.some(({ key }) => key === value);
+@@ -30,4 +30,4 @@ export function catalogColumns(view: CatalogView) {
+   return view === "stock" ? selectableColumns : selectableColumns.filter(({ key }) => key !== "threshold" && key !== "medicineStatus");
+ }
+ 
+-export const defaultStockHiddenColumns: CatalogColumnKey[] = ["expiry", "formula", "brand", "barcode", "purchase", "oldPurchase", "selling", "prescription"];
++export const defaultStockHiddenColumns: CatalogColumnKey[] = ["expiry", "formula", "supplier", "barcode", "purchase", "oldPurchase", "selling", "prescription"];
+diff --git a/src/lib/inventory/catalog-selection.ts b/src/lib/inventory/catalog-selection.ts
+index 7aec1b554458091b63845803e20ced9f146faffd..6c944c1e4f4132cc159f5c432a40dc311ae746f1 100644
+--- a/src/lib/inventory/catalog-selection.ts
++++ b/src/lib/inventory/catalog-selection.ts
+@@ -8,7 +8,8 @@ export const allCatalogOptions = "all";
+ export type CatalogSelection = {
+   q: string;
+   category: string;
+-  brand: string;
++  brand?:string;
++  supplier?:string;
+   stock: string;
+ };
+ 
+@@ -20,12 +21,13 @@ export function filterCatalog(medicines: CatalogMedicine[], selection: CatalogSe
+   const needle = normalizeSearch(selection.q);
+   const barcodeNeedle = /^[0-9\s-]+$/.test(needle) ? needle.replace(/[\s-]/g, "") : "";
+   return medicines.filter(medicine => {
+-    const matchesSearch = !needle || [medicine.name, medicine.generic_name, medicine.formula, medicine.sku, medicine.barcode]
++    const matchesSearch = !needle || [medicine.name, medicine.generic_name, medicine.formula, medicine.sku, medicine.barcode, medicine.preferred_supplier]
+       .some(value => value !== null && normalizeSearch(value).includes(needle))
+       || (barcodeNeedle !== "" && medicine.barcode?.includes(barcodeNeedle));
+     return matchesSearch
+       && (selection.category === allCatalogOptions || medicine.category_id === selection.category)
+-      && (selection.brand === allCatalogOptions || medicine.brand_id === selection.brand)
++      && (!selection.brand || selection.brand === allCatalogOptions || medicine.brand_id === selection.brand)
++      && (!selection.supplier || selection.supplier===allCatalogOptions || medicine.preferred_supplier_id===selection.supplier)
+       && (selection.stock === allCatalogOptions || medicineAvailability(medicine) === selection.stock);
+   });
+ }
+@@ -35,14 +37,14 @@ export function medicineTableColumns(keys: CatalogColumnKey[]) {
+ }
+ 
+ export function publicMedicineColumns(keys: CatalogColumnKey[]) {
+-  return keys.filter(key => key !== "purchase" && key !== "oldPurchase");
++  return keys.filter(key => key !== "purchase" && key !== "oldPurchase" && key !== "supplier");
+ }
+ 
+ export function medicineTableCells(medicine: CatalogMedicine): Record<CatalogColumnKey, string | number | null> {
+   const stock = availability[medicineAvailability(medicine)].label;
+   return {
+     type: medicine.medicine_type, formula: medicine.formula, sku: medicine.sku,
+-    category: medicine.category, brand: medicine.brand, barcode: medicine.barcode,
++    category: medicine.category, supplier: medicine.preferred_supplier, barcode: medicine.barcode,
+     expiry: medicine.nearest_expiry ? formatExpiryCutoff(medicine.nearest_expiry) : null,
+     stock: medicine.available_quantity, purchase: medicine.purchase_price === null ? null : Number(medicine.purchase_price),
+     oldPurchase: medicine.old_purchase_price === null ? null : Number(medicine.old_purchase_price),
+diff --git a/src/lib/inventory/catalog-types.ts b/src/lib/inventory/catalog-types.ts
+index 6a6d71a5103b9f71d2d5eb84091cd18dca43ab6e..8f504b9fcf35e020619458c45e46c85d53e49268 100644
+--- a/src/lib/inventory/catalog-types.ts
++++ b/src/lib/inventory/catalog-types.ts
+@@ -14,10 +14,12 @@ export interface CatalogMedicine {
+   formula: string | null;
+   barcode: string | null;
+   category_id: string;
+-  brand_id: string;
++  brand_id: string|null;
+   base_unit_id: string;
+   category: string;
+-  brand: string;
++  brand: string|null;
++  preferred_supplier_id:string|null;
++  preferred_supplier:string|null;
+   base_unit: string;
+   medicine_type_code: string | null;
+   medicine_type: string | null;
+diff --git a/src/lib/inventory/catalog-view-server.ts b/src/lib/inventory/catalog-view-server.ts
+index 6e7aa00bdb850b974528e8c1eb62a1b4a82570c2..843742ad309d7c64666652ec7c287e331d3dd25d 100644
+--- a/src/lib/inventory/catalog-view-server.ts
++++ b/src/lib/inventory/catalog-view-server.ts
+@@ -11,9 +11,11 @@ const keys = catalogColumns("medicines").map(column => column.key);
+ export const catalogViewSchema = z.object({
+   q: z.string().max(160),
+   category: scope,
+-  brand: scope,
++  brand: scope.optional(),
++  supplier: scope.optional(),
+   stock: z.enum(["all", "in-stock", "low-stock", "out-of-stock", "unrecorded"]),
+-  columns: z.array(z.enum(keys)).max(keys.length),
++  columns: z.array(z.union([z.enum(keys),z.literal("brand")])).max(keys.length+1)
++    .transform(columns=>columns.filter(key=>key!=="brand")),
+ });
+ 
+ export type CatalogViewRequest = z.infer<typeof catalogViewSchema>;
+diff --git a/src/lib/inventory/catalog.ts b/src/lib/inventory/catalog.ts
+index eee53ab8c39f3c804bf00920465f88f7257afe85..2f22e13e723dfd7a63d0fc35d3953fe33d0d9683 100644
+--- a/src/lib/inventory/catalog.ts
++++ b/src/lib/inventory/catalog.ts
+@@ -15,7 +15,7 @@ export async function readCatalog(id?: string, includeArchived = false) {
+       SELECT c.id, c.sku, c.name, c.generic_name, c.formula, c.barcode, c.category_id, c.brand_id,
+              c.base_unit_id, c.category, c.brand, c.base_unit, c.requires_prescription, c.status,
+              c.selling_price, c.purchase_price, c.old_purchase_price, c.latest_purchase_price,
+-             c.latest_supplier, c.currency, images.urls[1] AS primary_image, array_to_json(images.urls)::text AS image_urls,
++             c.latest_supplier,m.preferred_supplier_id,preferred.name AS preferred_supplier,c.currency, images.urls[1] AS primary_image, array_to_json(images.urls)::text AS image_urls,
+              CASE WHEN stock.available_quantity IS NOT NULL THEN stock.available_quantity
+                   WHEN legacy.unallocated_quantity IS NOT NULL OR EXISTS (SELECT 1 FROM inventory_batches b WHERE b.distributor_id=m.distributor_id AND b.medicine_id=m.id)
+                   THEN 0::float8 END AS available_quantity, legacy.unallocated_quantity, m.low_stock_threshold, m.medicine_type_code, t.name AS medicine_type,
+@@ -23,6 +23,7 @@ export async function readCatalog(id?: string, includeArchived = false) {
+       FROM medicine_catalog c
+       JOIN distributors d ON d.id = c.distributor_id
+       JOIN medicines m ON m.distributor_id = c.distributor_id AND m.id = c.id
++      LEFT JOIN suppliers preferred ON (preferred.distributor_id,preferred.id)=(m.distributor_id,m.preferred_supplier_id)
+       LEFT JOIN medicine_types t ON t.code = m.medicine_type_code
+       LEFT JOIN LATERAL (
+         SELECT array_agg(i.url ORDER BY i.slot) AS urls FROM medicine_images i
+@@ -51,7 +52,6 @@ export async function readCatalog(id?: string, includeArchived = false) {
+     sql`
+       WITH tenant AS (SELECT id FROM distributors WHERE code = ${distributor})
+       SELECT 'category' AS kind, id::text AS id, name FROM medicine_categories WHERE distributor_id = (SELECT id FROM tenant)
+-      UNION ALL SELECT 'brand', id::text, name FROM medicine_brands WHERE distributor_id = (SELECT id FROM tenant)
+       UNION ALL SELECT 'unit', id::text, name FROM medicine_units WHERE distributor_id = (SELECT id FROM tenant)
+       UNION ALL SELECT 'supplier', id::text, name FROM suppliers WHERE distributor_id = (SELECT id FROM tenant)
+       UNION ALL SELECT 'type', code, name FROM medicine_types
+diff --git a/src/lib/inventory/invoices.ts b/src/lib/inventory/invoices.ts
+index ea72a2d8072732c932bc11a4ac436fd512d29a4f..e5e4f24e12539603b036e7f7fc4ca9cb3ded1f98 100644
+--- a/src/lib/inventory/invoices.ts
++++ b/src/lib/inventory/invoices.ts
+@@ -49,6 +49,7 @@ export type InvoiceLine = {
+   amount: string;
+   expiry?: string | null;
+   layerId?: string;
++  supplier?:string;
+   discount?: string;
+   unknownCost?: boolean;
+ };
+diff --git a/src/lib/inventory/sales-invoice-display.ts b/src/lib/inventory/sales-invoice-display.ts
+index e55f5c6554d2975679c50bc24348bf4150f88e4c..1e5eb5930774180aa52e2aedf5b04870a0dd08aa 100644
+--- a/src/lib/inventory/sales-invoice-display.ts
++++ b/src/lib/inventory/sales-invoice-display.ts
+@@ -47,7 +47,7 @@ export function salesInvoiceDisplay(data:InvoiceData){
+       ["Address",data.customerAddress||"—"],["License #",data.customerLicense||"—"]],
+     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
+     headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
+-    lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",
++    lines:data.lines.map((line,index)=>[String(index+1),line.supplier?`${line.name}\nSupplier: ${line.supplier}`:line.name,line.lot||"—",
+       formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
+       Number(line.discount)>0?money(line.discount):"—",money(line.amount)]),
+     moneyRows,terms,
+diff --git a/src/lib/inventory/suppliers.ts b/src/lib/inventory/suppliers.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1eacb1334700b5dd81a2656f50ca9bf331e1d13
+--- /dev/null
++++ b/src/lib/inventory/suppliers.ts
+@@ -0,0 +1,75 @@
++import "server-only";
++import { createHash } from "node:crypto";
++import { developmentConnection } from "@/lib/db/development";
++import { statementLinkPath } from "@/lib/reporting/statement-token";
++
++export type SupplierProfile={id:string;name:string;contact_name:string;email:string;phone:string;address:string;drug_license:string;
++  license_expires_on:string|null;tax_number:string;notes:string;license_filename:string|null;share_token:string|null;share_expires_at:string|null;version:string};
++export function supplierTokenHash(token:string){return createHash("sha256").update(token).digest("hex");}
++export function supplierShareUrl(token:string|null,expiry:string|null){
++  if(!expiry||Date.parse(expiry)<=Date.now()||!process.env.APP_PUBLIC_URL)return null;
++  const path=statementLinkPath(token);
++  if(!path)return null;
++  try{
++    const origin=new URL(process.env.APP_PUBLIC_URL);
++    if(!["https:","http:"].includes(origin.protocol)||origin.username||origin.password)return null;
++    return new URL(path.replace("/statement/","/shared/supplier/"),origin).href;
++  }catch{return null;}
++}
++
++export async function readSupplierProfile(id:string){
++  const {sql,distributor}=developmentConnection();
++  const [row]=await sql`SELECT s.id,s.name,s.contact_name,s.email,s.phone,s.address,s.drug_license,s.license_expires_on::text,
++    s.tax_number,s.notes,s.license_filename,s.share_token,s.share_expires_at::text,s.profile_version::text AS version
++    FROM suppliers s JOIN distributors d ON d.id=s.distributor_id WHERE d.code=${distributor} AND s.id=${id}`;
++  return row as SupplierProfile|undefined;
++}
++
++export async function readSupplierDirectory(q:string,limit=51,offset=0){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT s.id,s.name,s.contact_name,s.email,s.phone,s.drug_license,s.license_expires_on::text,
++    (SELECT count(*)::int FROM purchase_accounts a WHERE a.distributor_id=d.id AND a.details->>'supplierId'=s.id::text) AS purchases,
++    (SELECT count(*)::int FROM medicines m WHERE m.distributor_id=d.id AND m.preferred_supplier_id=s.id AND m.archived_at IS NULL) AS linked
++    FROM suppliers s JOIN distributors d ON d.id=s.distributor_id
++    WHERE d.code=${distributor} AND strpos(lower(concat_ws(' ',s.name,s.contact_name,s.email,s.phone,s.drug_license)),lower(${q}))>0
++    ORDER BY lower(s.name),s.id LIMIT ${limit} OFFSET ${offset}` as (Pick<SupplierProfile,"id"|"name"|"contact_name"|"email"|"phone"|"drug_license"|"license_expires_on">&{purchases:number;linked:number})[];
++}
++
++export async function readSupplierTotals(id:string){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT a.currency,count(*)::int AS receipts,coalesce(sum(a.units),0)::int AS units,
++    sum(a.total-a.credit)::text AS net,sum(greatest(0,a.total-a.credit-a.paid+a.refund_due))::text AS payable,
++    sum(greatest(0,a.refund_due-a.refunded))::text AS refund_due
++    FROM purchase_accounts a JOIN distributors d ON d.id=a.distributor_id
++    WHERE d.code=${distributor} AND a.details->>'supplierId'=${id} GROUP BY a.currency ORDER BY a.currency` as {currency:string;receipts:number;units:number;net:string;payable:string;refund_due:string}[];
++}
++
++export async function readSupplierItems(id:string,q:string,limit=51,offset=0){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT a.id AS receipt,a.reference,a.posted_at::text,m.id AS medicine_id,m.name,m.sku,
++    CASE WHEN b.unbatched THEN NULL ELSE b.lot_number END AS lot,
++    CASE WHEN NOT b.unbatched AND isfinite(b.expires_on) THEN b.expires_on::text END AS expiry,
++    l.quantity_received AS units
++    FROM purchase_accounts a JOIN distributors d ON d.id=a.distributor_id
++    JOIN inventory_cost_layers l ON (l.distributor_id,l.receipt_id)=(a.distributor_id,a.id) AND l.source_layer_id IS NULL
++    JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
++    JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
++    WHERE d.code=${distributor} AND a.details->>'supplierId'=${id}
++      AND strpos(lower(concat_ws(' ',m.name,m.sku,b.lot_number,a.reference)),lower(${q}))>0
++    ORDER BY a.posted_at DESC,a.id,l.id LIMIT ${limit} OFFSET ${offset}` as {receipt:string;reference:string;posted_at:string;medicine_id:string;name:string;sku:string;lot:string|null;expiry:string|null;units:number}[];
++}
++
++export async function readSharedSupplier(token:string){
++  if(!/^[\w-]{43}$/.test(token))return null;
++  const {sql,distributor}=developmentConnection();
++  const [row]=await sql`SELECT s.id,s.name,s.share_expires_at::text FROM suppliers s JOIN distributors d ON d.id=s.distributor_id
++    WHERE d.code=${distributor} AND s.share_hash=${supplierTokenHash(token)} AND s.share_expires_at>now()`;
++  return row as {id:string;name:string;share_expires_at:string}|undefined;
++}
++
++export async function readPreferredMedicines(id:string){
++  const {sql,distributor}=developmentConnection();
++  return await sql`SELECT m.id,m.name,m.sku FROM medicines m JOIN distributors d ON d.id=m.distributor_id
++    WHERE d.code=${distributor} AND m.preferred_supplier_id=${id} AND m.archived_at IS NULL
++    ORDER BY m.name,m.id LIMIT 51` as {id:string;name:string;sku:string}[];
++}
+diff --git a/src/lib/reporting/data.ts b/src/lib/reporting/data.ts
+index feebbaadc90774aca83c125f58b8e48df7cea196..9bfababff52b0deb022824af67abc29ad8c1b62b 100644
+--- a/src/lib/reporting/data.ts
++++ b/src/lib/reporting/data.ts
+@@ -118,7 +118,7 @@ export async function readCustomerProfile(id:string,includeAvatar=false) {
+ }
+ 
+ export type SalesReportFilters={seller:string;query:string;warehouse:string;event:string;shipment:string;sort:"latest"|"earliest"|"warehouse"};
+-export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string|null;seller_name:string};
++export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string|null;seller_name:string;supplier_names:string|null};
+ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters,offset:number,limit:number) {
+   const {sql,distributor}=developmentConnection();
+   const scope=await sellerScope(),viewer=(await currentAccess())?.user.id??null;
+@@ -127,7 +127,10 @@ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters
+     WITH scoped AS (
+       SELECT e.*,CASE WHEN ${scope}::text IS NULL THEN e.cost ELSE NULL END AS visible_cost,
+         coalesce(original.operator_name,n.sales_snapshot->>'issuer',u.name,'Historical activity')
+-        ||CASE WHEN ${scope}::text IS NULL AND original.operator_user_id=${viewer} THEN ' (You)' ELSE '' END AS seller_name
++        ||CASE WHEN ${scope}::text IS NULL AND original.operator_user_id=${viewer} THEN ' (You)' ELSE '' END AS seller_name,
++        (SELECT string_agg(DISTINCT source.name,', ' ORDER BY source.name)
++          FROM jsonb_each_text(CASE WHEN n.sales_snapshot ? 'suppliers' THEN n.sales_snapshot->'suppliers'
++            ELSE sale_line_supplier_names(e.distributor_id,e.sale_id) END) source(layer,name)) AS supplier_names
+       FROM detailed_sales_report e JOIN distributors d ON d.id=e.distributor_id
+       JOIN inventory_documents original ON (original.distributor_id,original.id)=(e.distributor_id,e.sale_id)
+       LEFT JOIN sale_invoice_numbers n ON n.sale_id=original.id
+@@ -146,7 +149,7 @@ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters
+     ), page AS (
+       SELECT entry_id,to_char(posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
+         reference,event_type AS kind,warehouse,customer_name AS detail,currency,net::text,shipment,reason,sale_id,refund_id,
+-        seller_name,tax::text,visible_cost::text AS cost FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
++        seller_name,supplier_names,tax::text,visible_cost::text AS cost FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
+         CASE WHEN ${filters.sort}='earliest' THEN posted_at END ASC,posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
+     )
+     SELECT coalesce((SELECT json_agg(totals)::text FROM totals),'[]') AS totals,
+diff --git a/src/lib/reporting/download.ts b/src/lib/reporting/download.ts
+index 9593b24c6ef1016b9481e05e2716ffe813586d53..08cd3121948e4833ded57bd1ca1051b54a2ad558 100644
+--- a/src/lib/reporting/download.ts
++++ b/src/lib/reporting/download.ts
+@@ -1,9 +1,10 @@
+ import "server-only";
+ import { jsPDF } from "jspdf";
++import QRCode from "qrcode";
+ import ExcelJS from "exceljs";
+ import type { ReportTable } from "./format";
+ 
+-export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:string,subtitle:string,table:ReportTable,summary:[string,number][]=[],footer=false,pdfPaper:"a3"|"a4"="a4"){
++export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:string,subtitle:string,table:ReportTable,summary:[string,number][]=[],footer=false,pdfPaper:"a3"|"a4"="a4",shareUrl?:string){
+   const extension=format==="pdf"?"pdf":"xlsx";
+   let bytes:Uint8Array;
+   if(format==="xlsx"){
+@@ -11,6 +12,7 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
+     workbook.creator="PharmaDev";
+     const sheet=workbook.addWorksheet("Report");
+     sheet.addRow([title]);sheet.addRow([subtitle]);
++    if(shareUrl)sheet.addRow([{text:"Read-only supplier history",hyperlink:shareUrl}]);
+     if(!footer)for(const [label,value] of summary)sheet.addRow([label,value]);
+     sheet.addRow([]);
+     const header=sheet.addRow(table.columns);
+@@ -34,11 +36,13 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
+     const doc=new jsPDF({orientation:"landscape",unit:"mm",format:pdfPaper});
+     const margin=12,width=doc.internal.pageSize.getWidth()-2*margin,height=doc.internal.pageSize.getHeight();
+     const colWidth=width/table.columns.length;
++    const qr=shareUrl?await QRCode.toDataURL(shareUrl,{margin:2,width:250}):undefined;
+     let y=0;
+     function heading(initial:boolean){
+       doc.setFillColor("#003032").roundedRect(margin,10,width,20,2,2,"F");
+-      doc.setTextColor("#ffffff").setFont("helvetica","bold").setFontSize(16).text(title,margin+4,18);
+-      doc.setFontSize(9).text(subtitle,margin+4,25);
++      doc.setTextColor("#ffffff").setFont("helvetica","bold").setFontSize(16).text(title,margin+4,18,{maxWidth:width-(qr?34:8)});
++      doc.setFontSize(9).text(subtitle,margin+4,25,{maxWidth:width-(qr?34:8)});
++      if(qr&&shareUrl){doc.addImage(qr,"PNG",margin+width-19,10.5,18,18);doc.link(margin+width-19,10.5,18,18,{url:shareUrl});}
+       doc.setTextColor("#003032");y=38;
+       if(initial&&!footer&&summary.length){
+         doc.setFontSize(9);
+diff --git a/src/lib/reporting/sales-columns.ts b/src/lib/reporting/sales-columns.ts
+index 8d343f6ee1af62155dd6a0c3944b5602ab14868b..0139c5e294749861ba35d204254dc9b6725510ce 100644
+--- a/src/lib/reporting/sales-columns.ts
++++ b/src/lib/reporting/sales-columns.ts
+@@ -1,9 +1,9 @@
+-export const salesColumns=["Date (PKT)","Reference","Type","Warehouse","Customer","Seller","Shipment","Reason","Currency","Net revenue"] as const;
++export const salesColumns=["Date (PKT)","Reference","Type","Warehouse","Customer","Seller","Supplier","Shipment","Reason","Currency","Net revenue"] as const;
+ export type SalesColumn=typeof salesColumns[number];
+ export function readColumnSelection(value:unknown):SalesColumn[] {
+   if(typeof value!=="string")return [...salesColumns];
+   const chosen=value.split(",");
+-  return salesColumns.filter(column=>column==="Reference"||column==="Seller"||chosen.includes(column));
++  return salesColumns.filter(column=>column==="Reference"||column==="Seller"||column==="Supplier"||chosen.includes(column));
+ }
+ export function exportColumnSelection(columns:SalesColumn[]) {
+   return salesColumns.filter(column=>["Date (PKT)","Reference","Type","Currency","Net revenue"].includes(column)||columns.includes(column));
+diff --git a/src/lib/reporting/sales-format.ts b/src/lib/reporting/sales-format.ts
+index f92ed90e8801296f6370a401b048079a8abf5fe1..979990d9d1cefaad4e2216b32f2949989dd84d5c 100644
+--- a/src/lib/reporting/sales-format.ts
++++ b/src/lib/reporting/sales-format.ts
+@@ -13,7 +13,7 @@ export function salesTable(rows:SalesReportRow[],columns:SalesColumn[],formatted
+   return {columns,links:rows.map(row=>origin+(row.refund_id?`/sales/returns/${row.refund_id}`:`/sales/invoices/${row.sale_id}`)),
+     rows:rows.map(row=>{
+       const values:Record<SalesColumn,string|number|null>={
+-        "Date (PKT)":row.posted,Reference:row.reference,Type:row.kind,Warehouse:row.warehouse,Customer:row.detail,Seller:row.seller_name,
++        "Date (PKT)":row.posted,Reference:row.reference,Type:row.kind,Warehouse:row.warehouse,Customer:row.detail,Seller:row.seller_name,Supplier:row.supplier_names,
+         Shipment:shipmentLabels[row.shipment as keyof typeof shipmentLabels]??"—",Reason:row.reason||null,Currency:row.currency,
+         "Net revenue":formatted?formatCurrency(row.net,row.currency):Number(row.net),
+       };
+diff --git a/src/proxy.ts b/src/proxy.ts
+index 6074d4fdefc43fe7c1818f7821f1f878cda36d08..13ba04f2592977f1dcdc68ed468eb2b0980d3358 100644
+--- a/src/proxy.ts
++++ b/src/proxy.ts
+@@ -35,7 +35,7 @@ export async function proxy(request: NextRequest) {
+     if (await clientSuspended().catch(() => true)) return lostPage(request);
+     return NextResponse.next({ headers: privateHeaders });
+   }
+-  if (path === "/access/activate" || path.startsWith("/api/auth/") || path === "/api/expiry-email") {
++  if (path === "/access/activate" || path.startsWith("/api/auth/") || path === "/api/expiry-email" || path === "/api/offline/checkout") {
+     return NextResponse.next({ headers: privateHeaders });
+   }
+   if (["/auth", "/register", "/forgot-password", "/reset-password"].includes(path)) return lostPage(request);

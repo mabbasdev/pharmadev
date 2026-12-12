@@ -1,9 +1,10 @@
 import "server-only";
 import { jsPDF } from "jspdf";
+import QRCode from "qrcode";
 import ExcelJS from "exceljs";
 import type { ReportTable } from "./format";
 
-export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:string,subtitle:string,table:ReportTable,summary:[string,number][]=[],footer=false,pdfPaper:"a3"|"a4"="a4"){
+export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:string,subtitle:string,table:ReportTable,summary:[string,number][]=[],footer=false,pdfPaper:"a3"|"a4"="a4",shareUrl?:string){
   const extension=format==="pdf"?"pdf":"xlsx";
   let bytes:Uint8Array;
   if(format==="xlsx"){
@@ -11,6 +12,7 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
     workbook.creator="PharmaDev";
     const sheet=workbook.addWorksheet("Report");
     sheet.addRow([title]);sheet.addRow([subtitle]);
+    if(shareUrl)sheet.addRow([{text:"Read-only supplier history",hyperlink:shareUrl}]);
     if(!footer)for(const [label,value] of summary)sheet.addRow([label,value]);
     sheet.addRow([]);
     const header=sheet.addRow(table.columns);
@@ -34,11 +36,13 @@ export async function reportDownload(format:"pdf"|"xlsx",filename:string,title:s
     const doc=new jsPDF({orientation:"landscape",unit:"mm",format:pdfPaper});
     const margin=12,width=doc.internal.pageSize.getWidth()-2*margin,height=doc.internal.pageSize.getHeight();
     const colWidth=width/table.columns.length;
+    const qr=shareUrl?await QRCode.toDataURL(shareUrl,{margin:2,width:250}):undefined;
     let y=0;
     function heading(initial:boolean){
       doc.setFillColor("#003032").roundedRect(margin,10,width,20,2,2,"F");
-      doc.setTextColor("#ffffff").setFont("helvetica","bold").setFontSize(16).text(title,margin+4,18);
-      doc.setFontSize(9).text(subtitle,margin+4,25);
+      doc.setTextColor("#ffffff").setFont("helvetica","bold").setFontSize(16).text(title,margin+4,18,{maxWidth:width-(qr?34:8)});
+      doc.setFontSize(9).text(subtitle,margin+4,25,{maxWidth:width-(qr?34:8)});
+      if(qr&&shareUrl){doc.addImage(qr,"PNG",margin+width-19,10.5,18,18);doc.link(margin+width-19,10.5,18,18,{url:shareUrl});}
       doc.setTextColor("#003032");y=38;
       if(initial&&!footer&&summary.length){
         doc.setFontSize(9);

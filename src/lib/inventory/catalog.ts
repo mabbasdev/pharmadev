@@ -15,7 +15,7 @@ export async function readCatalog(id?: string, includeArchived = false) {
       SELECT c.id, c.sku, c.name, c.generic_name, c.formula, c.barcode, c.category_id, c.brand_id,
              c.base_unit_id, c.category, c.brand, c.base_unit, c.requires_prescription, c.status,
              c.selling_price, c.purchase_price, c.old_purchase_price, c.latest_purchase_price,
-             c.latest_supplier, c.currency, images.urls[1] AS primary_image, array_to_json(images.urls)::text AS image_urls,
+             c.latest_supplier,m.preferred_supplier_id,preferred.name AS preferred_supplier,c.currency, images.urls[1] AS primary_image, array_to_json(images.urls)::text AS image_urls,
              CASE WHEN stock.available_quantity IS NOT NULL THEN stock.available_quantity
                   WHEN legacy.unallocated_quantity IS NOT NULL OR EXISTS (SELECT 1 FROM inventory_batches b WHERE b.distributor_id=m.distributor_id AND b.medicine_id=m.id)
                   THEN 0::float8 END AS available_quantity, legacy.unallocated_quantity, m.low_stock_threshold, m.medicine_type_code, t.name AS medicine_type,
@@ -23,6 +23,7 @@ export async function readCatalog(id?: string, includeArchived = false) {
       FROM medicine_catalog c
       JOIN distributors d ON d.id = c.distributor_id
       JOIN medicines m ON m.distributor_id = c.distributor_id AND m.id = c.id
+      LEFT JOIN suppliers preferred ON (preferred.distributor_id,preferred.id)=(m.distributor_id,m.preferred_supplier_id)
       LEFT JOIN medicine_types t ON t.code = m.medicine_type_code
       LEFT JOIN LATERAL (
         SELECT array_agg(i.url ORDER BY i.slot) AS urls FROM medicine_images i
@@ -51,7 +52,6 @@ export async function readCatalog(id?: string, includeArchived = false) {
     sql`
       WITH tenant AS (SELECT id FROM distributors WHERE code = ${distributor})
       SELECT 'category' AS kind, id::text AS id, name FROM medicine_categories WHERE distributor_id = (SELECT id FROM tenant)
-      UNION ALL SELECT 'brand', id::text, name FROM medicine_brands WHERE distributor_id = (SELECT id FROM tenant)
       UNION ALL SELECT 'unit', id::text, name FROM medicine_units WHERE distributor_id = (SELECT id FROM tenant)
       UNION ALL SELECT 'supplier', id::text, name FROM suppliers WHERE distributor_id = (SELECT id FROM tenant)
       UNION ALL SELECT 'type', code, name FROM medicine_types

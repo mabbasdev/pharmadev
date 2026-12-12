@@ -14,10 +14,12 @@ export interface CatalogMedicine {
   formula: string | null;
   barcode: string | null;
   category_id: string;
-  brand_id: string;
+  brand_id: string|null;
   base_unit_id: string;
   category: string;
-  brand: string;
+  brand: string|null;
+  preferred_supplier_id:string|null;
+  preferred_supplier:string|null;
   base_unit: string;
   medicine_type_code: string | null;
   medicine_type: string | null;

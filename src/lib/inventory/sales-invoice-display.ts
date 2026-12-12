@@ -47,7 +47,7 @@ export function salesInvoiceDisplay(data:InvoiceData){
       ["Address",data.customerAddress||"—"],["License #",data.customerLicense||"—"]],
     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
     headlines:["No.","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
-    lines:data.lines.map((line,index)=>[String(index+1),line.name,line.lot||"—",
+    lines:data.lines.map((line,index)=>[String(index+1),line.supplier?`${line.name}\nSupplier: ${line.supplier}`:line.name,line.lot||"—",
       formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
       Number(line.discount)>0?money(line.discount):"—",money(line.amount)]),
     moneyRows,terms,

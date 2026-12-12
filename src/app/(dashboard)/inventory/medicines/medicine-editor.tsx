@@ -82,7 +82,10 @@ export default function MedicineEditor({ medicine, options, currency, images, up
           </h2>
           <div className="grid min-w-0 gap-x-5 gap-y-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3">
             <LookupField kind="category" label="Category" name="categoryId" value={medicine?.category_id} options={options} />
-            <LookupField kind="brand" label="Brand" name="brandId" value={medicine?.brand_id} options={options} />
+            <Field label="Preferred supplier" name="supplierId">
+              <CatalogSelect label="Preferred supplier" id="supplierId" name="supplierId" defaultValue={medicine?.preferred_supplier_id??"none"}
+                items={[{value:"none",label:"No preferred supplier"},...options.filter(o=>o.kind==="supplier").map(o=>({value:o.id,label:o.name}))]}/>
+            </Field>
             <LookupField kind="unit" label="Base unit" name="unitId" value={medicine?.base_unit_id} options={options} />
             <Field label={`Selling price (${currency})`} name="sellingPrice">
               <Input className={inputTheme} id="sellingPrice" name="sellingPrice" inputMode="decimal" required defaultValue={medicine?.selling_price ?? ""} />

@@ -13,7 +13,7 @@ export function salesTable(rows:SalesReportRow[],columns:SalesColumn[],formatted
   return {columns,links:rows.map(row=>origin+(row.refund_id?`/sales/returns/${row.refund_id}`:`/sales/invoices/${row.sale_id}`)),
     rows:rows.map(row=>{
       const values:Record<SalesColumn,string|number|null>={
-        "Date (PKT)":row.posted,Reference:row.reference,Type:row.kind,Warehouse:row.warehouse,Customer:row.detail,Seller:row.seller_name,
+        "Date (PKT)":row.posted,Reference:row.reference,Type:row.kind,Warehouse:row.warehouse,Customer:row.detail,Seller:row.seller_name,Supplier:row.supplier_names,
         Shipment:shipmentLabels[row.shipment as keyof typeof shipmentLabels]??"—",Reason:row.reason||null,Currency:row.currency,
         "Net revenue":formatted?formatCurrency(row.net,row.currency):Number(row.net),
       };

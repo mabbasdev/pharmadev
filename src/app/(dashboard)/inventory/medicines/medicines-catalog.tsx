@@ -42,7 +42,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
   const [panelOpen, setPanelOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState(allOptions);
-  const [brand, setBrand] = useState(allOptions);
+  const [supplier, setSupplier] = useState(allOptions);
   const [warehouse,setWarehouse] = useState(allOptions);
   const [stock, setStock] = useState(allOptions);
   const [page, setPage] = useState(1);
@@ -55,7 +55,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
   const view = stockEditor ? "stock" : "medicines";
   const columnChoices = catalogColumns(view).map((column) => column.key === "status" && stockEditor ? { ...column, label: "Stock status" } : column);
   const columns = columnChoices.filter((column) => !hiddenColumns.includes(column.key));
-  const selection = { q: search, category, brand, stock };
+  const selection = { q: search, category, supplier, stock };
   const warehouseQuantities=new Map(stockEditor?.saleable.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.quantity]));
   const warehouseExpiries=new Map(stockEditor?.expiries.filter(row=>row.warehouse_id===warehouse).map(row=>[row.medicine_id,row.nearest_expiry]));
   const scoped=warehouse===allOptions?medicines:medicines.map(medicine=>({...medicine,
@@ -88,7 +88,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
       formula: medicine.formula || "—",
       sku: <span className="font-mono">{medicine.sku}</span>,
       category: medicine.category,
-      brand: medicine.brand,
+      supplier: medicine.preferred_supplier??"—",
       barcode: medicine.barcode || "—",
       expiry: medicine.nearest_expiry ? formatExpiryCutoff(medicine.nearest_expiry) : "—",
       stock: medicine.available_quantity === null ? "—" : medicine.available_quantity.toLocaleString("en"),
@@ -125,7 +125,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
         <div className="grid gap-2 min-[570px]:grid-cols-3 sm:flex sm:flex-wrap">
           {([
             { kind: "category", selected: category, set: setCategory, label: "All categories" },
-            ...(stockEditor ? [] : [{ kind: "brand", selected: brand, set: setBrand, label: "All brands" }] as const),
+            ...(stockEditor ? [] : [{ kind: "supplier", selected: supplier, set: setSupplier, label: "All suppliers" }] as const),
           ] as const).map(({ kind, selected, set, label }) => (
             <div key={kind} className="min-w-0 sm:w-40">
               <CatalogSelect label={`Filter by ${kind}`} value={selected}

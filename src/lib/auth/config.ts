@@ -1,5 +1,6 @@
 import "server-only";
 import { betterAuth } from "better-auth";
+import { localDatabaseUrl,localPostgresEnabled } from "@/lib/db/local-postgres";
 import { Pool } from "pg";
 import nodemailer from "nodemailer";
 import { alertMailSettings } from "@/lib/inventory/alert-mail";
@@ -18,7 +19,7 @@ let instance: ReturnType<typeof createAuth> | undefined;
 
 function createAuth() {
   const secret = process.env.BETTER_AUTH_SECRET;
-  const connectionString = process.env.DATABASE_URL;
+  const connectionString = localPostgresEnabled()?localDatabaseUrl():process.env.DATABASE_URL;
   if (!secret || secret.length < 32 || !connectionString) {
     throw new Error("Configure BETTER_AUTH_SECRET and DATABASE_URL.");
   }

@@ -118,7 +118,7 @@ export async function readCustomerProfile(id:string,includeAvatar=false) {
 }
 
 export type SalesReportFilters={seller:string;query:string;warehouse:string;event:string;shipment:string;sort:"latest"|"earliest"|"warehouse"};
-export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string|null;seller_name:string};
+export type SalesReportRow=OperationRow&{shipment:string;reason:string;sale_id:string;refund_id:string|null;tax:string;cost:string|null;seller_name:string;supplier_names:string|null};
 export async function readSalesReport(range:TimeRange,filters:SalesReportFilters,offset:number,limit:number) {
   const {sql,distributor}=developmentConnection();
   const scope=await sellerScope(),viewer=(await currentAccess())?.user.id??null;
@@ -127,7 +127,10 @@ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters
     WITH scoped AS (
       SELECT e.*,CASE WHEN ${scope}::text IS NULL THEN e.cost ELSE NULL END AS visible_cost,
         coalesce(original.operator_name,n.sales_snapshot->>'issuer',u.name,'Historical activity')
-        ||CASE WHEN ${scope}::text IS NULL AND original.operator_user_id=${viewer} THEN ' (You)' ELSE '' END AS seller_name
+        ||CASE WHEN ${scope}::text IS NULL AND original.operator_user_id=${viewer} THEN ' (You)' ELSE '' END AS seller_name,
+        (SELECT string_agg(DISTINCT source.name,', ' ORDER BY source.name)
+          FROM jsonb_each_text(CASE WHEN n.sales_snapshot ? 'suppliers' THEN n.sales_snapshot->'suppliers'
+            ELSE sale_line_supplier_names(e.distributor_id,e.sale_id) END) source(layer,name)) AS supplier_names
       FROM detailed_sales_report e JOIN distributors d ON d.id=e.distributor_id
       JOIN inventory_documents original ON (original.distributor_id,original.id)=(e.distributor_id,e.sale_id)
       LEFT JOIN sale_invoice_numbers n ON n.sale_id=original.id
@@ -146,7 +149,7 @@ export async function readSalesReport(range:TimeRange,filters:SalesReportFilters
     ), page AS (
       SELECT entry_id,to_char(posted_at AT TIME ZONE ${businessZone},'YYYY-MM-DD HH24:MI:SS') AS posted,
         reference,event_type AS kind,warehouse,customer_name AS detail,currency,net::text,shipment,reason,sale_id,refund_id,
-        seller_name,tax::text,visible_cost::text AS cost FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
+        seller_name,supplier_names,tax::text,visible_cost::text AS cost FROM scoped ORDER BY CASE WHEN ${filters.sort}='warehouse' THEN warehouse_code END,
         CASE WHEN ${filters.sort}='earliest' THEN posted_at END ASC,posted_at DESC,entry_id DESC LIMIT ${limit} OFFSET ${offset}
     )
     SELECT coalesce((SELECT json_agg(totals)::text FROM totals),'[]') AS totals,

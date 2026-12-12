@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   const rawColumns = params.get("columns");
   const parsed = catalogViewSchema.safeParse({
     q: params.get("q") ?? "", category: params.get("category") ?? "all",
-    brand: params.get("brand") ?? "all", stock: params.get("stock") ?? "all",
+    brand: params.get("brand") ?? "all", supplier:params.get("supplier")??"all", stock: params.get("stock") ?? "all",
     columns: rawColumns === null ? catalogColumns("medicines").map(({ key }) => key) : rawColumns ? rawColumns.split(",") : [],
   });
   if (!parsed.success) return new Response("Choose valid medicine filters and columns.", { status: 400 });
