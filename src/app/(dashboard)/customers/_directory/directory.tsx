@@ -1,4 +1,6 @@
 "use client";
+import { PricingBadge } from "@/components/ui/pricing-badge";
+import { customerPricingTier } from "@/lib/inventory/pricing-tier";
 import { useRef,useState,useTransition,type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Ellipsis,ExternalLink,Eye,Pencil,Plus,Users } from "lucide-react";
@@ -32,7 +34,7 @@ export function CustomerDirectory({customers,restricted=false}:{customers:POSCus
       {!restricted&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>Show archived</label>}
     </div>
     <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
-      rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",c.license_number||"—",c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+      rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",<div key="license" className="grid justify-items-start gap-1"><span>{c.license_number||"—"}</span><PricingBadge customer tier={customerPricingTier(c)}/></div>,c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
         <DropdownMenu key={c.id} modal={false}>
           <DropdownMenuTrigger asChild>

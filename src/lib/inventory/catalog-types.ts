@@ -25,6 +25,7 @@ export interface CatalogMedicine {
   medicine_type: string | null;
   requires_prescription: boolean;
   status: "active" | "inactive";
+  warranty_price?: string | null;
   selling_price: string;
   purchase_price: string | null;
   old_purchase_price: string | null;

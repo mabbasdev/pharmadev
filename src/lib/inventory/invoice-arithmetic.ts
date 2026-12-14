@@ -16,3 +16,8 @@ export function invoiceDiscount(gross:bigint, net:string){
   const difference=gross-invoiceUnits(net);
   return invoiceAmount(difference>0?difference:BigInt(0));
 }
+
+export function invoiceRoundingAdjustment(gross: bigint, net: string) {
+  const difference = invoiceUnits(net) - gross;
+  return invoiceAmount(difference > BigInt(0) ? difference : BigInt(0));
+}

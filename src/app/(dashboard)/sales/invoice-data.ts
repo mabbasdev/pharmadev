@@ -14,6 +14,7 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
   const {sql,distributor}=developmentConnection();
   const [row]=await sql`
     SELECT n.sales_snapshot::text AS snapshot,
+      i.result->>'pricingTier' AS pricing_tier,i.result->>'pricingLicense' AS pricing_license,
       (CASE WHEN n.sales_snapshot ? 'itemIdentity' THEN n.sales_snapshot->'itemIdentity'
         ELSE sale_line_item_identity(n.distributor_id,n.sale_id) END)::text AS item_identity,
       (CASE WHEN n.sales_snapshot ? 'suppliers' THEN n.sales_snapshot->'suppliers' ELSE sale_line_supplier_names(n.distributor_id,n.sale_id) END)::text AS suppliers,n.delivery_snapshot->>'address' AS original_address,
@@ -40,10 +41,10 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
   const credited=sale.credited_total??"0";
   const state=reversed?"Reversed":sale.payment_status==="Refunded"?"Returned in full":Number(credited)>0?"Partially returned":undefined;
   return {
-    salesInvoice:true,settings,lines,shareUrl:documentShareUrl("invoice",sale.id),reference:sale.reference,date:sale.posted_at,warehouse:sale.warehouse,
+    salesInvoice:true,pricingTier:row?.pricing_tier==="warranty"?"warranty":"regular",settings,lines,shareUrl:documentShareUrl("invoice",sale.id),reference:sale.reference,date:sale.posted_at,warehouse:sale.warehouse,
     customer:sale.customer||"Walk-in customer",customerGroup:sale.customer_group,payment:sale.payment,
     customerId:snapshot?snapshot.customer?.id:row?.customer_code,customerPhone:snapshot?.customer?.phone,
-    customerAddress:snapshot?snapshot.customer?.address:row?.original_address,customerLicense:snapshot?.customer?.license,
+    customerAddress:snapshot?snapshot.customer?.address:row?.original_address,customerLicense:row?.pricing_license??snapshot?.customer?.license,
     issuer:snapshot?.issuer,shipmentStatus:sale.shipment_status??undefined,riderName:row?.rider_name,riderPhone:row?.rider_phone,
     currency:sale.currency,taxRate:sale.tax_rate??"0",
     status:Number(balance)>0?(Number(paid)>0?"Partially Paid":"Unpaid"):(state==="Returned in full"||reversed?"No Payment Due":"Paid"),

@@ -1,4 +1,6 @@
 import { requireWorkspace } from "@/lib/auth/access";
+import { PricingBadge } from "@/components/ui/pricing-badge";
+import { customerPricingTier } from "@/lib/inventory/pricing-tier";
 import Image from "next/image";
 import { BadgeCheck, Mail, MapPin, Phone, UserRound } from "lucide-react";
 import { statementLinkPath } from "@/lib/reporting/statement-token";
@@ -38,7 +40,7 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
           {customer.avatar?<Image src={customer.avatar} alt="" unoptimized width={64} height={64} className="size-16 rounded-xl border object-cover"/>:
             <span className="grid size-16 shrink-0 place-items-center rounded-xl bg-primary/15 text-xl font-bold">{customer.name.slice(0,2).toUpperCase()}</span>}
           <div className="min-w-0"><h1 className="break-words text-2xl font-bold">{customer.name}</h1>
-            <p className="text-sm text-muted-foreground">{customer.kind==="pharmacy"?"Pharmacy":"Individual customer"} · {customer.deleted_at?"Deleted":customer.archived_at?"Archived":"Active"}</p>
+            <PricingBadge customer tier={customerPricingTier(customer)}/><p className="text-sm text-muted-foreground">{customer.kind==="pharmacy"?"Pharmacy":"Individual customer"} · {customer.deleted_at?"Deleted":customer.archived_at?"Archived":"Active"}</p>
           </div>
         </div>
         <ActionLink href="/customers/all">All Customers</ActionLink>

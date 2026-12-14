@@ -62,6 +62,7 @@ export type InvoiceLine = {
 
 export type InvoiceData = {
   salesInvoice?: boolean;
+  pricingTier?: import("./pricing-tier").PricingTier;
   purchaseDocument?: "order" | "invoice" | "receipt" | "return";
   supplierReference?: string | null;
   purchaseOrderReference?: string | null;

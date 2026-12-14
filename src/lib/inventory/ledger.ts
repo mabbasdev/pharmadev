@@ -81,7 +81,7 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
       a.kind='dispatch' AND NOT EXISTS(SELECT 1 FROM inventory_documents r WHERE r.dispatch_id=a.id) AS outstanding,a.result->>'groupCode' AS group_code, (SELECT r.kind FROM inventory_documents r WHERE r.dispatch_id=a.id) AS completion,
       a.currency,coalesce(number.invoice_number,a.reference) AS reference,number.appearance::text AS invoice_appearance,number.archived_at::text,number.archive_reason,
       ((a.result->>'total')::numeric-CASE WHEN reversal.sale_id IS NOT NULL THEN 0 ELSE account.total END)::text AS credited_total,
-      (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,reversal.reason AS reversal_reason,CASE WHEN revision.old_sale_id IS NOT NULL THEN '0' ELSE coalesce(reversal.refunded_amount,account.refunded)::text END AS refunded_amount,reversal.method AS refund_method,
+      (a.result->'lines')::text AS sale_lines,a.details->>'taxRate' AS tax_rate,a.result->>'pricingTier' AS pricing_tier,reversal.reason AS reversal_reason,CASE WHEN revision.old_sale_id IS NOT NULL THEN '0' ELSE coalesce(reversal.refunded_amount,account.refunded)::text END AS refunded_amount,reversal.method AS refund_method,
       a.details->>'reason' AS reason,a.details->>'receivedOn' AS received_on,a.details->>'supplierReference' AS supplier_reference,
       a.details->>'mode' AS receipt_mode,a.details->>'orderId' AS order_id,
       a.kind='receipt' AND EXISTS (SELECT 1 FROM purchase_returns pr
@@ -218,11 +218,14 @@ export async function readDashboardLedger() {
       coalesce(sum((a.result->>'net')::numeric) FILTER(WHERE a.kind IN ('sale','sale_reversal') AND (a.posted_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date),0)::text AS today,
       (SELECT coalesce(sum(e.purchases),0)::text FROM operations_report_entries e
         WHERE e.distributor_id=d.id AND e.report='purchases') AS purchases,
+      (SELECT coalesce(sum(greatest(0,p.total-p.paid)),0)::text FROM pos_adjusted_accounts p
+        WHERE p.distributor_id=d.id AND NOT EXISTS (SELECT 1 FROM sale_reversals r
+          WHERE r.distributor_id=p.distributor_id AND r.sale_id=p.id)) AS customer_receivables,
       (SELECT coalesce(sum(p.paid-p.refunded),0)::text FROM purchase_accounts p WHERE p.distributor_id=d.id) AS supplier_payments,
       (SELECT coalesce(sum(greatest(0,p.total-p.credit-p.paid+p.refund_due)),0)::text FROM purchase_accounts p
         WHERE p.distributor_id=d.id AND NOT p.revoked) AS pending_purchase_payments
       FROM distributors d LEFT JOIN inventory_documents a ON a.distributor_id=d.id WHERE d.code=${distributor} GROUP BY d.id`;
-  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}};
+  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string;customer_receivables:string}};
 }
 
 export async function readWarehouseMedicines(warehouse:string) {

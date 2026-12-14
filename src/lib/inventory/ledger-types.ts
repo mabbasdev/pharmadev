@@ -5,6 +5,7 @@ export type Layer = { held: boolean; selling_price: string | null; medicine_id: 
 export type Movement = { id: string; layer_id?:string; group_code: string | null; document_id: string; kind: string; warehouse: string; destination: string | null; medicine: string; sku?:string; medicine_type?:string|null; lot: string; expiry?: string | null; delta: number; unit_cost: string | null; unit_price: string | null; revenue: string | null; currency: string; reference: string; posted_at: string };
 export type InventoryDocument = {
   seller_name?: string;
+  pricing_tier?: import("./pricing-tier").PricingTier | null;
   walk_in_note?:string|null;
   received_on?:string|null; supplier_reference?:string|null; receipt_mode?:string|null; receipt_revoked?:boolean; order_id?:string|null; id: string; kind: string; supplier: string | null; customer: string | null; customer_id?:string|null; subtotal?:string|null; units_returned?:string; net_units?:string; warehouse: string; destination: string | null; group_code: string | null; outstanding: boolean; completion: string | null; currency: string; reference: string; reason: string | null; posted_at: string; net: string | null; cost: string | null; profit: string | null; total: string | null; tax: string | null; paid:string|null; balance:string|null; payment_status:"Paid"|"Partial"|"Unpaid"|"Refunded"|"Partially refunded"|"Revised"|null;
   replacement_id:string|null; revised_from:string|null; shipment_status:string|null;
@@ -13,8 +14,9 @@ export type InventoryDocument = {
 export type TemplateItem = { medicineId: string; quantity: number; unitPrice?: string | null; medicineName?: string; sku?: string; unit?: string };
 export type OrderTemplate = { group_code: string | null; id: string; name: string; version: string; items: TemplateItem[] };
 export type SaleQuote = {
+  pricingTier?: import("./pricing-tier").PricingTier;
   customerDiscount?:string;
-  lines: { layerId: string; name: string; lot: string; quantity: number; unitPrice: string; revenue: string }[];
+  lines: { layerId: string; name: string; lot: string; quantity: number; unitPrice: string; revenue: string; pricingTier?: "warranty"; pricingLicense?: string }[];
   net: string; tax: string; total: string; cost: string | null; profit: string | null;
 };
 export type PurchaseDraft = { version:string; closed_at:string|null; close_action:"revoke"|"delete"|"close"|null; group_code: string | null; group_name: string | null; currency: string; id: string; supplier_id: string; supplier: string; reference: string; items: TemplateItem[]; remaining: TemplateItem[]; cancelled: TemplateItem[]; ordered_on:string; created_at: string; receipt_count: number; active_receipt_count:number; paid_total:string; payable:string; receipts:{id:string;reference:string}[] };

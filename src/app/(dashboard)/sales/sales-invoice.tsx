@@ -1,6 +1,7 @@
 import Image from "next/image";
 import type { InvoiceData } from "@/lib/inventory/invoices";
-import { pharmaDevUrl,salesInvoiceDisplay } from "@/lib/inventory/sales-invoice-display";
+import { PricingBadge } from "@/components/ui/pricing-badge";
+import { pharmaDevUrl,salesInvoiceDisplay,warrantyInvoiceLabel } from "@/lib/inventory/sales-invoice-display";
 import { DocumentQr } from "./document-qr";
 import styles from "./sales-invoice.module.css";
 
@@ -32,6 +33,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
           <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===2?<><strong>{cell.split("\n")[0]}</strong><small className="block">{cell.split("\n")[1]}</small></>:cell}</td>)}</tr>)}</tbody>
         </table>
       </div>}
+      {data.salesInvoice&&<div className="my-2 print:hidden"><PricingBadge tier={data.pricingTier??"regular"}/></div>}
       <div className={styles.summary}>
         <div><strong className={styles.status}>{data.status}</strong>{view.statusDetail&&<p>{view.statusDetail}</p>}{data.documentNote&&<p>{data.documentNote}</p>}</div>
         <Facts rows={view.moneyRows}/>
@@ -44,6 +46,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
           <a href={pharmaDevUrl}>Issued by PharmaDev</a>
         </div>
       </footer>
+      {data.salesInvoice&&data.pricingTier==="warranty"&&<div className="mt-3 rounded-lg border border-emerald-600/25 bg-emerald-500/10 p-3 text-center text-sm font-semibold text-emerald-800 print:hidden">{warrantyInvoiceLabel}</div>}
     </section>
     {view.terms.length>0&&<section className={styles.back} aria-label="Reverse side">
       <header><h2>{view.title} · Reverse side</h2><p>{data.reference}</p></header>

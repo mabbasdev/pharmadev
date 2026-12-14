@@ -85,8 +85,13 @@ export default function MedicineEditor({ medicine, options, currency, images, up
                 items={[{value:"none",label:"No preferred supplier"},...options.filter(o=>o.kind==="supplier").map(o=>({value:o.id,label:o.name}))]}/>
             </Field>
             <LookupField kind="unit" label="Base unit" name="unitId" value={medicine?.base_unit_id} options={options} />
-            <Field label={`Selling price (${currency})`} name="sellingPrice">
+            <Field label={`Regular price (${currency})`} name="sellingPrice">
               <Input className={inputTheme} id="sellingPrice" name="sellingPrice" inputMode="decimal" required defaultValue={medicine?.selling_price ?? ""} />
+            </Field>
+            <Field label={`Warranty price (${currency})`} name="warrantyPrice">
+              <Input className={inputTheme} id="warrantyPrice" name="warrantyPrice" inputMode="decimal"
+                aria-describedby="warranty-price-help" defaultValue={medicine?.warranty_price ?? ""} />
+              <p id="warranty-price-help" className="text-xs text-muted-foreground">Below regular price and above the cost of the lot sold.</p>
             </Field>
             <Field label="Prescription required" name="requiresPrescription">
               <CatalogSelect label="Prescription required" id="requiresPrescription" name="requiresPrescription"

@@ -22,6 +22,7 @@ const medicineInput = z.object({
   unitId: z.uuid(),
   medicineType: z.string().regex(/^[a-z]+$/).max(32),
   sellingPrice: money,
+  warrantyPrice: z.union([money,z.literal("")]).optional().default(""),
   status: z.enum(["active", "inactive"]),
   requiresPrescription: z.enum(["yes", "no"]),
 });
@@ -46,6 +47,9 @@ export async function saveMedicine(form: FormData) {
   const result = medicineInput.safeParse(Object.fromEntries(form));
   if (!result.success) return "Check the required fields, SKU, barcode and selling price.";
   const m = result.data;
+  if(m.warrantyPrice && (Number(m.warrantyPrice)<=0 || Number(m.warrantyPrice)>=Number(m.sellingPrice)))
+    return "Warranty price must be positive and below the regular price.";
+  const warrantyPrice=m.warrantyPrice||null;
   const id = m.id || randomUUID();
   const uploads: { slot: number; fileId: string; url: string }[] = [];
   let committing = false;
@@ -55,9 +59,13 @@ export async function saveMedicine(form: FormData) {
     if (!settings.medicine_catalog) return "The Medicines catalog is disabled for this distributor.";
     const { sql, distributor } = developmentConnection();
     if (m.id) {
-      const rows = await sql`SELECT m.id FROM medicines m JOIN distributors d ON d.id = m.distributor_id
+      const [existing] = await sql`SELECT c.purchase_price,
+        c.purchase_price IS NULL OR ${warrantyPrice}::numeric > c.purchase_price AS above_reference_cost
+        FROM medicines m JOIN distributors d ON d.id = m.distributor_id
+        LEFT JOIN medicine_catalog c ON c.id=m.id AND c.distributor_id=m.distributor_id
         WHERE m.id = ${id} AND d.code = ${distributor} AND m.archived_at IS NULL`;
-      if (!rows.length) return "This medicine could not be found.";
+      if (!existing) return "This medicine could not be found.";
+      if (warrantyPrice && !existing.above_reference_cost) return "Warranty price must be above the current reference purchase cost.";
     }
 
     const slots = [1, 2, 3, 4, 5];
@@ -90,7 +98,7 @@ export async function saveMedicine(form: FormData) {
       ? sql`
           UPDATE medicines m SET medicine_type_code = ${m.medicineType}, sku = ${m.sku}, name = ${m.name}, generic_name = ${m.genericName},
             formula = ${m.formula || null}, barcode = ${m.barcode || null}, category_id = ${m.categoryId},
-            preferred_supplier_id = ${m.supplierId==="none"?null:m.supplierId}, base_unit_id = ${m.unitId}, selling_price = ${m.sellingPrice},
+            preferred_supplier_id = ${m.supplierId==="none"?null:m.supplierId}, base_unit_id = ${m.unitId}, selling_price = ${m.sellingPrice}, warranty_price = ${warrantyPrice},
             status = ${m.status}, requires_prescription = ${m.requiresPrescription === "yes"}, updated_at = now()
           FROM distributors d WHERE m.id = ${id} AND d.id = m.distributor_id AND d.code = ${distributor}
             AND m.archived_at IS NULL
@@ -98,9 +106,9 @@ export async function saveMedicine(form: FormData) {
         `
       : sql`
           INSERT INTO medicines (id, distributor_id, sku, name, generic_name, formula, barcode, category_id,
-                                 preferred_supplier_id, base_unit_id, selling_price, status, requires_prescription, medicine_type_code)
+                                 preferred_supplier_id, base_unit_id, selling_price, warranty_price, status, requires_prescription, medicine_type_code)
           SELECT ${id}, d.id, ${m.sku}, ${m.name}, ${m.genericName}, ${m.formula || null}, ${m.barcode || null},
-                 ${m.categoryId}, ${m.supplierId==="none"?null:m.supplierId}, ${m.unitId}, ${m.sellingPrice}, ${m.status},
+                 ${m.categoryId}, ${m.supplierId==="none"?null:m.supplierId}, ${m.unitId}, ${m.sellingPrice}, ${warrantyPrice}, ${m.status},
                  ${m.requiresPrescription === "yes"}, ${m.medicineType}
           FROM distributors d WHERE d.code = ${distributor}
           RETURNING id

@@ -1,7 +1,9 @@
+import { invoiceRoundingAdjustment, invoiceUnits } from "./invoice-arithmetic";
 import { formatCurrency } from "@/lib/utils";
 import { invoiceDefaults, invoiceItemName, type InvoiceData, type InvoiceLine } from "./invoices";
 
 export const salesInvoiceQrOptions={margin:4,width:288,errorCorrectionLevel:"M"} as const;
+export const warrantyInvoiceLabel="WARRANTY - LICENSED SALE";
 export const pharmaDevUrl="https://pharmadev.net";
 const pakistan="Asia/Karachi";
 const dateFormat=new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:pakistan});
@@ -21,9 +23,12 @@ export function salesInvoiceDisplay(data:InvoiceData){
   if(data.purchaseDocument)return purchaseDisplay(data,data.purchaseDocument,money);
   const date=dateFormat.format(new Date(data.date)).replace(/ (\d{4})$/,", $1");
   const credit=Boolean(data.originalReference);
-  const terms=[["Payment terms",data.settings.paymentTerms],["Warranty",data.settings.warranty]].filter(([,value])=>value);
+  const terms=[["Payment terms",data.settings.paymentTerms],
+    ...(data.pricingTier==="warranty"?[["Coverage terms",data.settings.warranty]]:[])].filter(([,value])=>value);
+  const rounding=invoiceRoundingAdjustment(invoiceUnits(data.subtotal),data.net);
   const moneyRows:[string,string][]=[
     ["Gross subtotal",money(data.subtotal)],["Discount",Number(data.discount)>0?money(data.discount):"—"],
+    ...(Number(rounding)>0?[["Rounding adjustment",money(rounding)] as [string,string]]:[]),
     [credit?"Tax credited":`Tax (${Number(data.taxRate)}%)`,money(data.tax)],
     [credit?"Total credit":"Invoice total",money(data.total)],
   ];

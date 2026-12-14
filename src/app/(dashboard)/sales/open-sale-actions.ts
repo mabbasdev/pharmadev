@@ -9,7 +9,7 @@ import { readFeatureSettings } from "@/lib/features/settings";
 const rate=z.coerce.number().min(0).max(100);
 const revision=z.object({id:z.uuid(),replacement:z.uuid(),credit:z.uuid(),balance:z.string().regex(/^\d+(\.\d{1,4})?$/),
   reason:z.string().trim().min(3).max(500),taxRate:rate,discount:rate,
-  items:z.array(z.object({medicineId:z.uuid(),quantity:z.coerce.number().int().min(1).max(1000000),discount:rate})).min(1).max(100)})
+  items:z.array(z.object({medicineId:z.uuid(),quantity:z.coerce.number().int().min(1).max(1000000),discount:rate})).min(1).max(250)})
   .refine(data=>new Set(data.items.map(item=>item.medicineId)).size===data.items.length);
 async function allowed(path:string){
   return workspaceConfigured()&&routeFeatureState(path,(await readFeatureSettings()).policies)==="available";
@@ -38,7 +38,7 @@ export async function reviseSale(raw:unknown) {
     return {id:replacement};
   }catch(error){
     const detail=error instanceof Error?error.message:"";
-    const message=["Only current unpaid sales","replacement total cannot","Insufficient","Not enough","warehouse is","Customer is","workspace currency"].find(part=>detail.toLowerCase().includes(part.toLowerCase()));
+    const message=["Only current unpaid sales","replacement total cannot","Insufficient","Not enough","warehouse is","Customer is","workspace currency","warranty price"].find(part=>detail.toLowerCase().includes(part.toLowerCase()));
     return {error:message?detail:"Could not revise this sale. Check its status, customer and warehouse stock."};
   }
 }

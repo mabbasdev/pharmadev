@@ -14,7 +14,7 @@ export async function readCatalog(id?: string, includeArchived = false) {
     sql`
       SELECT c.id, c.sku, c.name, c.generic_name, c.formula, c.barcode, c.category_id, c.brand_id,
              c.base_unit_id, c.category, c.brand, c.base_unit, c.requires_prescription, c.status,
-             c.selling_price, c.purchase_price, c.old_purchase_price, c.latest_purchase_price,
+             c.selling_price, m.warranty_price::text, c.purchase_price, c.old_purchase_price, c.latest_purchase_price,
              c.latest_supplier,m.preferred_supplier_id,preferred.name AS preferred_supplier,c.currency, images.urls[1] AS primary_image, array_to_json(images.urls)::text AS image_urls,
              CASE WHEN stock.available_quantity IS NOT NULL THEN stock.available_quantity
                   WHEN legacy.unallocated_quantity IS NOT NULL OR EXISTS (SELECT 1 FROM inventory_batches b WHERE b.distributor_id=m.distributor_id AND b.medicine_id=m.id)

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { Columns3, Eye, FileText } from "lucide-react";
+import { PricingBadge } from "@/components/ui/pricing-badge";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -66,7 +67,10 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
     if(currencyFields.has(key))return formatCurrency(String(key==="net"?row.subtotal??row.net??0:row[key]??0),row.currency);
     switch(key){
       case "posted_at":return formatDateTime(row.posted_at);
-      case "customer":return row.customer_id&&!restricted?<Link className="text-primary hover:underline" href={`/customers/all/${row.customer_id}`}>{row.customer||"Customer"}</Link>:row.customer||"Walk-in";
+      case "customer":return <div className="grid justify-items-start gap-1">
+        {row.customer_id&&!restricted?<Link className="text-primary hover:underline" href={`/customers/all/${row.customer_id}`}>{row.customer||"Customer"}</Link>:row.customer||"Walk-in"}
+        <PricingBadge tier={row.pricing_tier??"regular"}/>
+      </div>;
       case "payment_status":return <SaleStatus status={row.payment_status}/>;
       case "shipment_status":return shipmentLabels[row.shipment_status as keyof typeof shipmentLabels]??"—";
       case "payment":return <span className="capitalize">{row.payment||"—"}</span>;

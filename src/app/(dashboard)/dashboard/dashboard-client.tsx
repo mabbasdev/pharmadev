@@ -55,6 +55,14 @@ const statCards = [
     iconColor: "text-info",
   },
   {
+    title: "Customer Receivables",
+    path: "/customers/transactions",
+    detail: "Outstanding customer balances after payments and credits",
+    icon: Clock,
+    iconBg: "bg-warning/10",
+    iconColor: "text-warning",
+  },
+  {
     title: "Pending Purchase Payments",
     path: "/purchases/all",
     href: "/purchases/all?status=pending",
@@ -103,7 +111,7 @@ function RestrictedCard({ title }: { title: string }) {
 export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend, operatorName }: {
   catalogCounts: Partial<Record<string, number>>;
   categoryData: { category: string; value: number }[];
-  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string}} | null;
+  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string;customer_receivables:string}} | null;
   range:TimeRange;
   operatorName:string;
   trend:ChartPoint[]|null;
@@ -115,6 +123,7 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
   const financial: Record<string,string | undefined> = {
     "Today's Sales":ledger?.totals.today,"Revenue This Month":ledger?.totals.revenue,
     "Net Purchases":ledger?.totals.purchases,"Net Supplier Payments":ledger?.totals.supplier_payments,
+    "Customer Receivables":ledger?.totals.customer_receivables,
     "Pending Purchase Payments":ledger?.totals.pending_purchase_payments,"Gross Profit":ledger?.totals.profit??undefined,
   };
   return (
@@ -138,7 +147,7 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
             footer={<Link className="text-sm font-medium text-primary hover:underline" href={card.href??card.path}>
               <span className="sr-only">{card.title} · </span>{card.href?.includes("status=pending")?"View pending purchases":"View details"}
             </Link>}
-            value={financial[card.title]!==undefined?formatCurrency(Number(financial[card.title])):catalogCounts[card.title]?.toLocaleString("en")??"—"}
+            value={financial[card.title]!==undefined?formatCurrency(financial[card.title]!):catalogCounts[card.title]?.toLocaleString("en")??"—"}
             icon={card.icon} iconBg={card.iconBg} iconColor={card.iconColor}/>;
 
         })}

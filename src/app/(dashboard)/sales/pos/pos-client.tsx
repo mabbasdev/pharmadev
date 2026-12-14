@@ -1,5 +1,8 @@
 "use client";
 
+import { PricingBadge } from "@/components/ui/pricing-badge";
+import { customerPricingTier } from "@/lib/inventory/pricing-tier";
+import { invoiceAmount, invoiceDiscount, invoiceRoundingAdjustment, invoiceUnits, lineGross } from "@/lib/inventory/invoice-arithmetic";
 import { OutstandingBalances } from "./outstanding-balances";
 import { CatalogSelect } from "../../inventory/medicines/catalog-fields";
 import CustomerPicker from "./customer-picker";
@@ -27,6 +30,7 @@ interface CartItem {
   id: string;
   name: string;
   price: number;
+  warrantyPrice: number | null;
   quantity: number;
   stock: number;
   batch: string;
@@ -43,6 +47,7 @@ export interface PosMedicine {
   formula: string;
   barcode: string;
   price: number;
+  warrantyPrice: number | null;
   stock: number;
   recorded: boolean;
   batch: string;
@@ -152,7 +157,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
       if (existing.quantity >= med.stock) { toast.warning("Cannot exceed available stock"); return; }
       setCart(cart.map((c) => c.id === med.id ? { ...c, quantity: c.quantity + 1 } : c));
     } else {
-      setCart([...cart, { id: med.id, name: med.name, price: med.price, quantity: 1, stock: med.stock, batch: med.batch, image: med.image, discount: 0 }]);
+      setCart([...cart, { id: med.id, name: med.name, price: med.price, warrantyPrice:med.warrantyPrice, quantity: 1, stock: med.stock, batch: med.batch, image: med.image, discount: 0 }]);
     }
     toast.success(`${med.name} added to cart`, { duration: 1500 });
   };
@@ -265,17 +270,26 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const removeFromCart = (id: string) => setCart(cart.filter((c) => c.id !== id));
   const clearCart = () => { setCart([]); setShowCheckout(false); setAmountReceived(""); setGlobalDiscount(0); setTaxRate(0); setPrevious({}); setCustomer(null);setWalkInNote(""); setReview(null); retry.current=null; };
 
-  const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount,...(i.unitPrice?{unitPrice:i.unitPrice,...(i.rememberPrice?{rememberPrice:true as const}:{})}:{})})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
+  const customerForPricing=access("/customers/all")==="available"?customer:null;
+  const pricingTier=customerPricingTier(customerForPricing);
+  const warranty=pricingTier==="warranty";
+  const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount,...(!warranty&&i.unitPrice?{unitPrice:i.unitPrice,...(i.rememberPrice?{rememberPrice:true as const}:{})}:{})})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
   const signature=JSON.stringify(draft);
   const quote=signature===review?.signature ? review.quote : null;
-  const subtotal=quote?.lines.reduce((sum,line)=>sum+Number(line.unitPrice)*line.quantity,0)??0;
-  const discount=Math.max(0,Math.round((subtotal-Number(quote?.net??0))*100)/100);
-  const tax=Number(quote?.tax ?? 0);
-  const grandTotal=Number(quote?.total ?? 0);
-  const collected=Number(amountReceived);
-  const change=Math.max(0,Math.round((collected-grandTotal)*100)/100);
-  const balance=Math.max(0,Math.round((grandTotal-collected)*100)/100);
-  const previousTotal=Object.values(previous).reduce((total,value)=>total+Number(value),0);
+  const subtotalUnits=quote?.lines.reduce((sum,line)=>sum+lineGross(line.unitPrice,line.quantity),BigInt(0))??BigInt(0);
+  const subtotal=invoiceAmount(subtotalUnits);
+  const discount=invoiceDiscount(subtotalUnits,quote?.net??"0");
+  const rounding=invoiceRoundingAdjustment(subtotalUnits,quote?.net??"0");
+  const tax=quote?.tax??"0";
+  const grandTotal=quote?.total??"0";
+  const zero=BigInt(0), totalUnits=invoiceUnits(grandTotal);
+  const collected=/^\d{1,22}(\.\d{0,2})?$/.test(amountReceived)?invoiceUnits(amountReceived):zero;
+  const difference=collected-totalUnits;
+  const change=difference>zero?difference:zero;
+  const balance=difference<zero?-difference:zero;
+  const scale=BigInt(10000);
+  const roundedUp=(totalUnits+scale-BigInt(1))/scale;
+  const previousTotal=Object.values(previous).reduce((total,value)=>total+invoiceUnits(value),zero);
   const paying=showCheckout && quote!==null;
   const totalItems = cart.reduce((s, c) => s + c.quantity, 0);
 
@@ -299,14 +313,18 @@ export default function POSClient({ products, warehouses, quantities,customers,g
     inFlight.current=true;
     setBusy(true);
     try {
-      if(cart.some(item=>item.unitPrice&&!/^\d{1,10}(\.\d{1,4})?$/.test(item.unitPrice))){
+      if(!warranty&&cart.some(item=>item.unitPrice&&!/^\d{1,10}(\.\d{1,4})?$/.test(item.unitPrice))){
         toast.error("Enter a valid unit selling price, or clear the price override.");
+        return;
+      }
+      if(cart.length>250){
+        toast.error("An invoice can include up to 250 different medicines.");
         return;
       }
       const response=await quoteSale(draft);
       if (!response.quote) { toast.error(response.error); return; }
       setReview({quote:response.quote,signature});
-      setAmountReceived(Number(response.quote.total).toFixed(2));
+      setAmountReceived(response.quote.total);
       if(isScanning) stopScanning();
       setShowCheckout(true);
     } catch { toast.error("Could not load a sale quote."); }
@@ -459,7 +477,9 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                   <p className="text-[10px] text-muted-foreground mt-0.5">{med.unit} &middot; {med.category}</p>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
                     <div>
-                      <span className="whitespace-nowrap text-sm font-bold text-primary">{formatCurrency(med.price)}</span>
+                      <span className="text-right text-sm font-bold text-primary">{warranty
+                        ? med.warrantyPrice===null?"Warranty price required":formatCurrency(med.warrantyPrice)
+                        : formatCurrency(med.price)}</span>
                     </div>
                     <span className={cn("whitespace-nowrap rounded-full px-2 py-1 text-[10px] font-medium", med.stock === 0 ? "bg-muted text-muted-foreground" : isLow ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
                       {med.stock === 0 ? "Out of stock" : `${med.stock} available`}
@@ -526,6 +546,8 @@ export default function POSClient({ products, warehouses, quantities,customers,g
             </div>
             {access("/customers/all")==="available" && <CustomerPicker customers={[...customers,...added.filter(c=>!customers.some(p=>p.id===c.id))]}
               groups={groups} value={customer} canCreate={canCreateCustomer} onChange={c=>{setPrevious({});setCustomer(c);if(c&&!customers.some(p=>p.id===c.id))setAdded(a=>[...a.filter(p=>p.id!==c.id),c]);}}/>}
+            <div className="flex flex-wrap items-center gap-2"><PricingBadge tier={pricingTier}/>
+              {warranty&&<span className="text-xs text-muted-foreground">Rates are confirmed against allocated lots at review.</span>}</div>
             {!draft.customerId&&<label className="grid gap-1.5 text-sm font-medium">Walk-in sale notes
               <textarea maxLength={500} rows={2} value={walkInNote} onChange={event=>setWalkInNote(event.target.value)}
                 placeholder="Add an internal note about this sale" className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm"/>
@@ -559,9 +581,9 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">{formatCurrency(item.price)} catalog price &middot; {item.batch}</p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">{warranty?(item.warrantyPrice===null?"Warranty price required":`${formatCurrency(item.warrantyPrice)} warranty price`):`${formatCurrency(item.price)} catalog price`} &middot; {item.batch}</p>
 
-                    <div className="mt-3 grid gap-2">
+                    {!warranty&&<div className="mt-3 grid gap-2">
                       <label className="grid gap-1 text-xs">Override unit selling price
                         <Input type="text" inputMode="decimal" placeholder="Use allocated stock price"
                           value={item.unitPrice??""} onChange={event=>{
@@ -574,7 +596,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                           onCheckedChange={checked=>setCart(items=>items.map(i=>i.id===item.id?{...i,rememberPrice:checked===true}:i))}/>
                         Save for allocated lots or the catalog if untracked stock is used
                       </label>}
-                    </div>
+                    </div>}
 
                     {/* Quantity & Price Row */}
                     <div className="flex items-center justify-between mt-2">
@@ -594,7 +616,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                         </button>
                       </div>
                       <p className="text-sm font-bold text-foreground">
-                        {formatCurrency(Number(item.unitPrice || item.price) * item.quantity * (1 - item.discount / 100))}
+                        {warranty&&item.warrantyPrice===null?"—":formatCurrency(Number(warranty?item.warrantyPrice:item.unitPrice||item.price) * item.quantity * (1 - item.discount / 100))}
                       </p>
                     </div>
                   </div>
@@ -627,31 +649,33 @@ export default function POSClient({ products, warehouses, quantities,customers,g
         </>}
 
         {paying && <section aria-label="Payment" className="space-y-4 p-4 sm:p-5">
+          <PricingBadge tier={quote.pricingTier??"regular"}/>
           <div><h2 className="text-base font-bold">Payment</h2><p className="text-sm text-muted-foreground">{customer?.name || "Walk-in customer"} · {totalItems} units</p>{!draft.customerId&&walkInNote.trim()&&<p className="mt-2 whitespace-pre-wrap break-words text-sm text-muted-foreground">{walkInNote.trim()}</p>}</div>
           <details className="rounded-xl border bg-background p-3 text-sm">
             <summary className="cursor-pointer font-medium">Allocated stock and unit prices</summary>
             <ul className="mt-2 divide-y">{quote.lines.map(line=><li key={line.layerId} className="flex justify-between gap-2 py-2">
-              <span>{line.name} · {line.lot||"Untracked lot"}</span><span>{line.quantity} × {formatCurrency(Number(line.unitPrice))}</span>
+              <span>{line.name} · {line.lot||"Untracked lot"}</span><span>{line.quantity} × {formatCurrency(line.unitPrice)}</span>
             </li>)}</ul>
           </details>
           <dl className="space-y-2 rounded-xl border bg-background p-3 text-sm">
             <div className="flex justify-between"><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
-            {discount>0&&<div className="flex justify-between text-success"><dt>Discount{Number(quote.customerDiscount)>0?` (includes ${Number(quote.customerDiscount)}% customer group discount)`:""}</dt><dd>−{formatCurrency(discount)}</dd></div>}
+            {Number(discount)>0&&<div className="flex justify-between text-success"><dt>Discount{Number(quote.customerDiscount)>0?` (includes ${Number(quote.customerDiscount)}% customer group discount)`:""}</dt><dd>−{formatCurrency(discount)}</dd></div>}
+            {Number(rounding)>0&&<div className="flex justify-between"><dt>Rounding adjustment</dt><dd>{formatCurrency(rounding)}</dd></div>}
             <div className="flex justify-between"><dt>Tax ({taxRate}%)</dt><dd>{formatCurrency(tax)}</dd></div>
             <div className="flex justify-between border-t pt-2 font-bold"><dt>Total</dt><dd>{formatCurrency(grandTotal)}</dd></div>
           </dl>
           <div className="grid grid-cols-3 gap-2" aria-label="Payment method">
             {([{id:"cash",label:"Cash",icon:Banknote},{id:"card",label:"Card",icon:CreditCard},{id:"mobile",label:"Mobile",icon:Smartphone}]).filter(method=>!offlineCheckout||method.id==="cash").map(({id,label,icon:Icon})=>
               <Button key={id} type="button" aria-pressed={paymentMethod===id} variant={paymentMethod===id?"default":"outline"}
-                onClick={()=>{setPaymentMethod(id);if(id!=="cash"&&collected>grandTotal)setAmountReceived(grandTotal.toFixed(2));}}><Icon className="size-4"/>{label}</Button>)}
+                onClick={()=>{setPaymentMethod(id);if(id!=="cash"&&collected>totalUnits)setAmountReceived(grandTotal);}}><Icon className="size-4"/>{label}</Button>)}
           </div>
           <div className="grid gap-2">
             <Label htmlFor="amount-collected">Amount received for this sale</Label>
             <Input id="amount-collected" type="number" inputMode="decimal" min={0} step="0.01" max={paymentMethod==="cash"?undefined:quote.total}
               value={amountReceived} onChange={e=>{if(/^\d*(\.\d{0,2})?$/.test(e.target.value))setAmountReceived(e.target.value);}}/>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={()=>setAmountReceived(grandTotal.toFixed(2))}>Exact {formatCurrency(grandTotal)}</Button>
-              {paymentMethod==="cash" && <Button size="sm" variant="outline" onClick={()=>setAmountReceived(String(Math.ceil(grandTotal)))}>Round up {formatCurrency(Math.ceil(grandTotal))}</Button>}
+              <Button size="sm" variant="outline" onClick={()=>setAmountReceived(grandTotal)}>Exact {formatCurrency(grandTotal)}</Button>
+              {paymentMethod==="cash" && <Button size="sm" variant="outline" onClick={()=>setAmountReceived(String(roundedUp))}>Round up {formatCurrency(String(roundedUp))}</Button>}
               <Button size="sm" variant="outline" disabled={!customer} onClick={()=>setAmountReceived("0")}>Mark unpaid</Button>
             </div>
           </div>
@@ -660,15 +684,15 @@ export default function POSClient({ products, warehouses, quantities,customers,g
           })}}/>}
           <dl className="space-y-2 rounded-xl bg-muted p-3 text-sm">
             <div className="flex justify-between"><dt>Payment status</dt><dd className="font-semibold">{!balance?"Paid":collected>0?"Partial":"Unpaid"}</dd></div>
-            {balance>0 && <div className="flex justify-between"><dt>Balance due on this sale</dt><dd>{formatCurrency(balance)}</dd></div>}
-            {previousTotal>0 && <><div className="flex justify-between"><dt>Earlier invoices selected</dt><dd>{formatCurrency(previousTotal)}</dd></div>
-              <div className="flex justify-between"><dt>Total to collect now</dt><dd>{formatCurrency(collected+previousTotal)}</dd></div></>}
-            {paymentMethod==="cash" && <div className="flex justify-between"><dt>Change</dt><dd>{formatCurrency(change)}</dd></div>}
+            {balance>0 && <div className="flex justify-between"><dt>Balance due on this sale</dt><dd>{formatCurrency(invoiceAmount(balance))}</dd></div>}
+            {previousTotal>0 && <><div className="flex justify-between"><dt>Earlier invoices selected</dt><dd>{formatCurrency(invoiceAmount(previousTotal))}</dd></div>
+              <div className="flex justify-between"><dt>Total to collect now</dt><dd>{formatCurrency(invoiceAmount(collected+previousTotal))}</dd></div></>}
+            {paymentMethod==="cash" && <div className="flex justify-between"><dt>Change</dt><dd>{formatCurrency(invoiceAmount(change))}</dd></div>}
           </dl>
           {!customer && balance>0 && <p className="text-sm text-warning">Select a saved customer to leave a balance.</p>}
           <div className="grid grid-cols-2 gap-2">
             <Button variant="outline" onClick={()=>setShowCheckout(false)}>Back to order</Button>
-            <Button onClick={handleCheckout} disabled={busy || (!customer&&balance>0) || !/^\d+(\.\d{0,2})?$/.test(amountReceived) || (paymentMethod!=="cash"&&collected>grandTotal)}>
+            <Button onClick={handleCheckout} disabled={busy || (!customer&&balance>0) || !/^\d+(\.\d{0,2})?$/.test(amountReceived) || (paymentMethod!=="cash"&&collected>totalUnits)}>
               <CheckCircle className="size-4"/> Complete sale
             </Button>
           </div>

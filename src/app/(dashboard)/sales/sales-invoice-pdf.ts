@@ -1,13 +1,15 @@
 import type { InvoiceData } from "@/lib/inventory/invoices";
-import { pharmaDevUrl, salesInvoiceDisplay, salesInvoiceQrOptions } from "@/lib/inventory/sales-invoice-display";
+import { pharmaDevUrl, salesInvoiceDisplay, salesInvoiceQrOptions, warrantyInvoiceLabel } from "@/lib/inventory/sales-invoice-display";
 
-export async function downloadSalesInvoice(data:InvoiceData){
+export async function buildSalesInvoicePdf(data:InvoiceData){
   const {jsPDF}=await import("jspdf");
   const qr=data.shareUrl?await (await import("qrcode")).default.toDataURL(data.shareUrl,salesInvoiceQrOptions):null;
   const doc=new jsPDF({unit:"mm",format:"a4"});
   const view=salesInvoiceDisplay(data);
   const ink="#164e3c", pale="#edf4ef", margin=12, right=198, usable=186;
-  let bottom=qr?262:280;
+  const warranty=data.salesInvoice&&data.pricingTier==="warranty";
+  const ordinaryBottom=qr?262:280;
+  let bottom=warranty?Math.min(ordinaryBottom,262):ordinaryBottom;
   let y=15;
   const font=(size:number,bold=false,color="#182421")=>doc.setFont("helvetica",bold?"bold":"normal").setFontSize(size).setTextColor(color);
   function wrap(value:string,width:number):string[]{
@@ -20,7 +22,7 @@ export async function downloadSalesInvoice(data:InvoiceData){
   }
   function fit(height:number){
     if(y+height<=bottom)return false;
-    doc.addPage();y=16;return true;
+    doc.addPage();y=16;bottom=ordinaryBottom;return true;
   }
   function block(title:string,x:number,top:number,width:number,rows:string[][]){
     doc.setFillColor(ink).rect(x,top,width,6,"F");
@@ -119,10 +121,21 @@ export async function downloadSalesInvoice(data:InvoiceData){
       y+=8;
     }
   }
+  if(warranty){
+    doc.setPage(1);
+    doc.setFillColor(pale).setDrawColor(ink).roundedRect(37,270,161,12,2,2,"FD");
+    font(10,true,ink);
+    doc.text(warrantyInvoiceLabel,117.5,277.5,{align:"center"});
+  }
   const pages=doc.getNumberOfPages();
   for(let page=1;page<=pages;page++){
     doc.setPage(page);font(8,false,"#536572");
     doc.text(`${page} / ${pages}`,right,289,{align:"right"});
   }
+  return doc;
+}
+
+export async function downloadSalesInvoice(data:InvoiceData){
+  const doc=await buildSalesInvoicePdf(data);
   doc.save(`${data.reference}.pdf`);
 }

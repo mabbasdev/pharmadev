@@ -26,7 +26,7 @@ const groupFields = z.object({ version:z.string().max(80).nullable(), name:z.str
   code:z.string().max(32).regex(/^(?:[A-Za-z0-9-]+|LOT-[0-9]+-(?:0[1-9]|1[0-2]):[0-9]{4})$/i).nullable(), items:z.array(priced).min(1).max(100).refine(uniqueItems) });
 const archiveGroup = z.object({archive:z.literal(true),version:z.string().min(1).max(80)});
 const cart = z.object({
-  warehouseId: id, items: z.array(item.extend({ discount: percent, unitPrice: money.optional(), rememberPrice: z.literal(true).optional() }).refine(i=>!i.rememberPrice||i.unitPrice!==undefined)).min(1).max(100),
+  warehouseId: id, items: z.array(item.extend({ discount: percent, unitPrice: money.optional(), rememberPrice: z.literal(true).optional() }).refine(i=>!i.rememberPrice||i.unitPrice!==undefined)).min(1).max(250),
   discount: percent, taxRate: percent, customerId:id.nullable().optional(),
 });
 const documents = {
@@ -49,7 +49,7 @@ const documents = {
     payment: z.enum(["cash", "card", "mobile"]), paidAmount:z.string().regex(/^\d{1,22}(\.\d{1,2})?$/),
     previousPayments:z.array(z.object({saleId:id,amount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/)})).max(50)
       .refine(items=>new Set(items.map(item=>item.saleId)).size===items.length).optional(),
-    quotedLines: z.array(z.object({ layerId: id, name: z.string(), lot: z.string(), quantity: count, unitPrice: money, revenue: z.string().regex(/^\d+(\.\d{1,4})?$/) })).min(1),
+    quotedLines: z.array(z.object({ layerId: id, name: z.string(), lot: z.string(), quantity: count, unitPrice: money, pricingTier: z.literal("warranty").optional(), pricingLicense: z.string().max(100).optional(), revenue: z.string().regex(/^\d+(\.\d{1,4})?$/) })).min(1),
     quotedTotal: z.string().regex(/^\d+(\.\d{1,4})?$/),
   }).refine(sale=>!sale.customerId||!sale.walkInNote) },
 } as const;

@@ -1,4 +1,6 @@
 "use client";
+import { PricingBadge } from "@/components/ui/pricing-badge";
+import { customerPricingTier } from "@/lib/inventory/pricing-tier";
 import { useState } from "react";
 import { Building2,ChevronDown,Plus,UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -31,7 +33,7 @@ export default function CustomerPicker({customers,groups,value,onChange,canCreat
           {results.map(c=><button key={c.id} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
             onClick={()=>{onChange(c);setOpen(false);}}>
             {c.kind==="pharmacy"?<Building2 className="size-4 shrink-0"/>:<UserRound className="size-4 shrink-0"/>}
-            <span className="min-w-0 flex-1 truncate">{c.name}</span>{c.group_name&&<span className="rounded-full bg-primary/10 px-2 py-1 text-xs">{c.group_name}</span>}
+            <span className="min-w-0 flex-1 truncate">{c.name}</span><PricingBadge customer tier={customerPricingTier(c)}/>{c.group_name&&<span className="rounded-full bg-primary/10 px-2 py-1 text-xs">{c.group_name}</span>}
           </button>)}
           {!results.length&&q&&<p className="p-2 text-xs text-muted-foreground">No matching customers.</p>}
         </div>

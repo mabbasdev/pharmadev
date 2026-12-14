@@ -1,3 +1,4 @@
+import { invoiceRoundingAdjustment, invoiceUnits } from "@/lib/inventory/invoice-arithmetic";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { invoiceItemName, type InvoiceData } from "@/lib/inventory/invoices";
 
@@ -22,6 +23,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   const money=(amount:string)=>formatCurrency(amount,data.currency);
   const settings=data.settings;
   const facts=[settings.address,settings.phone,settings.email,settings.website].filter(Boolean);
+  const rounding=invoiceRoundingAdjustment(invoiceUnits(data.subtotal),data.net);
   const totals:[string,string][]=purchase?[["Grand total",money(data.total)]]:receipt?[
     ["Grand total",money(data.total)],
     ...(data.status==="Not applicable"?[]:[
@@ -33,6 +35,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   ]:[
     ["Subtotal",money(data.subtotal)],
     ...(Number(data.discount)>0?[["Discount","-"+money(data.discount)] as [string,string]]:[]),
+    ...(Number(rounding)>0?[["Rounding adjustment",money(rounding)] as [string,string]]:[]),
     [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],[data.originalReference?"Total credit":"Grand total",money(data.total)],...(data.originalReference?[]:[["Paid",money(data.paid)] as [string,string]]),
     ...(data.originalReference||Number(data.refunded)>0?[[data.originalReference?"Payout":"Refunded",money(data.refunded)] as [string,string]]:[]),
     ...(!data.originalReference&&Number(data.credited)>0?[["Credited",money(data.credited!)] as [string,string]]:[]),
