@@ -1,4 +1,4 @@
--- Migration 032 and the standard QA seeds must be installed.
+-- Migration 033 and the standard QA seeds must be installed.
 -- Uses the empty TEMP warehouse. All fixture operations roll back.
 BEGIN;
 SET LOCAL search_path TO public, pg_catalog;
@@ -63,14 +63,14 @@ BEGIN
     IF SQLERRM NOT LIKE 'Warranty sales use the configured warranty price.%' THEN RAISE; END IF;
   END;
   BEGIN
-    UPDATE medicines SET warranty_price=NULL WHERE id=medicine;
+    UPDATE inventory_batches SET warranty_price=NULL WHERE distributor_id=workspace AND medicine_id=medicine AND lot_number='QA-'||receipt_id::text;
     PERFORM quote_inventory_sale(workspace,storage,checkout);
     RAISE EXCEPTION 'A missing warranty rate was accepted';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM NOT LIKE 'Set a warranty price for %' THEN RAISE; END IF;
   END;
   BEGIN
-    UPDATE medicines SET warranty_price=10 WHERE id=medicine;
+    UPDATE inventory_batches SET warranty_price=10 WHERE distributor_id=workspace AND medicine_id=medicine AND lot_number='QA-'||receipt_id::text;
     PERFORM quote_inventory_sale(workspace,storage,checkout);
     RAISE EXCEPTION 'A break-even warranty rate was accepted';
   EXCEPTION WHEN raise_exception THEN

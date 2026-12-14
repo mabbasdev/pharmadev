@@ -31,7 +31,7 @@ export async function GET(request: Request) {
       const cells = medicineTableCells(medicine);
       return [`${medicine.name} · ${medicine.generic_name}`, ...columns.map(({ key }) => {
         const value = cells[key];
-        return format === "pdf" && typeof value === "number" && (key === "purchase" || key === "oldPurchase" || key === "selling")
+        return format === "pdf" && typeof value === "number" && (key === "purchase" || key === "oldPurchase" || key === "selling" || key === "warranty")
           ? formatCurrency(value, currency) : value;
       })];
     }),

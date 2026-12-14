@@ -56,7 +56,7 @@ export function AssignExpiryForm({warehouses,layers,lots,initial,currency}:{curr
       {rows.map(row=>{
         const layer=available.find(entry=>entry.id===row.layer);
         const eligible=lots.filter(lot=>layer && lot.medicine_id===layer.medicine_id && lot.id!==layer.batch_id &&
-          lot.held===layer.held && lot.selling_price===layer.selling_price);
+          lot.held===layer.held && lot.selling_price===layer.selling_price && lot.warranty_price===layer.warranty_price);
         const selected=eligible.find(lot=>lot.id===row.destination);
         return <div className="space-y-3 rounded-lg border bg-background/40 p-3" key={row.key}>
           <Field label="Medicine and source lot"><CatalogSelect label="Medicine and source lot" value={row.layer} placeholder="Choose stock"

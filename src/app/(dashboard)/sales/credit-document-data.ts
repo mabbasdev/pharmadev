@@ -20,6 +20,7 @@ export async function creditDocumentData(id:string){
       const item=original.lines.find(item=>item.layerId===line.layer_id);
       return {name:line.name,sku:item?.sku,type:item?.type,lot:line.lot??"",quantity:line.quantity,
         unitPrice:line.unit_price,amount:line.net,expiry:item?.expiry,supplier:item?.supplier,
+        tax:line.tax??undefined,taxRate:item?.taxRate,
         discount:invoiceDiscount(lineGross(line.unit_price,line.quantity),line.net)};
     })};
   return {refund,data,total:Number(data.total)};

@@ -30,7 +30,7 @@ export function SalesInvoice({data}:{data:InvoiceData}){
       {view.lines.length>0&&<div className={styles.tableScroll}>
         <table className={styles.items}>
           <thead><tr>{view.headlines.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
-          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===2?<><strong>{cell.split("\n")[0]}</strong><small className="block">{cell.split("\n")[1]}</small></>:cell}</td>)}</tr>)}</tbody>
+          <tbody>{view.lines.map((row,index)=><tr key={index}>{row.map((cell,i)=><td key={i}>{i===2?<><strong>{cell.split("\n")[0]}</strong><small className="block">{cell.split("\n")[1]}</small></>:cell.includes("\n")?<>{cell.split("\n")[0]}<small className="block">{cell.split("\n")[1]}</small></>:cell}</td>)}</tr>)}</tbody>
         </table>
       </div>}
       {data.salesInvoice&&<div className="my-2 print:hidden"><PricingBadge tier={data.pricingTier??"regular"}/></div>}

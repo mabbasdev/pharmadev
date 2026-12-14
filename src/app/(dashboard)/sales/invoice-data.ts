@@ -32,6 +32,7 @@ export async function invoiceData(sale:InventoryDocument):Promise<InvoiceData> {
   const lines=(JSON.parse(sale.sale_lines??"[]") as SaleQuote["lines"]).map(line=>({
     name:line.name,...items[line.layerId],supplier:suppliers[line.layerId],lot:line.lot,quantity:line.quantity,unitPrice:line.unitPrice,amount:line.revenue,
     layerId:line.layerId,expiry:snapshot?.expiries?.[line.layerId],
+    tax:line.lineTax,taxRate:line.lineTaxRate,
     discount:invoiceDiscount(lineGross(line.unitPrice,line.quantity),line.revenue),
   }));
   const subtotal=lines.reduce((total,line)=>total+lineGross(line.unitPrice,line.quantity),BigInt(0));

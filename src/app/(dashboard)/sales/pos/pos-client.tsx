@@ -36,6 +36,7 @@ interface CartItem {
   batch: string;
   image: string;
   discount: number;
+  taxRate?: number;
   unitPrice?: string;
   rememberPrice?: boolean;
 }
@@ -273,7 +274,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const customerForPricing=access("/customers/all")==="available"?customer:null;
   const pricingTier=customerPricingTier(customerForPricing);
   const warranty=pricingTier==="warranty";
-  const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount,...(!warranty&&i.unitPrice?{unitPrice:i.unitPrice,...(i.rememberPrice?{rememberPrice:true as const}:{})}:{})})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
+  const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount,taxRate:i.taxRate??taxRate,...(!warranty&&i.unitPrice?{unitPrice:i.unitPrice,...(i.rememberPrice?{rememberPrice:true as const}:{})}:{})})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
   const signature=JSON.stringify(draft);
   const quote=signature===review?.signature ? review.quote : null;
   const subtotalUnits=quote?.lines.reduce((sum,line)=>sum+lineGross(line.unitPrice,line.quantity),BigInt(0))??BigInt(0);
@@ -478,7 +479,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
                     <div>
                       <span className="text-right text-sm font-bold text-primary">{warranty
-                        ? med.warrantyPrice===null?"Warranty price required":formatCurrency(med.warrantyPrice)
+                        ? med.warrantyPrice===null?"Priced by lot":formatCurrency(med.warrantyPrice)
                         : formatCurrency(med.price)}</span>
                     </div>
                     <span className={cn("whitespace-nowrap rounded-full px-2 py-1 text-[10px] font-medium", med.stock === 0 ? "bg-muted text-muted-foreground" : isLow ? "bg-warning/10 text-warning" : "bg-success/10 text-success")}>
@@ -581,7 +582,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">{warranty?(item.warrantyPrice===null?"Warranty price required":`${formatCurrency(item.warrantyPrice)} warranty price`):`${formatCurrency(item.price)} catalog price`} &middot; {item.batch}</p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">{warranty?(item.warrantyPrice===null?"Priced by lot":`${formatCurrency(item.warrantyPrice)} catalog warranty`):`${formatCurrency(item.price)} catalog price`} &middot; {item.batch}</p>
 
                     {!warranty&&<div className="mt-3 grid gap-2">
                       <label className="grid gap-1 text-xs">Override unit selling price
@@ -597,6 +598,17 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                         Save for allocated lots or the catalog if untracked stock is used
                       </label>}
                     </div>}
+
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                      <label className="grid gap-1 text-xs">Item discount (%)
+                        <Input type="number" min={0} max={100} step="0.001" value={item.discount}
+                          onChange={event=>{const discount=Math.min(100,Math.max(0,Number(event.target.value)));setCart(items=>items.map(i=>i.id===item.id?{...i,discount}:i));}}/>
+                      </label>
+                      <label className="grid gap-1 text-xs">Item tax (%)
+                        <Input type="number" min={0} max={100} step="0.001" value={item.taxRate??""} placeholder={`Default ${taxRate}%`}
+                          onChange={event=>{const taxRate=event.target.value===""?undefined:Math.min(100,Math.max(0,Number(event.target.value)));setCart(items=>items.map(i=>i.id===item.id?{...i,taxRate}:i));}}/>
+                      </label>
+                    </div>
 
                     {/* Quantity & Price Row */}
                     <div className="flex items-center justify-between mt-2">
@@ -616,7 +628,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                         </button>
                       </div>
                       <p className="text-sm font-bold text-foreground">
-                        {warranty&&item.warrantyPrice===null?"—":formatCurrency(Number(warranty?item.warrantyPrice:item.unitPrice||item.price) * item.quantity * (1 - item.discount / 100))}
+                        {warranty?"Priced at review":formatCurrency(Number(item.unitPrice||item.price) * item.quantity * (1 - item.discount / 100))}
                       </p>
                     </div>
                   </div>
@@ -633,11 +645,11 @@ export default function POSClient({ products, warehouses, quantities,customers,g
 
           <div className="grid gap-3 rounded-b-2xl border-t p-4">
             <div className="grid grid-cols-2 gap-2.5">
-              <label className="grid gap-1.5 text-xs font-medium">Tax (%)
+              <label className="grid gap-1.5 text-xs font-medium">Default tax (%)
                 <Input type="number" min={0} max={100} step="0.01" value={taxRate}
                   onChange={e=>setTaxRate(Math.min(100,Math.max(0,Number(e.target.value))))}/>
               </label>
-              <label className="grid gap-1.5 text-xs font-medium">Discount (%)
+              <label className="grid gap-1.5 text-xs font-medium">Order discount (%)
                 <Input type="number" min={0} max={100} step="0.01" value={globalDiscount}
                   onChange={e=>setGlobalDiscount(Math.min(100,Math.max(0,Number(e.target.value))))}/>
               </label>
@@ -654,14 +666,16 @@ export default function POSClient({ products, warehouses, quantities,customers,g
           <details className="rounded-xl border bg-background p-3 text-sm">
             <summary className="cursor-pointer font-medium">Allocated stock and unit prices</summary>
             <ul className="mt-2 divide-y">{quote.lines.map(line=><li key={line.layerId} className="flex justify-between gap-2 py-2">
-              <span>{line.name} · {line.lot||"Untracked lot"}</span><span>{line.quantity} × {formatCurrency(line.unitPrice)}</span>
+              <div><p>{line.name} · {line.lot||"Untracked lot"}</p>
+                <p className="text-xs text-muted-foreground">Item discount {Number(line.itemDiscount??0)}% · Tax {Number(line.lineTaxRate??taxRate)}%{line.lineTax!==undefined&&` (${formatCurrency(line.lineTax)})`}</p>
+              </div><span className="text-right">{line.quantity} × {formatCurrency(line.unitPrice)}</span>
             </li>)}</ul>
           </details>
           <dl className="space-y-2 rounded-xl border bg-background p-3 text-sm">
             <div className="flex justify-between"><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
             {Number(discount)>0&&<div className="flex justify-between text-success"><dt>Discount{Number(quote.customerDiscount)>0?` (includes ${Number(quote.customerDiscount)}% customer group discount)`:""}</dt><dd>−{formatCurrency(discount)}</dd></div>}
             {Number(rounding)>0&&<div className="flex justify-between"><dt>Rounding adjustment</dt><dd>{formatCurrency(rounding)}</dd></div>}
-            <div className="flex justify-between"><dt>Tax ({taxRate}%)</dt><dd>{formatCurrency(tax)}</dd></div>
+            <div className="flex justify-between"><dt>Tax by item</dt><dd>{formatCurrency(tax)}</dd></div>
             <div className="flex justify-between border-t pt-2 font-bold"><dt>Total</dt><dd>{formatCurrency(grandTotal)}</dd></div>
           </dl>
           <div className="grid grid-cols-3 gap-2" aria-label="Payment method">

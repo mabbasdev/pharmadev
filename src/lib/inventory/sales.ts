@@ -85,12 +85,12 @@ export async function readItemRefunds({saleId,refundId,offset=0}:{saleId?:string
 export async function readRefundLines(id:string) {
   const scope=await sellerScope();
   const {sql,distributor}=developmentConnection();
-  return await sql`SELECT l.name,l.quantity,l.net::text,l.restocked,g.unit_selling_price::text AS unit_price,
+  return await sql`SELECT l.name,l.quantity,l.net::text,l.tax::text,l.restocked,g.unit_selling_price::text AS unit_price,
       CASE WHEN NOT b.unbatched THEN b.lot_number END AS lot,g.layer_id AS layer_id
     FROM pos_item_refund_lines l JOIN pos_item_refunds r ON r.id=l.refund_id JOIN distributors d ON d.id=r.distributor_id
     JOIN inventory_ledger g ON g.id=l.original_line JOIN inventory_cost_layers c ON c.id=g.layer_id JOIN inventory_batches b ON b.id=c.batch_id
     WHERE d.code=${distributor} AND r.id=${id} AND (${scope}::text IS NULL OR EXISTS(SELECT FROM inventory_documents s WHERE s.id=r.sale_id AND s.operator_user_id=${scope})) ORDER BY l.original_line` as
-      {name:string;quantity:number;net:string;restocked:boolean;unit_price:string;lot:string|null;layer_id:string}[];
+      {name:string;quantity:number;net:string;tax:string|null;restocked:boolean;unit_price:string;lot:string|null;layer_id:string}[];
 }
 
 export async function readDelivery(id:string) {

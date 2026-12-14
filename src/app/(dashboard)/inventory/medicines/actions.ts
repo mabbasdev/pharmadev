@@ -34,6 +34,8 @@ const costInput = z.object({
 });
 
 function databaseError(error: unknown) {
+  if (typeof error === "object" && error && "constraint" in error && error.constraint === "lot_warranty_price_range")
+    return "An existing lot has a lower regular price. Keep existing warranty prices or edit that lot first.";
   const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
   if (code === "23505") return "This SKU or barcode is already in use.";
   if (code === "23503") return "A selected category, unit, medicine type or supplier is unavailable.";
@@ -116,8 +118,16 @@ export async function saveMedicine(form: FormData) {
     const removals = changes.filter(({ remove, replacement }) => remove && !replacement).map(({ slot }) => slot);
 
     committing = true;
-    const [rows] = await sql.transaction([
+    const [, rows] = await sql.transaction([
+      sql`SELECT id FROM distributors WHERE code=${distributor} FOR UPDATE`,
       save,
+      ...(m.id && form.get("updateExistingLotWarranty")==="on" ? [sql`
+        UPDATE inventory_batches b SET warranty_price=m.warranty_price,updated_at=clock_timestamp()
+        FROM medicines m JOIN distributors d ON d.id=m.distributor_id
+        WHERE d.code=${distributor} AND m.id=${id} AND m.archived_at IS NULL
+          AND (b.distributor_id,b.medicine_id)=(m.distributor_id,m.id)
+          AND NOT b.unbatched AND b.warranty_price IS DISTINCT FROM m.warranty_price
+      `] : []),
       ...(removals.length ? [sql`
         DELETE FROM medicine_images i USING medicines m, distributors d
         WHERE m.id = ${id} AND m.distributor_id = d.id AND d.code = ${distributor} AND m.archived_at IS NULL
@@ -139,6 +149,8 @@ export async function saveMedicine(form: FormData) {
     }
     revalidatePath("/inventory/medicines");
     revalidatePath("/inventory/stock");
+    revalidatePath("/inventory/batches");
+    revalidatePath("/inventory/expiry", "layout");
     revalidatePath("/sales/pos");
     revalidatePath("/dashboard");
     revalidatePath("/inventory/medicine-history", "layout");

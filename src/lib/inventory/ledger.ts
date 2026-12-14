@@ -24,7 +24,7 @@ export async function readBatches(id?: string,connection=developmentConnection()
   const { sql, distributor } = connection;
   return await sql`
     SELECT b.id, b.medicine_id, m.name AS medicine, m.sku, b.lot_number,b.expires_on::text,b.expires_time::text,b.expiry_cutoff::text,b.selling_price::text,
-           coalesce(b.selling_price,m.selling_price)::text AS effective_price, b.held,b.notes,b.updated_at::text AS version,
+           coalesce(b.selling_price,m.selling_price)::text AS effective_price, b.warranty_price::text, b.held,b.notes,b.updated_at::text AS version,
            coalesce(p.physical,0)::text AS physical, coalesce(p.saleable,0)::text AS saleable, coalesce(t.in_transit,0)::text AS in_transit,
            ARRAY(SELECT DISTINCT name FROM unnest(coalesce(p.names,ARRAY[]::text[])||coalesce(t.names,ARRAY[]::text[])) AS x(name) ORDER BY name) AS warehouse_names,
            coalesce(c.received,0)::text AS received, c.cost_min::text, c.cost_max::text
@@ -49,7 +49,8 @@ export async function readBatches(id?: string,connection=developmentConnection()
 export async function readLayers(batchId?: string) {
   const { sql, distributor } = developmentConnection();
   return await sql`
-    SELECT l.id,b.medicine_id,b.held,b.selling_price::text,b.id AS batch_id,s.warehouse_id,w.name AS warehouse,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
+    SELECT l.id,b.medicine_id,b.held,b.selling_price::text,
+      (CASE WHEN b.unbatched THEN m.warranty_price ELSE b.warranty_price END)::text AS warranty_price,b.id AS batch_id,s.warehouse_id,w.name AS warehouse,m.name AS medicine,CASE WHEN b.unbatched THEN '' ELSE b.lot_number END AS lot,
            s.quantity::text,CASE WHEN l.cost_known THEN l.unit_cost::text END AS unit_cost,r.reference AS receipt_reference,r.id AS receipt_id,
            m.sku,o.reference AS origin_reference,o.id AS origin_id,o.kind AS origin_kind,coalesce(nullif(o.details->>'vendorName',''),supplier.name) AS origin_supplier
     FROM inventory_layer_balances s JOIN distributors d ON d.id=s.distributor_id

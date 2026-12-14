@@ -36,7 +36,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     ["Subtotal",money(data.subtotal)],
     ...(Number(data.discount)>0?[["Discount","-"+money(data.discount)] as [string,string]]:[]),
     ...(Number(rounding)>0?[["Rounding adjustment",money(rounding)] as [string,string]]:[]),
-    [`Tax (${Number(data.taxRate)}%)`,money(data.tax)],[data.originalReference?"Total credit":"Grand total",money(data.total)],...(data.originalReference?[]:[["Paid",money(data.paid)] as [string,string]]),
+    [data.lines.some(line=>line.tax!==undefined)?"Tax by item":`Tax (${Number(data.taxRate)}%)`,money(data.tax)],[data.originalReference?"Total credit":"Grand total",money(data.total)],...(data.originalReference?[]:[["Paid",money(data.paid)] as [string,string]]),
     ...(data.originalReference||Number(data.refunded)>0?[[data.originalReference?"Payout":"Refunded",money(data.refunded)] as [string,string]]:[]),
     ...(!data.originalReference&&Number(data.credited)>0?[["Credited",money(data.credited!)] as [string,string]]:[]),
     ...(data.appliedCredit?[["Applied to balance",money(data.appliedCredit)] as [string,string]]:[]),
@@ -44,7 +44,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     ...(data.originalReference?[]:[["Balance due",money(data.balance)] as [string,string]]),
   ];
   const receiptLength=Math.min(297,Math.max(80,70+(qr?38:0)+totals.length*step+
-    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+(line.supplier?8+Math.floor(line.supplier.length/14)*step:0)+Math.floor(invoiceItemName(line.name,line.type).length/(width===58?21:32))*step+(line.sku?step*2:0),0)+
+    data.lines.reduce((length,line)=>length+11+(line.lot?4:0)+(line.supplier?8+Math.floor(line.supplier.length/14)*step:0)+Math.floor(invoiceItemName(line.name,line.type).length/(width===58?21:32))*step+(line.sku?step*2:0)+(Number(line.discount)>0?step*2:0)+(line.tax!==undefined?step*2:0),0)+
     [...facts,settings.merchant,settings.footer,data.customer,data.warehouse].reduce((length,value)=>length+Math.ceil(value.length/(width===58?26:38))*step,0)));
   const doc=new jsPDF({unit:"mm",format:modern?"a4":[width,receiptLength]});
   doc.setProperties({title:data.reference,author:settings.merchant,subject:receipt?"Goods receipt":purchase?"Purchase order":modern?"Sales invoice":"Thermal sales receipt"});
@@ -129,13 +129,17 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     const itemWidth=Math.max(12,usable-(modern?71:21));
     const supplier=line.supplier?lines(line.supplier,itemWidth):[];
     const sku=line.sku?lines(`SKU ${line.sku}`,itemWidth):[];
-    const height=(names.length+lot.length+supplier.length+sku.length+(modern?0:1))*step+2;
+    const charges=[
+      ...(Number(line.discount)>0?lines(`Discount ${money(line.discount!)}`,itemWidth):[]),
+      ...(line.tax!==undefined?lines(`Tax ${money(line.tax)} (${Number(line.taxRate??0)}%)`,itemWidth):[]),
+    ];
+    const height=(names.length+lot.length+supplier.length+sku.length+charges.length+(modern?0:1))*step+2;
     if(y+height>=doc.internal.pageSize.getHeight()-margin){fit(height);tableHeader();}
     if(modern&&index%2===0)doc.setFillColor(surface).rect(margin,y-3.7,usable,height,"F");
     font(size,true);text(money(line.amount),right-(modern?3:0),"right");
     if(modern){font(size);text(String(line.quantity),right-58,"right");text(money(line.unitPrice),right-32,"right");}
     for(const value of names){font(size,true);text(value,margin+(modern?3:0));y+=step;}
-    for(const value of [...supplier,...sku,...lot]){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
+    for(const value of [...supplier,...sku,...lot,...charges]){font(size,false,detailColor);text(value,margin+(modern?3:0));y+=step;}
     if(!modern){font();text(`${line.quantity} x ${money(line.unitPrice)}`);y+=step;}
     y+=2;
   }

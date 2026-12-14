@@ -10,6 +10,7 @@ export const selectableColumns = [
   { key: "purchase", label: "Reference purchase price" },
   { key: "oldPurchase", label: "Old purchase price" },
   { key: "selling", label: "Selling price" },
+  { key: "warranty", label: "Warranty price" },
   { key: "prescription", label: "Prescription required" },
   { key: "status", label: "Status" },
   { key: "threshold", label: "Low-stock threshold" },

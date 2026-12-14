@@ -27,14 +27,16 @@ export function InvoiceContent({data,showShare=true,legacy=false}: {data:Invoice
     <table data-paper-table className={styles.items}>
       <thead><tr><th>Medicine / item</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
       <tbody>{data.lines.map((line,index)=><tr key={index}>
-        <td>{invoiceItemName(line.name,line.type)}{line.supplier&&<small>{line.supplier}</small>}{line.sku&&<small>SKU {line.sku}</small>}{line.lot&&<small>Lot {line.lot}</small>}</td>
+        <td>{invoiceItemName(line.name,line.type)}{line.supplier&&<small>{line.supplier}</small>}{line.sku&&<small>SKU {line.sku}</small>}{line.lot&&<small>Lot {line.lot}</small>}
+          {Number(line.discount)>0&&<small>Discount {money(line.discount!)}</small>}
+          {line.tax!==undefined&&<small>Tax {money(line.tax)} ({Number(line.taxRate??0)}%)</small>}</td>
         <td>{line.quantity}</td><td>{money(line.unitPrice)}</td><td>{money(line.amount)}</td>
       </tr>)}</tbody>
     </table>
     <dl className={styles.totals}>
       <div><dt>Subtotal</dt><dd>{money(data.subtotal)}</dd></div>
       {!data.purchaseOrder&&Number(data.discount)>0&&<div><dt>Discount</dt><dd>−{money(data.discount)}</dd></div>}
-      {!data.purchaseOrder&&<div><dt>Tax ({Number(data.taxRate)}%)</dt><dd>{money(data.tax)}</dd></div>}
+      {!data.purchaseOrder&&<div><dt>{data.lines.some(line=>line.tax!==undefined)?"Tax by item":`Tax (${Number(data.taxRate)}%)`}</dt><dd>{money(data.tax)}</dd></div>}
       <div className={styles.grand}><dt>{data.originalReference?"Total credit":"Grand total"}</dt><dd>{money(data.total)}</dd></div>
       {!data.purchaseOrder&&!data.originalReference&&<div><dt>Paid</dt><dd>{money(data.paid)}</dd></div>}
       {(data.originalReference||Number(data.refunded)>0)&&<div><dt>{data.originalReference?"Payout":"Refunded"}</dt><dd>{money(data.refunded)}</dd></div>}

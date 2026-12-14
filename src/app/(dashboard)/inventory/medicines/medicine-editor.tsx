@@ -8,6 +8,7 @@ import { useProjectSettings } from "@/components/providers/ProjectSettings";
 import { featureState } from "@/lib/features/definitions";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { CatalogLookup, CatalogMedicine, MedicineImage } from "@/lib/inventory/catalog-types";
 import { CatalogSelect, Field, inputTheme, LookupField, textFields } from "./catalog-fields";
@@ -91,7 +92,11 @@ export default function MedicineEditor({ medicine, options, currency, images, up
             <Field label={`Warranty price (${currency})`} name="warrantyPrice">
               <Input className={inputTheme} id="warrantyPrice" name="warrantyPrice" inputMode="decimal"
                 aria-describedby="warranty-price-help" defaultValue={medicine?.warranty_price ?? ""} />
-              <p id="warranty-price-help" className="text-xs text-muted-foreground">Below regular price and above the cost of the lot sold.</p>
+              <p id="warranty-price-help" className="text-xs text-muted-foreground">Default for new lots and untracked stock. It must be above cost and below the regular price.</p>
+              {medicine&&<label className="mt-2 flex items-start gap-2 text-xs text-muted-foreground">
+                <Checkbox name="updateExistingLotWarranty"/>
+                Apply this warranty price to existing named lots
+              </label>}
             </Field>
             <Field label="Prescription required" name="requiresPrescription">
               <CatalogSelect label="Prescription required" id="requiresPrescription" name="requiresPrescription"

@@ -95,6 +95,7 @@ export default function MedicinesCatalog({ medicines, options, currency, imagesE
       purchase: price(medicine.purchase_price),
       oldPurchase: price(medicine.old_purchase_price),
       selling: price(medicine.selling_price),
+      warranty: price(medicine.warranty_price??null),
       prescription: medicine.requires_prescription ? "Yes" : "No",
       threshold: <span className="tabular-nums">{medicine.low_stock_threshold}</span>,
       medicineStatus: <span className={cn("rounded-full px-2.5 py-1 text-xs font-medium capitalize",

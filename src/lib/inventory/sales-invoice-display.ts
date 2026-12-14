@@ -23,13 +23,14 @@ export function salesInvoiceDisplay(data:InvoiceData){
   if(data.purchaseDocument)return purchaseDisplay(data,data.purchaseDocument,money);
   const date=dateFormat.format(new Date(data.date)).replace(/ (\d{4})$/,", $1");
   const credit=Boolean(data.originalReference);
+  const hasLineTax=data.lines.some(line=>line.tax!==undefined);
   const terms=[["Payment terms",data.settings.paymentTerms],
     ...(data.pricingTier==="warranty"?[["Coverage terms",data.settings.warranty]]:[])].filter(([,value])=>value);
   const rounding=invoiceRoundingAdjustment(invoiceUnits(data.subtotal),data.net);
   const moneyRows:[string,string][]=[
     ["Gross subtotal",money(data.subtotal)],["Discount",Number(data.discount)>0?money(data.discount):"—"],
     ...(Number(rounding)>0?[["Rounding adjustment",money(rounding)] as [string,string]]:[]),
-    [credit?"Tax credited":`Tax (${Number(data.taxRate)}%)`,money(data.tax)],
+    [credit?"Tax credited":hasLineTax?"Tax by item":`Tax (${Number(data.taxRate)}%)`,money(data.tax)],
     [credit?"Total credit":"Invoice total",money(data.total)],
   ];
   if(credit){
@@ -55,10 +56,12 @@ export function salesInvoiceDisplay(data:InvoiceData){
     customer:[["Customer",data.customer],["Customer ID",data.customerId||"—"],["Phone",data.customerPhone||"—"],
       ["Address",data.customerAddress||"—"],["License #",data.customerLicense||"—"]],
     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
-    headlines:["No.","Item SKU","Item name","Batch no.","Expiry","Qty","Rate","Discount","Subtotal"],
+    headlines:["No.","Item SKU","Item name","Batch no.","Expiry","Qty","Rate","Discount",...(hasLineTax?["Tax"]:[]),"Subtotal"],
     lines:data.lines.map((line,index)=>[String(index+1),line.sku||"—",invoiceItemText(line),line.lot||"—",
       formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
-      Number(line.discount)>0?money(line.discount):"—",money(line.amount)]),
+      Number(line.discount)>0?money(line.discount):"—",
+      ...(hasLineTax?[line.tax===undefined?"—":`${money(line.tax)}
+${Number(line.taxRate??0)}%`]:[]),money(line.amount)]),
     moneyRows,terms,
   };
 }

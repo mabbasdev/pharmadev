@@ -9,7 +9,7 @@ import { readFeatureSettings } from "@/lib/features/settings";
 const rate=z.coerce.number().min(0).max(100);
 const revision=z.object({id:z.uuid(),replacement:z.uuid(),credit:z.uuid(),balance:z.string().regex(/^\d+(\.\d{1,4})?$/),
   reason:z.string().trim().min(3).max(500),taxRate:rate,discount:rate,
-  items:z.array(z.object({medicineId:z.uuid(),quantity:z.coerce.number().int().min(1).max(1000000),discount:rate})).min(1).max(250)})
+  items:z.array(z.object({medicineId:z.uuid(),quantity:z.coerce.number().int().min(1).max(1000000),discount:rate,taxRate:rate.optional()})).min(1).max(250)})
   .refine(data=>new Set(data.items.map(item=>item.medicineId)).size===data.items.length);
 async function allowed(path:string){
   return workspaceConfigured()&&routeFeatureState(path,(await readFeatureSettings()).policies)==="available";

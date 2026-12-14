@@ -61,7 +61,7 @@ export async function buildSalesInvoicePdf(data:InvoiceData){
   doc.setDrawColor(ink).setLineWidth(.45).line(margin,y,right,y);
   y+=5;
   y=Math.max(block(view.counterpartyTitle.toUpperCase(),margin,y,90,view.customer),block(view.contextTitle.toUpperCase(),108,y,90,view.delivery))+6;
-  const widths=data.purchaseDocument?[8,22,51,21,17,11,26,31]:[8,21,43,19,16,10,23,22,29];
+  const widths=data.purchaseDocument?[8,22,51,21,17,11,26,31]:view.headlines.length===10?[7,17,36,17,15,9,20,20,23,23]:[8,21,43,19,16,10,23,22,29];
   const scale=usable/widths.reduce((sum,n)=>sum+n,0);
   const columns=widths.map(n=>n*scale);
   function tableHeader(){

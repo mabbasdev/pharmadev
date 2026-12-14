@@ -26,14 +26,14 @@ const groupFields = z.object({ version:z.string().max(80).nullable(), name:z.str
   code:z.string().max(32).regex(/^(?:[A-Za-z0-9-]+|LOT-[0-9]+-(?:0[1-9]|1[0-2]):[0-9]{4})$/i).nullable(), items:z.array(priced).min(1).max(100).refine(uniqueItems) });
 const archiveGroup = z.object({archive:z.literal(true),version:z.string().min(1).max(80)});
 const cart = z.object({
-  warehouseId: id, items: z.array(item.extend({ discount: percent, unitPrice: money.optional(), rememberPrice: z.literal(true).optional() }).refine(i=>!i.rememberPrice||i.unitPrice!==undefined)).min(1).max(250),
+  warehouseId: id, items: z.array(item.extend({ discount: percent, taxRate: percent.optional(), unitPrice: money.optional(), rememberPrice: z.literal(true).optional() }).refine(i=>!i.rememberPrice||i.unitPrice!==undefined)).min(1).max(250),
   discount: percent, taxRate: percent, customerId:id.nullable().optional(),
 });
 const documents = {
   receipt: { path: "/purchases/goods-received", schema: storage.extend({
     payment:z.object({amount:money,method:z.enum(["Cash","Bank transfer","Card","Mobile","Other"])}).optional(), supplierReference:reference.nullable().optional(), receivedOn:z.iso.date().optional(), mode: z.enum(["purchase", "opening", "reconcile"]), supplierId: id.nullable(), vendorName:z.string().trim().min(2).max(160).nullable().optional(), orderId: id.nullable().optional(),
     items: z.array(item.extend({ lot: z.string().trim().max(80), expiresOn: z.iso.date().nullable(), expiresTime:z.iso.time({precision:-1}).nullable().optional(),
-      unitCost: money, sellingPrice: money.nullable() }).refine(i=>!!i.lot===!!i.expiresOn && (!i.expiresTime||!!i.expiresOn))).min(1).max(100),
+      unitCost: money, sellingPrice: money.nullable(), warrantyPrice: money.nullable().optional() }).refine(i=>!!i.lot===!!i.expiresOn && (!i.expiresTime||!!i.expiresOn) && (!i.warrantyPrice||!!i.lot))).min(1).max(100),
   }) },
   adjustment: { path: "/inventory/adjustments", schema: storage.extend({
     layerId: id, reason, expectedQuantity: expected, countedQuantity: expected,
@@ -49,7 +49,7 @@ const documents = {
     payment: z.enum(["cash", "card", "mobile"]), paidAmount:z.string().regex(/^\d{1,22}(\.\d{1,2})?$/),
     previousPayments:z.array(z.object({saleId:id,amount:z.string().regex(/^\d{1,22}(\.\d{1,4})?$/)})).max(50)
       .refine(items=>new Set(items.map(item=>item.saleId)).size===items.length).optional(),
-    quotedLines: z.array(z.object({ layerId: id, name: z.string(), lot: z.string(), quantity: count, unitPrice: money, pricingTier: z.literal("warranty").optional(), pricingLicense: z.string().max(100).optional(), revenue: z.string().regex(/^\d+(\.\d{1,4})?$/) })).min(1),
+    quotedLines: z.array(z.object({ layerId: id, name: z.string(), lot: z.string(), quantity: count, unitPrice: money, pricingTier: z.literal("warranty").optional(), pricingLicense: z.string().max(100).optional(), lineTaxRate: money.optional(), itemDiscount: money.optional(), lineTax: z.string().regex(/^\d+(\.\d{1,4})?$/).optional(), revenue: z.string().regex(/^\d+(\.\d{1,4})?$/) })).min(1),
     quotedTotal: z.string().regex(/^\d+(\.\d{1,4})?$/),
   }).refine(sale=>!sale.customerId||!sale.walkInNote) },
 } as const;
@@ -58,7 +58,7 @@ const entities = {
     sourceKind:z.enum(["group","template"]).nullable(), supplierId:id, reference, orderedOn:z.iso.date().optional(), items:z.array(priced).max(100).refine(uniqueItems) })
     .refine(d=>d.templateId ? !!d.sourceKind && !!d.sourceVersion : d.items.length>0) },
   group: {path:"/inventory/batches",schema:z.union([groupFields,archiveGroup])},
-  batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), expiresOn:z.iso.date().optional(), expiresTime:z.iso.time({precision:-1}).nullable().optional(), held: z.boolean(), notes: z.string().trim().max(1000), lotNumber:z.string().trim().min(1).max(80).optional(), sellingPrice: money.nullable() }) },
+  batch: { path: "/inventory/expiry", schema: z.object({ version: z.string().min(1).max(80), expiresOn:z.iso.date().optional(), expiresTime:z.iso.time({precision:-1}).nullable().optional(), held: z.boolean(), notes: z.string().trim().max(1000), lotNumber:z.string().trim().min(1).max(80).optional(), sellingPrice: money.nullable(), warrantyPrice: money.nullable().optional() }) },
   warehouse: { path: "/inventory/warehouses", schema: z.object({ version: z.string().max(80).nullable(), active: z.boolean(), name: z.string().trim().min(1).max(120), code: z.string().regex(/^[A-Za-z0-9-]{1,32}$/), location: z.string().trim().max(240) }) },
   template: { path: "/inventory/templates", schema:z.union([groupFields,archiveGroup]) },
 } as const;
@@ -71,6 +71,7 @@ async function access(path: string) {
 function message(error: unknown) {
   if (typeof error === "object" && error && "code" in error && "message" in error) {
     if (error.code === "P0001") return String(error.message);
+    if (error.code === "23514" && "constraint" in error && error.constraint === "lot_warranty_price_range") return "Lot warranty price must be positive and below its regular price.";
     if (error.code === "23505") return "That record already exists. Refresh before retrying.";
     if (error.code === "22007" || error.code === "22008" || error.code === "22003") return "Check the dates, quantities and amounts.";
   }

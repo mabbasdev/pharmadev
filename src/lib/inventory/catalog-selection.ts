@@ -37,7 +37,7 @@ export function medicineTableColumns(keys: CatalogColumnKey[]) {
 }
 
 export function publicMedicineColumns(keys: CatalogColumnKey[]) {
-  return keys.filter(key => key !== "purchase" && key !== "oldPurchase" && key !== "supplier");
+  return keys.filter(key => key !== "purchase" && key !== "oldPurchase" && key !== "supplier" && key !== "warranty");
 }
 
 export function medicineTableCells(medicine: CatalogMedicine): Record<CatalogColumnKey, string | number | null> {
@@ -48,7 +48,7 @@ export function medicineTableCells(medicine: CatalogMedicine): Record<CatalogCol
     expiry: medicine.nearest_expiry ? formatExpiryCutoff(medicine.nearest_expiry) : null,
     stock: medicine.available_quantity, purchase: medicine.purchase_price === null ? null : Number(medicine.purchase_price),
     oldPurchase: medicine.old_purchase_price === null ? null : Number(medicine.old_purchase_price),
-    selling: Number(medicine.selling_price), prescription: medicine.requires_prescription ? "Yes" : "No",
+    selling: Number(medicine.selling_price), warranty: medicine.warranty_price ? Number(medicine.warranty_price) : null, prescription: medicine.requires_prescription ? "Yes" : "No",
     status: medicine.status === "inactive" ? `${stock} · Inactive` : stock,
     threshold: medicine.low_stock_threshold, medicineStatus: medicine.status,
   };
