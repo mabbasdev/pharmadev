@@ -22,7 +22,6 @@ function lostPage(request: NextRequest, showAdminHint = false) {
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
   if (path === "/" && ["GET", "HEAD"].includes(request.method)) return NextResponse.next();
-  if (path === "/api/contact" && request.method === "POST") return NextResponse.next({ headers: privateHeaders });
   if (/^\/superadmin(?:\/|$)/i.test(path)) {
     const gate = readAdminGate(request.headers);
     if (path === "/superAdmin" && gate === "pending") return NextResponse.next({ headers: privateHeaders });
