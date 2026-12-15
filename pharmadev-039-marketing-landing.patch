@@ -1,0 +1,257 @@
+diff --git a/.env.example b/.env.example
+index e89e6c43be07aa3c01cb1ab6d784391bb3d0e100..bd0de982c244a716d2cbc13a7a70cf4dce6588cc 100644
+--- a/.env.example
++++ b/.env.example
+@@ -8,6 +8,7 @@ IMAGEKIT_PRIVATE_KEY=
+ 
+ SMTP_URL=
+ EXPIRY_EMAIL_FROM=
++PHARMADEV_CONTACT_TO=
+ EXPIRY_CRON_SECRET=
+ 
+ DOCUMENT_SHARE_SECRET=
+diff --git a/src/app/api/contact/route.ts b/src/app/api/contact/route.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5800491c0eec8cb0a7ad03f937e5a841c4db8a97
+--- /dev/null
++++ b/src/app/api/contact/route.ts
+@@ -0,0 +1,101 @@
++import { type NextRequest, NextResponse } from "next/server";
++import nodemailer from "nodemailer";
++import { z } from "zod";
++import { alertMailSettings } from "@/lib/inventory/alert-mail";
++
++export const runtime = "nodejs";
++
++const maxBytes = 8192;
++const windowMs = 10 * 60 * 1000;
++const throttle = new Map<string, { count: number; until: number }>();
++const requestSchema = z.object({
++  name: z.string().trim().min(2).max(100),
++  company: z.string().trim().min(2).max(120),
++  email: z.string().trim().max(160).pipe(z.email()),
++  phone: z.string().trim().max(32),
++  interest: z.enum(["demo", "installation", "both"]),
++  message: z.string().trim().max(1500),
++  website: z.string().max(255),
++});
++const interests = { demo: "Product demo", installation: "Installation", both: "Demo and installation" };
++const accepted = "Thank you. We received your request and will get back to you.";
++const unavailable = "The request form is temporarily unavailable. Please try again later.";
++
++function response(message: string, status: number, extra: HeadersInit = {}) {
++  return NextResponse.json({ message }, { status, headers: { "Cache-Control": "no-store", ...extra } });
++}
++
++async function readRequest(request: NextRequest): Promise<unknown> {
++  if (Number(request.headers.get("content-length")) > maxBytes) throw new RangeError();
++  const reader = request.body?.getReader();
++  if (!reader) return null;
++  const decoder = new TextDecoder("utf-8", { fatal: true });
++  let bytes = 0;
++  let body = "";
++  try {
++    for (;;) {
++      const { value, done } = await reader.read();
++      if (done) break;
++      bytes += value.byteLength;
++      if (bytes > maxBytes) {
++        await reader.cancel();
++        throw new RangeError();
++      }
++      body += decoder.decode(value, { stream: true });
++    }
++    return JSON.parse(body + decoder.decode());
++  } finally {
++    reader.releaseLock();
++  }
++}
++
++export async function POST(request: NextRequest) {
++  // Next can normalize its internal URL to localhost behind the HTTP listener.
++  const protocol = process.env.VERCEL === "1" ? "https:" : request.nextUrl.protocol;
++  const host = request.headers.get("host");
++  if (!host || request.headers.get("origin") !== `${protocol}//${host}`)
++    return response("Open the PharmaDev landing page to send your request.", 403);
++  if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return response("Use the contact form to send your request.", 415);
++
++  let raw: unknown;
++  try {
++    raw = await readRequest(request);
++  } catch (error) {
++    return error instanceof RangeError ? response("Your request is too long.", 413) : response("Could not read your request.", 400);
++  }
++  const parsed = requestSchema.safeParse(raw);
++  if (!parsed.success) return response("Check your contact details and select a request type.", 400);
++  const { name, company, email, phone, interest, message, website } = parsed.data;
++  if (website) return response(accepted, 200);
++
++  const destination = z.email().safeParse(process.env.PHARMADEV_CONTACT_TO?.trim());
++  const mail = alertMailSettings();
++  if (!destination.success || !mail?.sender) return response(unavailable, 503);
++
++  const now = Date.now();
++  // The host can enforce a project-wide rule. This cap only covers one running instance.
++  for (const [key, entry] of throttle) if (entry.until <= now) throttle.delete(key);
++  const ip = process.env.VERCEL === "1" ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : undefined;
++  const key = ip ? `ip:${ip}` : `email:${email.toLowerCase()}`;
++  const previous = throttle.get(key);
++  if ((previous?.count ?? 0) >= 5 || (!previous && throttle.size >= 2048))
++    return response("Too many requests. Please try again in a few minutes.", 429, { "Retry-After": "600" });
++  const entry = previous ?? { count: 0, until: now + windowMs };
++  entry.count++;
++  throttle.set(key, entry);
++
++  try {
++    const transport = typeof mail.options === "string" ? nodemailer.createTransport(mail.options) : nodemailer.createTransport(mail.options);
++    const sent = await transport.sendMail({
++      from: mail.sender,
++      to: destination.data,
++      replyTo: email,
++      subject: `PharmaDev inquiry — ${interests[interest]}`,
++      text: [`Name: ${name}`, `Company: ${company}`, `Email: ${email}`, `Phone: ${phone || "Not provided"}`, `Request: ${interests[interest]}`, "", message].join("\n"),
++    });
++    if (!sent.accepted.length) return response(unavailable, 503);
++    return response(accepted, 200);
++  } catch {
++    return response(unavailable, 503);
++  }
++}
+diff --git a/src/app/contact-form.tsx b/src/app/contact-form.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..d66b67f9b9a1eafc0dac99f2584f02e53b41facd
+--- /dev/null
++++ b/src/app/contact-form.tsx
+@@ -0,0 +1,53 @@
++"use client";
++
++import { useState, type FormEvent } from "react";
++
++const control = "min-h-11 min-w-0 w-full rounded-lg border border-[#587060] bg-[#101c17] px-3 py-2 text-[#f3f7e9] outline-none placeholder:text-[#adbeb0] focus-visible:border-[#d8f478] focus-visible:ring-2 focus-visible:ring-[#d8f478]/40";
++
++export function ContactForm() {
++  const [pending, setPending] = useState(false);
++  const [feedback, setFeedback] = useState<{ ok: boolean; message: string }>();
++  async function submit(event: FormEvent<HTMLFormElement>) {
++    event.preventDefault();
++    const form = event.currentTarget;
++    if (pending) return;
++    setPending(true);
++    setFeedback(undefined);
++    try {
++      const response = await fetch("/api/contact", {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify(Object.fromEntries(new FormData(form))),
++      });
++      const result = await response.json() as { message: string };
++      setFeedback({ ok: response.ok, message: result.message });
++      if (response.ok) form.reset();
++    } catch {
++      setFeedback({ ok: false, message: "We could not send your request. Please try again." });
++    } finally {
++      setPending(false);
++    }
++  }
++  return <form className="mt-5 space-y-4" onSubmit={submit}>
++    <fieldset disabled={pending} className="min-w-0 space-y-4 text-sm font-medium">
++      <div className="grid gap-4 sm:grid-cols-2">
++        <label className="grid min-w-0 gap-1.5">Full name<input className={control} name="name" autoComplete="name" required minLength={2} maxLength={100}/></label>
++        <label className="grid min-w-0 gap-1.5">Company<input className={control} name="company" autoComplete="organization" required minLength={2} maxLength={120}/></label>
++      </div>
++      <label className="grid gap-1.5">Work email<input className={control} name="email" type="email" autoComplete="email" required maxLength={160}/></label>
++      <div className="grid gap-4 sm:grid-cols-2">
++        <label className="grid min-w-0 gap-1.5">Phone (optional)<input className={control} name="phone" type="tel" autoComplete="tel" maxLength={32}/></label>
++        <label className="grid min-w-0 gap-1.5">I’m interested in<select className={control} name="interest" defaultValue="" required>
++          <option value="" disabled>Select an option</option><option value="demo">Product demo</option><option value="installation">Installation</option><option value="both">Demo and installation</option>
++        </select></label>
++      </div>
++      <label className="grid gap-1.5">What do you need? (optional)<textarea className={control} name="message" rows={3} maxLength={1500} placeholder="Tell us about your distribution business."/></label>
++      <div hidden><label>Website<input name="website" autoComplete="off" tabIndex={-1}/></label></div>
++      <p className="text-xs leading-relaxed text-[#bac8bd]">We’ll use these details to respond to your request.</p>
++      <button type="submit" className="min-h-11 w-full rounded-lg bg-[#d8f478] px-4 py-2.5 font-bold text-[#152017] hover:bg-[#e5ffa4] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#d8f478] disabled:opacity-70">
++        {pending ? "Sending…" : "Send request"}
++      </button>
++    </fieldset>
++    {feedback && <p role={feedback.ok ? "status" : "alert"} className={feedback.ok ? "text-sm text-[#d8f478]" : "text-sm text-[#ffc4b9]"}>{feedback.message}</p>}
++  </form>;
++}
+diff --git a/src/app/page.tsx b/src/app/page.tsx
+index a74cb27f168f88cb63ef1d1405a9d4f486e7c095..35fe9a18a6377179fa4be86d634bc3d22441ff88 100644
+--- a/src/app/page.tsx
++++ b/src/app/page.tsx
+@@ -1,5 +1,44 @@
+-import { redirect } from "next/navigation";
++import Link from "next/link";
++import { ArrowUpRight, Boxes, ChartNoAxesCombined, Pill, ReceiptText } from "lucide-react";
++import { ContactForm } from "./contact-form";
++
++const features = [
++  { title: "Inventory", description: "Track stock by warehouse, lot and expiry.", Icon: Boxes },
++  { title: "Sales and purchases", description: "Manage pricing, invoices, payments and returns.", Icon: ReceiptText },
++  { title: "Reporting", description: "See what sold, what came back and what is still owed.", Icon: ChartNoAxesCombined },
++];
+ 
+ export default function Home() {
+-  redirect("/dashboard");
++  return <div className="min-h-dvh bg-[#101716] text-[#f3f7e9]">
++    <header className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-6 sm:px-10">
++      <div className="flex items-center gap-3 text-lg font-bold tracking-tight">
++        <span className="grid size-10 place-items-center rounded-xl bg-[#d8f478] text-[#152017]"><Pill aria-hidden className="size-5"/></span>
++        PharmaDev
++      </div>
++      <Link href="/login" className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#b4c796]/45 px-4 text-sm font-semibold hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#d8f478]">
++        Log in <ArrowUpRight aria-hidden className="size-4"/>
++      </Link>
++    </header>
++    <main className="mx-auto grid max-w-6xl items-start gap-10 px-5 pb-12 pt-8 sm:px-10 sm:pt-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.83fr)] lg:gap-16 lg:pt-20">
++      <section aria-labelledby="product-title" className="min-w-0">
++        <p className="mb-4 text-sm font-semibold text-[#c6de92]">For pharmaceutical distributors</p>
++        <h1 id="product-title" className="max-w-xl text-balance text-4xl font-bold leading-[1.08] tracking-[-0.04em] sm:text-6xl">
++          Run your distribution business in one workspace.
++        </h1>
++        <p className="mt-5 max-w-lg text-pretty text-base leading-relaxed text-[#bac8bd] sm:text-lg">
++          PharmaDev connects warehouse stock with purchasing, sales and customer balances so your team can follow every transaction.
++        </p>
++        <ul className="mt-8 divide-y divide-[#34463c] border-y border-[#34463c]">
++          {features.map(({ title, description, Icon })=><li key={title} className="flex items-start gap-3 py-4">
++            <Icon aria-hidden className="mt-0.5 size-5 shrink-0 text-[#d8f478]"/>
++            <div><p className="font-semibold">{title}</p><p className="mt-0.5 text-sm leading-relaxed text-[#bac8bd]">{description}</p></div>
++          </li>)}
++        </ul>
++      </section>
++      <section aria-labelledby="contact-title" className="min-w-0 rounded-3xl border border-[#3b5045] bg-[#192721] p-5 shadow-xl shadow-black/20 sm:p-8">
++        <h2 id="contact-title" className="text-2xl font-bold tracking-tight">Request a demo or installation</h2>
++        <ContactForm/>
++      </section>
++    </main>
++  </div>;
+ }
+diff --git a/src/app/superAdmin/getting-started/page.tsx b/src/app/superAdmin/getting-started/page.tsx
+index 58b23bbc3583cecc18e990763d78cf4da49b9511..b0afa0754ee1f3da1599bf5b7ebef683185d924f 100644
+--- a/src/app/superAdmin/getting-started/page.tsx
++++ b/src/app/superAdmin/getting-started/page.tsx
+@@ -17,8 +17,8 @@ export default async function GettingStartedPage() {
+     <section className="space-y-3 rounded-xl border bg-card p-5">
+       <h2 className="font-semibold">Register a client</h2>
+       <ol className="list-decimal space-y-2 pl-5 text-sm">
+-        <li>Create a Neon project, an ImageKit account if the workspace uses images, and a hosting deployment for the client. Configure the domain and environment values from <code>client.env.example</code>. Use a unique access secret and activation key.</li>
+-        <li>Run migrations 001–029 in order on a new database. Apply any missing migrations on an existing database. Run <code>db/qa/bootstrap.sql</code> to fill missing basic settings.</li>
++        <li>Create a Neon project, an ImageKit account if the workspace uses images, and a hosting deployment for the client. Configure the domain and environment values from <code>.env.example</code>. Use a unique access secret and activation key.</li>
++        <li>Run migrations 001–033 in order on a new database. Apply any missing migrations on an existing database. Run <code>db/qa/bootstrap.sql</code> to fill missing basic settings.</li>
+         <li>The distributor creates seller logins from <strong>Sellers</strong> in the workspace. Use <strong>Settings → Security</strong> to reset a seller password.</li>
+         <li>Set <code>PHARMADEV_ADMIN_EMAIL</code> in the environment. Run the admin SQL generator below, then execute its output in the client’s database.</li>
+         <li>Open the private activation link <code>/access/activate#YOUR_ACTIVATION_KEY</code> and sign in. In local development, the exact <code>/superAdmin</code> route shows the activation link before sign-in. You have ten minutes after activation to sign in.</li>
+diff --git a/src/proxy.ts b/src/proxy.ts
+index 3cf47c27808da487abef5115936c1168f6a3aae6..b56930de8d36e30b927a3091e5ca73b575af4520 100644
+--- a/src/proxy.ts
++++ b/src/proxy.ts
+@@ -21,6 +21,8 @@ function lostPage(request: NextRequest, showAdminHint = false) {
+ 
+ export async function proxy(request: NextRequest) {
+   const path = request.nextUrl.pathname;
++  if (path === "/" && ["GET", "HEAD"].includes(request.method)) return NextResponse.next();
++  if (path === "/api/contact" && request.method === "POST") return NextResponse.next({ headers: privateHeaders });
+   if (/^\/superadmin(?:\/|$)/i.test(path)) {
+     const gate = readAdminGate(request.headers);
+     if (path === "/superAdmin" && gate === "pending") return NextResponse.next({ headers: privateHeaders });
