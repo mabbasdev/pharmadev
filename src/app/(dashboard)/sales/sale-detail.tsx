@@ -44,6 +44,7 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
     canAssign||(seller&&canManageDelivery)?readSaleRiderAssignment(id):undefined,
   ]);
   const open=canEdit&&Number(data.balance)>0;
+  const hasLineTax=data.lines.some(line=>line.tax!==undefined);
   const canRevise=!seller&&open&&sale.payment_status!=="Partially refunded"&&["pending","collection","walk_in"].includes(sale.shipment_status??"");
   const money=(amount:string)=>formatCurrency(amount,sale.currency);
   return <main className="max-w-5xl space-y-5">
@@ -69,15 +70,16 @@ export async function SaleDetail({id,invoices,history=false}: {id:string;invoice
       </aside>}
       <div className="grid gap-2">
         <h2 className="font-semibold">Items Purchased</h2>
-        <LedgerTable title="Purchased items" columns={["Product","Quantity","Unit price","Amount"]}
+        <LedgerTable title="Purchased items" mobileCards columns={["Product","Quantity","Unit price","Discount",...(hasLineTax?["Tax"]:[]),"Net amount"]}
           rows={data.lines.map(line=>[
             <div key="item">{line.name}{line.lot&&<span className="block text-xs text-muted-foreground">Lot {line.lot}</span>}</div>,
-            line.quantity,money(line.unitPrice),money(line.amount)])}/>
+            line.quantity,money(line.unitPrice),line.discount?money(line.discount):"—",
+            ...(hasLineTax?[line.tax!==undefined?money(line.tax):"—"]:[]),money(line.amount)])}/>
       </div>
       <dl className="ml-auto grid max-w-md gap-2 rounded-xl border bg-muted/45 p-3 text-sm">
         {[[ "Subtotal", data.subtotal ], ...(Number(data.discount)>0?[["Discount","-"+data.discount]]:[]),
-          [`Tax (${Number(data.taxRate)}%)`,data.tax],["Original total",data.total],
-          ...(Number(sale.credited_total)>0?[["Credited",sale.credited_total!]]:[]),["Paid",data.paid],["Balance due",data.balance],
+          [hasLineTax?"Tax by item":`Tax (${Number(data.taxRate)}%)`,data.tax],["Original total",data.total],
+          ...(Number(sale.credited_total)>0?[["Credited",sale.credited_total!]]:[]),[Number(data.refunded)>0?"Payment retained":"Paid",data.paid],["Balance due",data.balance],
           ...(Number(data.refunded)>0?[["Refunded",data.refunded]]:[])].map(([label,value])=>
           <div key={label} className={`flex justify-between gap-3 ${label==="Original total"?"border-t pt-2 font-bold text-primary":""}`}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
       </dl>

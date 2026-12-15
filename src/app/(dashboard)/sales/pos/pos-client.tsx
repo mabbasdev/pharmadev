@@ -12,7 +12,7 @@ import { quoteSale, saveInventoryDocument } from "../../inventory/_ledger/action
 import type { SaleQuote } from "@/lib/inventory/ledger-types";
 import { SearchInput } from "@/components/ui/search-input";
 import { useCurrencyFormatter, useMedicineImages, useFeatureAccess, useProjectSettings } from "@/components/providers/ProjectSettings";
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -276,6 +276,21 @@ export default function POSClient({ products, warehouses, quantities,customers,g
   const warranty=pricingTier==="warranty";
   const draft={warehouseId:warehouse,items:cart.map(i=>({medicineId:i.id,quantity:i.quantity,discount:i.discount,taxRate:i.taxRate??taxRate,...(!warranty&&i.unitPrice?{unitPrice:i.unitPrice,...(i.rememberPrice?{rememberPrice:true as const}:{})}:{})})),discount:globalDiscount,taxRate,customerId:access("/customers/all")==="available"?customer?.id??null:null};
   const signature=JSON.stringify(draft);
+  const previewDraft=useMemo(()=>JSON.parse(signature) as typeof draft,[signature]);
+  const [cartPreview,setCartPreview]=useState<{signature:string;total?:string;error?:string}|null>(null);
+  useEffect(()=>{
+    if(showCheckout||!warehouse||!cart.length)return;
+    let active=true;
+    const timer=window.setTimeout(()=>{
+      void quoteSale(previewDraft).then(result=>{
+        if(active)setCartPreview({signature,total:result.quote?.total,error:result.error});
+      }).catch(()=>{
+        if(active)setCartPreview({signature,error:"Could not check the current cart total."});
+      });
+    },350);
+    return ()=>{active=false;window.clearTimeout(timer);};
+  },[previewDraft,signature,warehouse,cart.length,showCheckout]);
+  const cartTotal=cartPreview?.signature===signature?cartPreview:null;
   const quote=signature===review?.signature ? review.quote : null;
   const subtotalUnits=quote?.lines.reduce((sum,line)=>sum+lineGross(line.unitPrice,line.quantity),BigInt(0))??BigInt(0);
   const subtotal=invoiceAmount(subtotalUnits);
@@ -654,6 +669,11 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                   onChange={e=>setGlobalDiscount(Math.min(100,Math.max(0,Number(e.target.value))))}/>
               </label>
             </div>
+            <div className="rounded-lg border bg-background p-3" aria-live="polite">
+              <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold">Net total <span className="font-normal text-muted-foreground">(incl. tax)</span></span>
+                <strong>{!cart.length?formatCurrency(0):cartTotal?.total!==undefined?formatCurrency(cartTotal.total):cartTotal?.error||!warehouse?"—":"Calculating…"}</strong></div>
+              {cartTotal?.error&&cart.length>0&&<p className="mt-1 text-xs text-muted-foreground">{cartTotal.error}</p>}
+            </div>
             <Button onClick={reviewSale} disabled={!cart.length || !warehouse || busy}>
               <CreditCard className="size-4" /> {busy ? "Checking stock…" : "Continue to payment"}
             </Button>
@@ -684,7 +704,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
                 onClick={()=>{setPaymentMethod(id);if(id!=="cash"&&collected>totalUnits)setAmountReceived(grandTotal);}}><Icon className="size-4"/>{label}</Button>)}
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="amount-collected">Amount received for this sale</Label>
+            <Label htmlFor="amount-collected">{paymentMethod==="cash"?"Cash tendered for this sale":"Payment for this sale"}</Label>
             <Input id="amount-collected" type="number" inputMode="decimal" min={0} step="0.01" max={paymentMethod==="cash"?undefined:quote.total}
               value={amountReceived} onChange={e=>{if(/^\d*(\.\d{0,2})?$/.test(e.target.value))setAmountReceived(e.target.value);}}/>
             <div className="flex flex-wrap gap-2">
@@ -701,6 +721,7 @@ export default function POSClient({ products, warehouses, quantities,customers,g
             {balance>0 && <div className="flex justify-between"><dt>Balance due on this sale</dt><dd>{formatCurrency(invoiceAmount(balance))}</dd></div>}
             {previousTotal>0 && <><div className="flex justify-between"><dt>Earlier invoices selected</dt><dd>{formatCurrency(invoiceAmount(previousTotal))}</dd></div>
               <div className="flex justify-between"><dt>Total to collect now</dt><dd>{formatCurrency(invoiceAmount(collected+previousTotal))}</dd></div></>}
+            {paymentMethod==="cash" && change>zero && <div className="flex justify-between"><dt>Payment applied to this sale</dt><dd>{formatCurrency(grandTotal)}</dd></div>}
             {paymentMethod==="cash" && <div className="flex justify-between"><dt>Change</dt><dd>{formatCurrency(invoiceAmount(change))}</dd></div>}
           </dl>
           {!customer && balance>0 && <p className="text-sm text-warning">Select a saved customer to leave a balance.</p>}

@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { invoiceUnits } from "@/lib/inventory/invoice-arithmetic";
 import { addPOSPayment } from "./shop-actions";
 
 const methods = ["cash", "card", "mobile"] as const;
@@ -12,9 +13,12 @@ export function PaymentForm({ saleId, balance, customerId, onRecorded }: { saleI
   const [payment, setPayment] = useState(() => ({ id: crypto.randomUUID(), amount: balance, method: "cash" as typeof methods[number] }));
   const [message, setMessage] = useState("");
   const [pending, startTransition] = useTransition();
+  const amount = /^\d+(?:\.\d{0,4})?$/.test(payment.amount) ? invoiceUnits(payment.amount) : BigInt(0);
+  const exceedsBalance = amount > invoiceUnits(balance);
   return <form className="flex flex-wrap items-end gap-3" onSubmit={event => {
     event.preventDefault();
     setMessage("");
+    if (amount <= BigInt(0) || exceedsBalance) { setMessage("Enter a payment within the outstanding balance."); return; }
     startTransition(async () => {
       const result = await addPOSPayment({ ...payment, saleId, customerId });
       if (result.error) setMessage(result.error);
@@ -37,7 +41,8 @@ export function PaymentForm({ saleId, balance, customerId, onRecorded }: { saleI
           onClick={() => setPayment({ ...payment, method })}>{method}</Button>)}
       </div>
     </fieldset>
-    <Button type="submit" disabled={pending}>{pending ? "Saving…" : "Record payment"}</Button>
+    <Button type="submit" disabled={pending||amount<=BigInt(0)||exceedsBalance}>{pending ? "Saving…" : "Record payment"}</Button>
+    {exceedsBalance&&<p role="alert" className="w-full text-sm text-destructive">Payment cannot exceed the outstanding balance.</p>}
     {message && <p role="status" className="w-full text-sm">{message}</p>}
   </form>;
 }

@@ -3,6 +3,8 @@
 import { useRef,useState,useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { invoiceAmount } from "@/lib/inventory/invoice-arithmetic";
+import { previewItemCredit } from "@/lib/inventory/refund-preview";
 import { formatCurrency } from "@/lib/utils";
 import type { RefundableLine } from "@/lib/inventory/sales";
 import { Field, inputStyle, panelStyle, LedgerTable } from "../../inventory/_ledger/ui";
@@ -11,14 +13,18 @@ import { refundSaleItems } from "../sales-actions";
 
 const reasons=["Customer returned item","Incorrect item supplied","Damaged item","Billing error"];
 
-export function RefundForm({id,currency,lines}:{id:string;currency:string;lines:RefundableLine[]}) {
+export function RefundForm({id,currency,lines,originalNet,originalTax,balance}:{id:string;currency:string;lines:RefundableLine[];originalNet:string;originalTax:string;balance:string}) {
   const [reason,setReason]=useState("");
   const [method,setMethod]=useState("cash");
   const [pending,start]=useTransition();
   const [error,setError]=useState("");
+  const [quantities,setQuantities]=useState<Record<string,number>>({});
   const request=useRef<string|null>(null);
   const router=useRouter();
   if(!lines.length)return <p className={panelStyle}>There are no units left to refund on this sale.</p>;
+  const amounts=previewItemCredit(lines,quantities,{
+    net:originalNet,tax:originalTax,creditedNet:lines[0].credited_net,creditedTax:lines[0].credited_tax,balance,
+  });
   return <form className={panelStyle} onSubmit={event=>{
     event.preventDefault();
     const data=new FormData(event.currentTarget);
@@ -44,10 +50,14 @@ export function RefundForm({id,currency,lines}:{id:string;currency:string;lines:
           <div key="name">{line.name}{line.lot&&<p className="text-xs text-muted-foreground">Lot {line.lot}</p>}</div>,
           formatCurrency(line.unit_price,currency),line.remaining,
           <input key="quantity" className={inputStyle} aria-label={`Return quantity for ${line.name}`} name={"quantity-"+line.id}
-            type="number" min={0} max={line.remaining} step={1} defaultValue={0}/>,
+            type="number" min={0} max={line.remaining} step={1} defaultValue={0} onChange={event=>{const value=event.target.valueAsNumber;setQuantities(current=>({...current,[line.id]:value}));}}/>,
           <input key="restock" type="checkbox" className="size-4 accent-primary" aria-label={`Restock ${line.name}`} name={"restock-"+line.id}/>,
         ])}/>
-      <p className="text-sm text-muted-foreground">Credit first reduces what the customer owes. Any excess is recorded as a payout. Select Restock only for returned units eligible for sale.</p>
+      <dl aria-live="polite" className="grid gap-3 rounded-xl border bg-background p-4 sm:grid-cols-3">
+        {([["Return credit",amounts.credit],["Applied to balance",amounts.againstBalance],["Refund payout",amounts.payout]] as const).map(([label,value])=>
+          <div key={label}><dt className="text-sm text-muted-foreground">{label}</dt><dd className="text-lg font-semibold">{formatCurrency(invoiceAmount(value),currency)}</dd></div>)}
+      </dl>
+      <p className="text-sm text-muted-foreground">The preview uses the displayed balance. Posting rechecks the current balance and applies the credit before calculating any payout. Select Restock only for returned units eligible for sale.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1"><Field label="Reason"><input className={inputStyle} name="reason" required maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></Field>
           <span className="flex flex-wrap gap-2 pt-1">{reasons.map(suggestion=><Button key={suggestion} type="button" size="sm" variant="outline"

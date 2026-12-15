@@ -70,7 +70,7 @@ export async function readPurchaseReturns(id:string|null=null,purchase:string|nu
   WHERE d.code=${distributor} AND (${id}::uuid IS NULL OR r.id=${id}::uuid)
     AND (${purchase}::uuid IS NULL OR r.purchase_id=${purchase}::uuid)
     AND (${q}='' OR strpos(lower(concat_ws(' ',i.reference,a.reference,a.supplier,coalesce(correction.reason,r.reason))),lower(${q}))>0)
-    AND (${status}='' OR state.label=${status})
+    AND (${status}='' OR state.label=${status} OR (${status}='Outstanding refunds' AND r.refund_due>totals.paid))
   ORDER BY i.posted_at DESC,i.id DESC LIMIT ${limit} OFFSET ${offset}` as PurchaseReturn[];
 }
 export type PurchaseReturn={id:string;purchase_id:string;purchase_reference:string;supplier:string;reference:string;currency:string;posted_at:string;

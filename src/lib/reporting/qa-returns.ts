@@ -21,8 +21,8 @@ export type ReviewRow={
   cells:(string|number|null)[];
 };
 
-export async function readReviewRows(kind:ReviewKind,{q="",status="",sale,id,offset=0,limit=51,seller,ids,range,history=false}:{
-  q?:string;status?:string;sale?:string;id?:string;offset?:number;limit?:number;seller?:string;ids?:string[];history?:boolean;range?:TimeRange;
+export async function readReviewRows(kind:ReviewKind,{q="",status="",sale,id,offset=0,limit=51,seller,ids,range,pricing,history=false}:{
+  q?:string;status?:string;sale?:string;id?:string;offset?:number;limit?:number;seller?:string;ids?:string[];history?:boolean;range?:TimeRange;pricing?:import("@/lib/inventory/pricing-tier").PricingTier;
 }):Promise<ReviewRow[]>{
   if(kind==="purchase-returns"){
     const rows=await readPurchaseReturns(id??null,null,q,offset,status,limit);
@@ -30,11 +30,13 @@ export async function readReviewRows(kind:ReviewKind,{q="",status="",sale,id,off
       cells:[r.reference,r.purchase_reference,r.supplier,formatDateTime(r.posted_at),r.reason,r.currency,Number(r.amount),Number(r.paid),Number(r.balance),r.status]}));
   }
   if(kind==="sales"){
-    const rows=await readInventoryDocuments("sale",id,offset,{query:q,status,limit,seller,ids,history,range});
+    const rows=await readInventoryDocuments("sale",id,offset,{query:q,status,limit,seller,ids,history,range,pricing});
     return rows.map(r=>({id:r.id,href:`/sales/all/${r.id}`,customerId:r.customer_id,
       cells:[r.reference,...(Object.keys(saleColumns) as SaleColumn[]).map(key=>{
         if(key==="posted_at")return formatDateTime(r.posted_at);
         if(key==="customer")return r.customer||"Walk-in";
+        if(key==="regular_pricing")return r.pricing_tier==="warranty"?null:"Regular pricing";
+        if(key==="warranty_pricing")return r.pricing_tier==="warranty"?"Warranty pricing":null;
         if(key==="shipment_status")return shipmentLabels[r.shipment_status as keyof typeof shipmentLabels]??null;
         if(key==="net")return Number(r.subtotal??r.net??0);
         return ["tax","paid","total","balance","units","units_returned","net_units"].includes(key)?Number(r[key]??0):r[key]??null;

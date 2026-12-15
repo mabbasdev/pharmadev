@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { CircleUserRound, ContactRound } from "lucide-react";
+import Image from "next/image";
+import { CircleUserRound, ContactRound, Mail, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ImageField } from "@/components/ui/image-field";
@@ -15,31 +16,40 @@ export default function ProfileClient({profile,photo,uploadsEnabled,seller=false
   profile:{name:string;email:string;phone:string;title:string}|null;photo:string|null;uploadsEnabled:boolean;seller?:boolean;
 }){
   const [pending,setPending]=useState(false);
-  const [message,setMessage]=useState("");
+  const [feedback,setFeedback]=useState<{text:string;error:boolean}|null>(null);
   const [preview,setPreview]=useState<string|null>(null);
   const [imageKey,setImageKey]=useState(0);
   const router=useRouter();
 
   async function run(task:()=>Promise<string|null>,success:string){
-    setPending(true);setMessage("");
-    try{const error=await task();setMessage(error??success);if(!error)router.refresh();}
-    catch{setMessage("Could not confirm the change.");}
+    setPending(true);setFeedback(null);
+    try{const error=await task();setFeedback({text:error??success,error:!!error});if(!error)router.refresh();}
+    catch{setFeedback({text:"Could not confirm the change.",error:true});}
     finally{setPending(false);}
   }
   return <section className="max-w-6xl space-y-6">
-    {!seller&&<Header title="My Profile" description="Your account name is printed on new sales invoices. Update your position and phone here."/>}
+    {!seller&&<Header title="My Profile" description="Manage your account details and profile photo."/>}
+    <section className="flex min-w-0 flex-wrap items-center gap-4 rounded-2xl border bg-gradient-to-br from-primary/10 via-card to-card p-4 sm:p-6">
+      {photo?<Image unoptimized width={64} height={64} className="size-16 shrink-0 rounded-2xl border object-cover" src={photo} alt=""/>
+        :<span className="grid size-16 shrink-0 place-items-center rounded-2xl bg-primary/15 text-primary"><UserRound aria-hidden className="size-7"/></span>}
+      <div className="min-w-0">
+        <p className="break-words text-xl font-semibold">{profile?.name||"My profile"}</p>
+        {profile?.title&&<p className="text-sm text-muted-foreground">{profile.title}</p>}
+        {profile?.email&&<p className="mt-1 flex items-start gap-2 text-sm text-muted-foreground"><Mail aria-hidden className="mt-0.5 size-4 shrink-0"/><span className="break-all">{profile.email}</span></p>}
+      </div>
+    </section>
     <div className="grid min-w-0 items-start gap-5 md:grid-cols-[minmax(0,1fr)_minmax(17rem,0.65fr)]">
-      <FormSection title="Personal details" icon={ContactRound}>
+      <FormSection title="Personal details" description="Your account name appears on newly issued sales invoices." icon={ContactRound}>
         <form className="space-y-4" onSubmit={event=>{
           event.preventDefault();const form=new FormData(event.currentTarget);void run(()=>saveOperator(form),"Profile saved.");
         }}>
           <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
             <Field label="Full name"><Input name="name" readOnly={!seller} required maxLength={160} placeholder="Full name" defaultValue={profile?.name}/></Field>
             {!seller&&<Field label="Position"><Input name="title" maxLength={100} placeholder="e.g. Sales officer" defaultValue={profile?.title}/></Field>}
-            <Field label="Email"><Input name="email" readOnly type="email" maxLength={160} placeholder="name@example.com" defaultValue={profile?.email}/></Field>
+            <Field label="Sign-in email"><Input name="email" className="bg-muted/40" readOnly type="email" maxLength={160} placeholder="name@example.com" defaultValue={profile?.email}/></Field>
             <Field label="Phone"><PhoneInput name="phone" maxLength={30} placeholder="+92 300 1234567" defaultValue={profile?.phone}/></Field>
           </fieldset>
-          <Button disabled={pending}>Save profile</Button>
+          <div className="flex justify-end border-t pt-4"><Button disabled={pending}>{pending?"Saving…":"Save profile"}</Button></div>
         </form>
       </FormSection>
       <FormSection title="Profile photo" icon={CircleUserRound}>
@@ -51,8 +61,6 @@ export default function ProfileClient({profile,photo,uploadsEnabled,seller=false
             setImageKey(value=>value+1);setPreview(null);return null;
           },"Photo updated.");
         }}>
-          <div className="text-center"><p className="font-semibold">{profile?.name??"My Profile"}</p>
-            {profile?.title&&<p className="text-sm text-muted-foreground">{profile.title}</p>}</div>
           <ImageField key={imageKey} name="image" label="Profile photo" variant="avatar" stored={photo} fallback="/img/avatar/default.jpg"
             accept="image/jpeg,image/png,image/webp" maxBytes={4*1024*1024} disabled={pending||!uploadsEnabled} onPreviewChange={setPreview}
             hint="JPEG, PNG or WebP up to 4 MB."/>
@@ -68,6 +76,6 @@ export default function ProfileClient({profile,photo,uploadsEnabled,seller=false
         </form>
       </FormSection>
     </div>
-    {message&&<p role="status" className="text-sm text-muted-foreground">{message}</p>}
+    {feedback&&<p role={feedback.error?"alert":"status"} className={`rounded-lg border bg-card p-3 text-sm ${feedback.error?"text-destructive":"text-success"}`}>{feedback.text}</p>}
   </section>;
 }

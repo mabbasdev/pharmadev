@@ -57,10 +57,18 @@ const statCards = [
   {
     title: "Customer Receivables",
     path: "/customers/transactions",
+    href: "/customers/transactions/receivables",
     detail: "Outstanding customer balances after payments and credits",
     icon: Clock,
     iconBg: "bg-warning/10",
     iconColor: "text-warning",
+  },
+  {
+    title: "Supplier Refunds Due",
+    path: "/purchases/returns",
+    href: "/purchases/returns?status=Outstanding%20refunds",
+    detail: "Uncollected supplier refunds",
+    icon: Clock, iconBg: "bg-warning/10", iconColor: "text-warning",
   },
   {
     title: "Pending Purchase Payments",
@@ -111,7 +119,7 @@ function RestrictedCard({ title }: { title: string }) {
 export default function DashboardClient({ catalogCounts, categoryData, ledger, sales, expiry, range, trend, operatorName }: {
   catalogCounts: Partial<Record<string, number>>;
   categoryData: { category: string; value: number }[];
-  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string;customer_receivables:string}} | null;
+  ledger: { totals: {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;supplier_refunds_due:string;pending_purchase_payments:string;customer_receivables:string}} | null;
   range:TimeRange;
   operatorName:string;
   trend:ChartPoint[]|null;
@@ -124,6 +132,7 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
     "Today's Sales":ledger?.totals.today,"Revenue This Month":ledger?.totals.revenue,
     "Net Purchases":ledger?.totals.purchases,"Net Supplier Payments":ledger?.totals.supplier_payments,
     "Customer Receivables":ledger?.totals.customer_receivables,
+    "Supplier Refunds Due":ledger?.totals.supplier_refunds_due,
     "Pending Purchase Payments":ledger?.totals.pending_purchase_payments,"Gross Profit":ledger?.totals.profit??undefined,
   };
   return (
@@ -163,7 +172,7 @@ export default function DashboardClient({ catalogCounts, categoryData, ledger, s
             <InventoryChart data={categoryData} />
         )}
         {access("/sales/all") === "available" && <section className="min-w-0 space-y-2"><h2 className="font-semibold">Recent posted sales</h2>
-          <LedgerTable mobileCards title="Recent posted sales" columns={["Warehouse","Seller","Net revenue","Invoice"]}
+          <LedgerTable mobileCards title="Recent posted sales" columns={["Warehouse","Seller","Sale before returns","Invoice"]}
             rows={sales.map(s=>[s.warehouse,s.seller_name||"—",formatSaleAmount(s.net??"0",s.currency),<ActionLink key={s.id} href={`/sales/all/${s.id}`}>View invoice</ActionLink>])}/></section>}
         {access("/inventory/expiry") !== "hidden" && (
           access("/inventory/expiry") === "disabled" ? <RestrictedCard title="Expiry alerts" /> :

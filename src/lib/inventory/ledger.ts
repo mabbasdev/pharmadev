@@ -67,7 +67,7 @@ export async function readLayers(batchId?: string) {
   ` as Layer[];
 }
 
-export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean; limit?:number; seller?:string; ids?:string[]; range?:TimeRange }) {
+export async function readInventoryDocuments(kind?: string, id?: string, offset = 0, filters?: { query?: string; status?: string; history?:boolean; limit?:number; seller?:string; ids?:string[]; range?:TimeRange; pricing?:import("./pricing-tier").PricingTier }) {
   const { sql, distributor } = developmentConnection();
   const scope=kind==="sale"?await sellerScope():null;
   const viewer=kind==="sale"?(await currentAccess())?.user.id:null;
@@ -112,6 +112,7 @@ export async function readInventoryDocuments(kind?: string, id?: string, offset 
     WHERE d.code=${distributor} AND (${kind ?? null}::text IS NULL OR a.kind=${kind ?? null})
       AND (${id ?? null}::uuid IS NULL OR a.id=${id ?? null}::uuid)
       AND (${seller}::text IS NULL OR a.operator_user_id=${seller})
+      AND (${filters?.pricing??null}::text IS NULL OR coalesce(a.result->>'pricingTier','regular')=${filters?.pricing??null})
       AND (${filters?.ids??null}::uuid[] IS NULL OR a.id=ANY(${filters?.ids??null}::uuid[]))
       AND (${filters?.range?.from??null}::date IS NULL OR a.posted_at >= (${filters?.range?.from??null}::date::timestamp AT TIME ZONE ${businessZone}))
       AND (${filters?.range?.to??null}::date IS NULL OR a.posted_at < ((${filters?.range?.to??null}::date+1)::timestamp AT TIME ZONE ${businessZone}))
@@ -170,16 +171,37 @@ export async function readTemplates(kind: "template" | "group" = "template") {
   return rows.map(({ items, ...r }) => ({ ...r, items: JSON.parse(items) })) as OrderTemplate[];
 }
 
-export async function readSalesTotals(warehouseId?: string) {
+export async function readWarehouseSales(warehouse: string) {
   const { sql, distributor } = developmentConnection();
   return await sql`
-    SELECT a.currency,w.name AS warehouse,count(*) FILTER(WHERE a.kind='sale')::int AS sales,
-      sum((a.result->>'net')::numeric)::text AS revenue,CASE WHEN count(a.result->>'cost')=count(*) THEN sum((a.result->>'cost')::numeric)::text END AS cost,
-      CASE WHEN count(a.result->>'profit')=count(*) THEN sum((a.result->>'profit')::numeric)::text END AS profit
-    FROM inventory_documents a JOIN distributors d ON d.id=a.distributor_id
-    JOIN warehouses w ON (w.distributor_id,w.id)=(a.distributor_id,a.warehouse_id)
-    WHERE d.code=${distributor} AND a.kind IN ('sale','sale_reversal') AND (${warehouseId ?? null}::uuid IS NULL OR w.id=${warehouseId ?? null}::uuid) GROUP BY a.currency,w.id,w.name ORDER BY w.name,w.id,a.currency
-  ` as { currency: string; warehouse: string; sales: number; revenue: string; cost: string | null; profit: string | null }[];
+    SELECT e.currency,count(*) FILTER(WHERE a.kind='sale')::int AS sales,
+      sum(e.net)::text AS net, sum(e.tax)::text AS tax, sum(e.net+e.tax)::text AS billed,
+      CASE WHEN count(e.cost)=count(*) THEN sum(e.cost)::text END AS cost,
+      CASE WHEN count(e.cost)=count(*) THEN sum(e.net-e.cost)::text END AS profit
+    FROM detailed_sales_report e JOIN distributors d ON d.id=e.distributor_id
+    JOIN inventory_documents a ON (a.distributor_id,a.id)=(e.distributor_id,e.document_id)
+    WHERE d.code=${distributor} AND a.warehouse_id=${warehouse}
+    GROUP BY e.currency ORDER BY e.currency
+  ` as { currency:string;sales:number;net:string;tax:string;billed:string;cost:string|null;profit:string|null }[];
+}
+
+export async function readWarehouseStockValue(warehouse: string) {
+  const { sql, distributor } = developmentConnection();
+  const [value]=await sql`
+    SELECT coalesce(sum(s.quantity*l.unit_cost) FILTER(WHERE l.cost_known),0)::text AS on_hand,
+      coalesce(sum(s.quantity*l.unit_cost) FILTER(WHERE l.cost_known AND flags.saleable),0)::text AS available,
+      coalesce(sum(s.quantity) FILTER(WHERE NOT l.cost_known),0)::text AS unknown_on_hand,
+      coalesce(sum(s.quantity) FILTER(WHERE NOT l.cost_known AND flags.saleable),0)::text AS unknown_available
+    FROM inventory_layer_balances s JOIN distributors d ON d.id=s.distributor_id
+    JOIN warehouses w ON (w.distributor_id,w.id)=(s.distributor_id,s.warehouse_id)
+    JOIN inventory_cost_layers l ON (l.distributor_id,l.id)=(s.distributor_id,s.layer_id)
+    JOIN inventory_batches b ON (b.distributor_id,b.id)=(l.distributor_id,l.batch_id)
+    JOIN medicines m ON (m.distributor_id,m.id)=(b.distributor_id,b.medicine_id)
+    CROSS JOIN LATERAL (SELECT w.active AND m.status='active' AND m.archived_at IS NULL
+      AND NOT b.held AND b.expiry_cutoff>now() AS saleable) flags
+    WHERE d.code=${distributor} AND s.warehouse_id=${warehouse} AND s.quantity>0
+  `;
+  return value as {on_hand:string;available:string;unknown_on_hand:string;unknown_available:string};
 }
 
 export async function readPurchaseDrafts(id?: string) {
@@ -222,11 +244,12 @@ export async function readDashboardLedger() {
       (SELECT coalesce(sum(greatest(0,p.total-p.paid)),0)::text FROM pos_adjusted_accounts p
         WHERE p.distributor_id=d.id AND NOT EXISTS (SELECT 1 FROM sale_reversals r
           WHERE r.distributor_id=p.distributor_id AND r.sale_id=p.id)) AS customer_receivables,
+      (SELECT coalesce(sum(greatest(0,p.refund_due-p.refunded)),0)::text FROM purchase_accounts p WHERE p.distributor_id=d.id) AS supplier_refunds_due,
       (SELECT coalesce(sum(p.paid-p.refunded),0)::text FROM purchase_accounts p WHERE p.distributor_id=d.id) AS supplier_payments,
       (SELECT coalesce(sum(greatest(0,p.total-p.credit-p.paid+p.refund_due)),0)::text FROM purchase_accounts p
         WHERE p.distributor_id=d.id AND NOT p.revoked) AS pending_purchase_payments
       FROM distributors d LEFT JOIN inventory_documents a ON a.distributor_id=d.id WHERE d.code=${distributor} GROUP BY d.id`;
-  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;pending_purchase_payments:string;customer_receivables:string}};
+  return {totals:totals as {revenue:string;profit:string|null;today:string;purchases:string;supplier_payments:string;supplier_refunds_due:string;pending_purchase_payments:string;customer_receivables:string}};
 }
 
 export async function readWarehouseMedicines(warehouse:string) {

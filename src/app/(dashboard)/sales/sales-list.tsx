@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { Columns3, Eye, FileText } from "lucide-react";
+import type { PricingTier } from "@/lib/inventory/pricing-tier";
 import { PricingBadge } from "@/components/ui/pricing-badge";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -23,10 +24,9 @@ import { ExportButtons } from "../reports/report-controls";
 import { saveSaleColumns } from "./sales-actions";
 
 const statuses = ["Paid","Partial","Unpaid","Partially refunded","Refunded","Revised"];
-const currencyFields=new Set<SaleColumn>(["net","tax","total","paid","balance"]);
 
-export function SalesList({rows,invoices,history=false,hidden:initialHidden,query,status,page,more,seller,sellers,restricted}: {
-  rows:InventoryDocument[];invoices:boolean;history?:boolean;hidden:SaleColumn[];query:string;status:string;page:number;more:boolean;seller:string;restricted?:boolean;sellers:{id:string;name:string}[];
+export function SalesList({rows,invoices,history=false,hidden:initialHidden,query,status,pricing,page,more,seller,sellers,restricted}: {
+  rows:InventoryDocument[];invoices:boolean;history?:boolean;hidden:SaleColumn[];query:string;status:string;pricing:PricingTier|"";page:number;more:boolean;seller:string;restricted?:boolean;sellers:{id:string;name:string}[];
 }) {
   const router=useRouter();
   const [text,setText]=useState(query);
@@ -43,17 +43,20 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
       if(next)params.set("q",next);
       if(status)params.set("status",status);
       if(seller)params.set("seller",seller);
+      if(pricing)params.set("pricing",pricing);
       router.replace(params.size?`${path}?${params}`:path,{scroll:false});
     },250);
     return ()=>window.clearTimeout(task);
-  },[text,query,path,status,seller,router]);
-  function url(next:{query?:string;status?:string;page?:number;seller?:string}) {
+  },[text,query,path,status,seller,pricing,router]);
+  function url(next:{query?:string;status?:string;page?:number;seller?:string;pricing?:string}) {
     const params=new URLSearchParams();
     const q=next.query??query,s=next.status??status,p=next.page??1;
     if(q)params.set("q",q);
     if(s&&s!=="all")params.set("status",s);
     const person=next.seller??seller;
     if(person&&person!=="all")params.set("seller",person);
+    const tier=next.pricing??pricing;
+    if(tier&&tier!=="all")params.set("pricing",tier);
     if(p>1)params.set("page",String(p));
     return params.size?`${path}?${params}`:path;
   }
@@ -61,16 +64,19 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
   const selectedOnPage=rows.filter(row=>selected.includes(row.id)).map(row=>row.id);
   const exportQuery=new URLSearchParams({q:query,status,columns:visible.join(",")});
   if(seller)exportQuery.set("seller",seller);
+  if(pricing)exportQuery.set("pricing",pricing);
   if(history)exportQuery.set("history","1");
   if(selectedOnPage.length)exportQuery.set("ids",selectedOnPage.join(","));
   function cell(row:InventoryDocument,key:SaleColumn) {
-    if(currencyFields.has(key))return formatCurrency(String(key==="net"?row.subtotal??row.net??0:row[key]??0),row.currency);
     switch(key){
+      case "net":return formatCurrency(row.subtotal??row.net??0,row.currency);
+      case "tax":case "total":case "paid":case "balance":return formatCurrency(row[key]??0,row.currency);
       case "posted_at":return formatDateTime(row.posted_at);
-      case "customer":return <div className="grid justify-items-start gap-1">
-        {row.customer_id&&!restricted?<Link className="text-primary hover:underline" href={`/customers/all/${row.customer_id}`}>{row.customer||"Customer"}</Link>:row.customer||"Walk-in"}
-        <PricingBadge tier={row.pricing_tier??"regular"}/>
-      </div>;
+      case "customer":return row.customer_id&&!restricted
+        ? <Link className="text-primary hover:underline" href={`/customers/all/${row.customer_id}`}>{row.customer||"Customer"}</Link>
+        : row.customer||"Walk-in";
+      case "regular_pricing":return row.pricing_tier==="warranty"?"—":<PricingBadge tier="regular"/>;
+      case "warranty_pricing":return row.pricing_tier==="warranty"?<PricingBadge tier="warranty"/>:"—";
       case "payment_status":return <SaleStatus status={row.payment_status}/>;
       case "shipment_status":return shipmentLabels[row.shipment_status as keyof typeof shipmentLabels]??"—";
       case "payment":return <span className="capitalize">{row.payment||"—"}</span>;
@@ -80,13 +86,15 @@ export function SalesList({rows,invoices,history=false,hidden:initialHidden,quer
   return <main className="space-y-5">
     <Header title={history?"Sales History":invoices?"Invoices":"All Sales"} description={history?"Review posted and archived sales, invoices and refunds.":invoices?"Find, view and print sales invoices.":"Review orders, payments and refunds."}
       actions={<div className="flex flex-wrap items-center gap-2">{selectedOnPage.length>0&&<Button variant="ghost" onClick={()=>setSelected([])}>Clear {selectedOnPage.length} selected</Button>}<ExportButtons path={invoices?"/sales/invoices/export":"/sales/all/export"} query={exportQuery.toString()}/></div>}/>
-    <div className="grid gap-2 rounded-xl border bg-card p-3 md:grid-cols-[1fr_auto_auto_auto]">
+    <div className="grid gap-2 rounded-xl border bg-card p-3 md:grid-cols-2 xl:grid-cols-[minmax(12rem,1fr)_repeat(4,auto)]">
       <div className="min-w-0">
         <SearchInput aria-label={invoices?"Search invoices":"Search sales"} value={text} onChange={event=>{setSelected([]);setText(event.target.value);}}
           placeholder="Search invoice, customer or warehouse" maxLength={160} className="min-w-0"/>
       </div>
       <CatalogSelect label="Payment status" value={status||"all"} onChange={value=>{setSelected([]);router.push(url({status:value,query:text.trim()}));}}
         items={[{value:"all",label:"All payment statuses"},...statuses.map(value=>({value,label:value}))]}/>
+      <CatalogSelect label="Sale type" value={pricing||"all"} onChange={value=>{setSelected([]);router.push(url({pricing:value,query:text.trim()}));}}
+        items={[{value:"all",label:"All sale types"},{value:"regular",label:"Regular sale"},{value:"warranty",label:"Warranty sale"}]}/>
       {sellers.length>0&&<CatalogSelect label="Seller" value={seller||"all"} onChange={value=>{setSelected([]);router.push(url({seller:value}));}}
         items={[{value:"all",label:"All sellers"},...sellers.map(s=>({value:s.id,label:s.name}))]}/>}
       {!invoices&&!history&&<DropdownMenu>

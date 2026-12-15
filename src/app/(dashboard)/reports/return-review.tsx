@@ -20,12 +20,12 @@ export async function ReturnReview({purchase,searchParams}:{purchase:boolean;sea
   const search=await searchParams;
   const path=purchase?"/purchases/returns":"/sales/returns";
   const kind=purchase?"purchase-returns":"sales-returns";
-  const title=purchase?"Purchase Returns":"Sales Returns";
+  const title=purchase?(search.status==="Outstanding refunds"?"Supplier Refunds Due":"Purchase Returns"):"Sales Returns";
   const columns=reviewColumns(kind);
   const preference=purchase?"pharmadev_purchase_return_columns":"pharmadev_sales_return_columns";
   const selection=(typeof search.columns==="string"?search.columns:undefined)??(await cookies()).get(preference)?.value??columns.join(",");
   const q=typeof search.q==="string"?search.q.trim().slice(0,160):"";
-  const statuses=purchase?["Credit only","Refund due","Partially refunded","Refunded"]:["Item refund","Sale reversal"];
+  const statuses=purchase?["Outstanding refunds","Credit only","Refund due","Partially refunded","Refunded"]:["Item refund","Sale reversal"];
   const status=statuses.includes(search.status??"")?search.status!:"";
   const offset=pageOffset(search.page);
   const sale=purchase?undefined:z.uuid().safeParse(search.sale).data;

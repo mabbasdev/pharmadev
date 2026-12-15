@@ -24,7 +24,9 @@ export async function reviewDownload(request:Request,kind:ReviewKind,path=paths[
   const keys=params.get("columns")?.split(",");
   const labels=kind==="sales"&&keys?keys.flatMap(key=>Object.hasOwn(saleColumns,key)?[saleColumns[key as SaleColumn]]:[]):keys;
   const chosen=reviewColumns(kind).map((label,index)=>({label,index})).filter(item=>item.index===0||labels===undefined||labels.includes(item.label));
-  const rows=await readReviewRows(kind,{q,status,id,sale,seller,ids,history:params.get("history")==="1",limit:5001});
+  const rawPricing=params.get("pricing");
+  const pricing=rawPricing==="regular"||rawPricing==="warranty"?rawPricing:undefined;
+  const rows=await readReviewRows(kind,{q,status,id,sale,seller,ids,pricing,history:params.get("history")==="1",limit:5001});
   if(rows.length>5000)return new Response("Filter to 5,000 rows or fewer before downloading.",{status:422});
   if(id&&!rows.length)return new Response(null,{status:404});
   return reportDownload(format,kind,titles[kind],"Pakistan time",{

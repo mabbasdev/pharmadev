@@ -3,8 +3,9 @@ import { PricingBadge } from "@/components/ui/pricing-badge";
 import { customerPricingTier } from "@/lib/inventory/pricing-tier";
 import { useRef,useState,useTransition,type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Ellipsis,ExternalLink,Eye,Pencil,Plus,Users } from "lucide-react";
+import { Archive,Ellipsis,ExternalLink,Eye,Pencil,Plus,Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { SearchInput } from "@/components/ui/search-input";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "@/components/ui/dialog";
 import { DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuSeparator,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -22,19 +23,22 @@ export function CustomerDirectory({customers,restricted=false}:{customers:POSCus
   const [showArchived,setShowArchived]=useState(false);
   const [filter,setFilter]=useState("all");
   const [search,setSearch]=useState("");
+  const [page,setPage]=useState(0);
   const query=search.trim().toLowerCase();
   const rows=customers.filter(c=>Boolean(c.archived_at)===showArchived&&(filter==="all"||c.kind===filter)&&[c.name,c.customer_code??"",c.phone,c.license_number??"",c.group_name??""].some(v=>v.toLowerCase().includes(query)));
   return <main className="space-y-5">
     <Header title="Customers" description="Manage individual and pharmacy accounts used at Point of Sale."
       actions={<>{!restricted&&<><ActionLink href="/customers/all/history">Customer History</ActionLink><ActionLink href="/customers/groups"><Users/> Customer groups</ActionLink></>}<Button asChild><Link href="/customers/all/new"><Plus/> Add customer</Link></Button></>}/>
-    <div className="flex flex-wrap gap-3 rounded-xl border border-border bg-card p-4">
-      <SearchInput aria-label="Search customers" placeholder="Search name, ID, phone, license or group" className="min-w-52 flex-1" value={search} onChange={e=>setSearch(e.target.value)}/>
-      <div className="sm:w-48"><CatalogSelect label="Filter customer type" value={filter} onChange={setFilter}
+    <section aria-label="Customer filters" className="grid gap-3 rounded-xl border border-border bg-card p-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
+      <SearchInput aria-label="Search customers" placeholder="Search name, ID, phone, license or group" className="min-w-0" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/>
+      <div className="sm:w-48"><CatalogSelect label="Filter customer type" value={filter} onChange={value=>{setFilter(value);setPage(0);}}
         items={[{value:"all",label:"All customers"},{value:"individual",label:"Individuals"},{value:"pharmacy",label:"Pharmacies"}]}/></div>
-      {!restricted&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/>Show archived</label>}
-    </div>
-    <LedgerTable title="Customer directory" columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
-      rows={rows.map(c=>[<Link key="profile" className="font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>{c.name}</Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",<div key="license" className="grid justify-items-start gap-1"><span>{c.license_number||"—"}</span><PricingBadge customer tier={customerPricingTier(c)}/></div>,c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
+      {!restricted&&<label className="flex min-h-10 items-center gap-2 rounded-lg border bg-background px-3 text-sm">
+        <Checkbox checked={showArchived} onCheckedChange={checked=>{setShowArchived(checked===true);setPage(0);}}/><Archive className="size-4 text-muted-foreground"/>Show archived</label>}
+    </section>
+    <LedgerTable title="Customer directory" mobileCards columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
+      rows={rows.slice(page*25,(page+1)*25).map(c=>[<Link key="profile" className="inline-flex min-w-0 items-center gap-2 font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>
+        <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-xs">{c.name.slice(0,2).toUpperCase()}</span><span className="break-words">{c.name}</span></Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",<div key="license" className="grid justify-items-start gap-1"><span>{c.license_number||"—"}</span><PricingBadge customer tier={customerPricingTier(c)}/></div>,c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
         (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
         <DropdownMenu key={c.id} modal={false}>
           <DropdownMenuTrigger asChild>
@@ -48,6 +52,11 @@ export function CustomerDirectory({customers,restricted=false}:{customers:POSCus
             {!restricted&&!c.archived_at&&<DropdownMenuItem asChild className={`${popupItem} gap-2.5`}><Link href={`/customers/all/${c.id}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>])}/>
+    <nav aria-label="Customer directory pages" className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm text-muted-foreground" aria-live="polite">{rows.length? `${page*25+1}–${Math.min(rows.length,(page+1)*25)} of ${rows.length} customers` : "No matching customers"}</p>
+      {rows.length>25&&<div className="flex gap-2"><Button type="button" variant="outline" disabled={page===0} onClick={()=>setPage(page-1)}>Previous</Button>
+        <Button type="button" variant="outline" disabled={(page+1)*25>=rows.length} onClick={()=>setPage(page+1)}>Next</Button></div>}
+    </nav>
     <CustomerQuickView restricted={restricted} customer={quickView} onClose={()=>{setQuickView(null);requestAnimationFrame(()=>menuButton.current?.focus());}}/>
   </main>;
 }

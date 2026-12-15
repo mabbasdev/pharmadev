@@ -13,6 +13,7 @@ import { usePosting } from "../inventory/_ledger/forms";
 import { publishWorkspaceChange } from "@/lib/workspace-sync";
 import { toast } from "sonner";
 import { restoreOrder,removePurchaseDrafts,saveOrderChange,savePurchaseReturn,savePurchaseSettlement } from "./actions";
+import { invoiceUnits } from "@/lib/inventory/invoice-arithmetic";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn,formatCurrency } from "@/lib/utils";
 import { returnDispositions,type ReturnDisposition } from "@/lib/inventory/purchase-deliveries";
@@ -192,21 +193,26 @@ export function OrderSettlement({order,receipts}:{order:string;receipts:{id:stri
 
 export function PurchaseSettlementForm({id,limit,refund=false,next}:{id:string;limit:string;refund?:boolean;next?:string}){
   const {submit,error,pending}=usePosting();
+  const [amount,setAmount]=useState("");
+  const amountUnits=/^\d+(?:\.\d{0,4})?$/.test(amount)?invoiceUnits(amount):BigInt(0);
+  const exceedsLimit=amountUnits>invoiceUnits(limit);
   return <form id="purchase-payment" className="space-y-3 border-t pt-4" onSubmit={event=>{
     event.preventDefault();
     const form=event.currentTarget;
     const data=new FormData(form);
+    if(exceedsLimit||amountUnits<=BigInt(0))return;
     submit(async request=>{
       const result=await savePurchaseSettlement(request,{document:id,amount:data.get("amount"),method:data.get("method"),refund});
-      if(!result.error)form.reset();
+      if(!result.error){form.reset();setAmount("");}
       return {...result,next:next??`/purchases/${refund?"returns":"all"}/${id}`};
     });
   }}>
     <div className="flex flex-wrap items-end gap-3">
-      <Field label={refund?"Refund received":"Payment amount"}><input name="amount" className={inputStyle} type="number" min="0.0001" max={limit} step="0.0001" required/></Field>
+      <Field label={refund?"Refund received":"Payment amount"}><input name="amount" className={inputStyle} type="number" min="0.0001" max={limit} step="0.0001" required value={amount} onChange={event=>setAmount(event.target.value)}/></Field>
       <Field label="Method"><CatalogSelect label="Method" name="method" defaultValue="Bank transfer" items={["Bank transfer","Cash","Card","Mobile","Other"].map(value=>({value,label:value}))}/></Field>
-      <Button disabled={pending}>{pending?"Recording…":refund?"Record refund":"Record payment"}</Button>
+      <Button disabled={pending||exceedsLimit||amountUnits<=BigInt(0)}>{pending?"Recording…":refund?"Record refund":"Record payment"}</Button>
     </div>
+    {exceedsLimit&&<p role="alert" className="text-sm text-destructive">The amount exceeds the current outstanding balance.</p>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   </form>;
 }

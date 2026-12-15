@@ -67,6 +67,6 @@ export default async function Page({params,searchParams}:{params:Promise<{id:str
       range={range} shareEnabled={featureState("customer_public_statements",project.policies)==="available"} activeShare={shares.length>0}
       initialPath={statementLinkPath(shares[0]?.encrypted_token)} />
     <ProfileExtras id={id} notes={customer.notes} avatar={customer.avatar} imageEnabled={images} uploadConfigured={await imageKitConfigured()} readOnly={!!customer.archived_at}/>
-    <AccountActivity path={`/customers/all/${id}`} customer={id} search={search}/></>}
+    <section id="customer-transactions" className="scroll-mt-24"><AccountActivity path={`/customers/all/${id}`} customer={id} search={search}/></section></>}
   </main>;
 }

@@ -49,20 +49,26 @@ export async function readSaleReturns(offset:number) {
     ORDER BY reversal.posted_at DESC,reversal.id DESC LIMIT 51 OFFSET ${offset}` as {id:string;invoice_number:string;currency:string;customer:string|null;posted_at:string;reason:string;refunded_amount:string;method:string;restocked:boolean}[];
 }
 
-export type RefundableLine={id:string;name:string;remaining:number;unit_price:string;lot:string|null};
+export type RefundableLine=import("./refund-preview").RefundAllocation & {name:string;unit_price:string;lot:string|null;credited_net:string;credited_tax:string};
 export async function readRefundableLines(saleId:string) {
   const scope=await sellerScope();
   const {sql,distributor}=developmentConnection();
   return await sql`SELECT l.id::text,coalesce(
       (SELECT e->>'name' FROM jsonb_array_elements(i.result->'lines') e WHERE e->>'layerId'=l.layer_id::text LIMIT 1),m.name) AS name,
-    (-l.quantity_delta-coalesce(used.quantity,0))::int AS remaining,l.unit_selling_price::text AS unit_price,
+    (-l.quantity_delta)::int AS sold,(-l.quantity_delta-coalesce(used.quantity,0))::int AS remaining,
+    l.unit_selling_price::text AS unit_price,l.revenue::text AS net,
+    (SELECT e->>'lineTax' FROM jsonb_array_elements(i.result->'lines') e WHERE e->>'layerId'=l.layer_id::text LIMIT 1) AS tax,
+    coalesce(used.net,0)::text AS previously_credited_net,coalesce(used.tax,0)::text AS previously_credited_tax,
+    credits.net::text AS credited_net,credits.tax::text AS credited_tax,
     CASE WHEN NOT b.unbatched THEN b.lot_number END AS lot
     FROM inventory_ledger l JOIN distributors d ON d.id=l.distributor_id
     JOIN inventory_documents i ON i.id=l.document_id AND i.kind='sale'
     JOIN sale_invoice_numbers n ON n.sale_id=i.id AND n.archived_at IS NULL
     JOIN inventory_cost_layers c ON c.id=l.layer_id
     JOIN inventory_batches b ON b.id=c.batch_id JOIN medicines m ON m.id=b.medicine_id
-    LEFT JOIN LATERAL (SELECT sum(quantity) AS quantity FROM pos_item_refund_lines WHERE original_line=l.id) used ON true
+    LEFT JOIN LATERAL (SELECT sum(quantity) AS quantity,sum(net) AS net,sum(tax) AS tax FROM pos_item_refund_lines WHERE original_line=l.id) used ON true
+    CROSS JOIN LATERAL (SELECT coalesce(sum(net),0) AS net,coalesce(sum(tax),0) AS tax
+      FROM pos_item_refunds WHERE distributor_id=i.distributor_id AND sale_id=i.id) credits
     WHERE d.code=${distributor} AND i.id=${saleId} AND (${scope}::text IS NULL OR i.operator_user_id=${scope}) AND -l.quantity_delta>coalesce(used.quantity,0)
       AND NOT EXISTS(SELECT 1 FROM sale_reversals WHERE sale_id=i.id)
     ORDER BY l.id` as RefundableLine[];
