@@ -16,7 +16,7 @@ const entities=[
   {key:"returns",name:"Returns",axis:"count",color:"#e79652"},
   {key:"net",name:"Net revenue",axis:"money",color:"#5bba90"},
 ] as const;
-const sellerColors=["#4f9bf5","#a78bfa","#ea7892","#e8b057","#5bba90","#38b6bd","#c685db","#969c54"];
+const sellerColors=["#c4b5fd","#f9a8d4","#fde047","#67e8f9","#bef264","#fdba74","#e879f9","#a5b4fc"];
 const compact=new Intl.NumberFormat("en",{notation:"compact",maximumFractionDigits:1});
 const reducedMotion="(prefers-reduced-motion: reduce)";
 function subscribe(listener:()=>void){
@@ -93,14 +93,14 @@ export function SellerPerformance({rows,people=[],trend,hourly=false,range,path,
                 formatter={(value,name)=>name==="Net revenue"?formatCurrency(Number(value),currency):String(value)}/>
               {active.map(metric=><Bar key={metric.key} dataKey={metric.key} name={metric.name} yAxisId={metric.axis}
                 fill={metric.color} radius={[5,5,0,0]} maxBarSize={34} isAnimationActive={!reduceMotion} animationDuration={450}>
-                {comparing&&graph.map(entry=><Cell key={entry.id} fill={sellerColors[roster.findIndex(([id])=>id===entry.id)%sellerColors.length]}
-                  fillOpacity={metric.key==="sales"?1:metric.key==="returns"?.56:.78}/>)}
+                {comparing&&graph.map(entry=><Cell key={entry.id} stroke={sellerColors[roster.findIndex(([id])=>id===entry.id)%sellerColors.length]}
+                  fill={metric.color} strokeWidth={2}/>)}
               </Bar>)}
             </BarChart>
           </ResponsiveContainer>
         </div>
       </div>:<p className="p-7 text-center text-sm text-muted-foreground">{!currency?"No sales activity in this period.":!active.length?"Select at least one measure.":"Select a seller to see their performance."}</p>}
-      {show&&<p className="border-t px-4 py-2 text-xs text-muted-foreground">Sales and returns are counts. Net revenue is in {currency}, after credits and before tax.{comparing?" Each seller’s bars use their own color.":""}</p>}
+      {show&&<p className="border-t px-4 py-2 text-xs text-muted-foreground">Sales and returns are counts. Net revenue is in {currency}, after credits and before tax.{comparing?" Bar fill shows the measure. The outline matches the seller’s color in the selector.":""}</p>}
     </div>
   </div>;
 }

@@ -1,14 +1,14 @@
 "use client";
 import { PricingBadge } from "@/components/ui/pricing-badge";
 import { customerPricingTier } from "@/lib/inventory/pricing-tier";
-import { useRef,useState,useTransition,type FormEvent } from "react";
+import { useRef,useState,useSyncExternalStore,useTransition,type FormEvent,type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { Archive,Ellipsis,ExternalLink,Eye,Pencil,Plus,Users } from "lucide-react";
+import { Archive,Columns3,Ellipsis,ExternalLink,Eye,MapPin,Pencil,Plus,Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SearchInput } from "@/components/ui/search-input";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from "@/components/ui/dialog";
-import { DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuSeparator,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu,DropdownMenuCheckboxItem,DropdownMenuContent,DropdownMenuItem,DropdownMenuLabel,DropdownMenuSeparator,DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CatalogSelect,popupItem,popupSurface } from "../../inventory/medicines/catalog-fields";
 import { mapsDirections } from "@/lib/inventory/delivery";
 import { CustomerQuickView } from "./customer-quick-view";
@@ -17,6 +17,50 @@ import { Header,Field,inputStyle,LedgerTable,ActionLink,tableTheme } from "../..
 import { savePOSGroup } from "../../inventory/_ledger/shop-actions";
 import type { POSCustomer,CustomerGroup } from "@/lib/inventory/shop-types";
 
+const customerColumns = {
+  id: "Customer ID",
+  type: "Type",
+  license: "License #",
+  pricing: "Pricing tier",
+  phone: "Phone",
+  group: "Group",
+  discount: "Discount",
+  delivery: "Delivery",
+} as const;
+type CustomerColumn = keyof typeof customerColumns;
+const customerColumnKeys = Object.keys(customerColumns) as CustomerColumn[];
+const preferenceKey = "pharmadev-customer-directory-columns";
+const readColumns = () => localStorage.getItem(preferenceKey);
+const defaultColumns = () => null;
+function subscribeToColumns(listener: () => void) {
+  window.addEventListener("storage", listener);
+  window.addEventListener(preferenceKey, listener);
+  return () => {
+    window.removeEventListener("storage", listener);
+    window.removeEventListener(preferenceKey, listener);
+  };
+}
+
+function customerCells(customer: POSCustomer): Record<CustomerColumn, ReactNode> {
+  return {
+    id: <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">{customer.customer_code || "—"}</span>,
+    type: customer.kind === "pharmacy" ? "Pharmacy" : "Individual",
+    license: customer.license_number?.trim() || <span className="text-xs font-medium text-muted-foreground">NILL</span>,
+    pricing: <span className="whitespace-nowrap"><PricingBadge tier={customerPricingTier(customer)}/></span>,
+    phone: <span className="whitespace-nowrap tabular-nums">{customer.phone || "—"}</span>,
+    group: customer.group_name
+      ? <span className="inline-flex rounded-md border bg-background/60 px-2 py-1 text-xs font-medium">{customer.group_name}</span>
+      : "—",
+    discount: <span className="tabular-nums">{Number(customer.discount)}%</span>,
+    delivery: (customer.delivery_address || customer.delivery_lat != null) && <a
+      className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-primary underline-offset-4 hover:underline"
+      href={mapsDirections({address:customer.delivery_address ?? "",lat:customer.delivery_lat ?? null,lng:customer.delivery_lng ?? null})}
+      target="_blank" rel="noreferrer"><MapPin className="size-3.5"/>Open in Maps</a>,
+  };
+}
+
+const actionItem = `${popupItem} min-h-10 cursor-pointer gap-3 px-2.5 font-medium [&_svg]:text-muted-foreground data-[highlighted]:[&_svg]:text-primary`;
+
 export function CustomerDirectory({customers,restricted=false}:{customers:POSCustomer[];restricted?:boolean}){
   const menuButton=useRef<HTMLButtonElement|null>(null);
   const [quickView,setQuickView]=useState<POSCustomer|null>(null);
@@ -24,6 +68,8 @@ export function CustomerDirectory({customers,restricted=false}:{customers:POSCus
   const [filter,setFilter]=useState("all");
   const [search,setSearch]=useState("");
   const [page,setPage]=useState(0);
+  const savedColumns=useSyncExternalStore(subscribeToColumns,readColumns,defaultColumns);
+  const visibleColumns=savedColumns===null ? customerColumnKeys : customerColumnKeys.filter(key=>savedColumns.split(",").includes(key));
   const query=search.trim().toLowerCase();
   const rows=customers.filter(c=>Boolean(c.archived_at)===showArchived&&(filter==="all"||c.kind===filter)&&[c.name,c.customer_code??"",c.phone,c.license_number??"",c.group_name??""].some(v=>v.toLowerCase().includes(query)));
   return <main className="space-y-5">
@@ -36,22 +82,55 @@ export function CustomerDirectory({customers,restricted=false}:{customers:POSCus
       {!restricted&&<label className="flex min-h-10 items-center gap-2 rounded-lg border bg-background px-3 text-sm">
         <Checkbox checked={showArchived} onCheckedChange={checked=>{setShowArchived(checked===true);setPage(0);}}/><Archive className="size-4 text-muted-foreground"/>Show archived</label>}
     </section>
-    <LedgerTable title="Customer directory" mobileCards columns={["Name","Customer ID","Type","License #","Phone","Group","Discount","Delivery","Actions"]}
-      rows={rows.slice(page*25,(page+1)*25).map(c=>[<Link key="profile" className="inline-flex min-w-0 items-center gap-2 font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/customers/all/${c.id}`}>
-        <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-xs">{c.name.slice(0,2).toUpperCase()}</span><span className="break-words">{c.name}</span></Link>,c.customer_code||"—",c.kind==="pharmacy"?"Pharmacy":"Individual",<div key="license" className="grid justify-items-start gap-1"><span>{c.license_number||"—"}</span><PricingBadge customer tier={customerPricingTier(c)}/></div>,c.phone||"—",c.group_name||"—",`${Number(c.discount)}%`,
-        (c.delivery_address||c.delivery_lat)&&<a key="map" className="text-primary underline-offset-4 hover:underline" href={mapsDirections({address:c.delivery_address??"",lat:c.delivery_lat??null,lng:c.delivery_lng??null})} target="_blank" rel="noreferrer">Open in Maps</a>,
-        <DropdownMenu key={c.id} modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button size="icon" variant="ghost" id={`customer-actions-${c.id}`} className={tableTheme.trigger} aria-label={`Actions for ${c.name}`}><Ellipsis/></Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" sideOffset={7} collisionPadding={12} className={`${popupSurface} z-[60] w-52`}>
-            <DropdownMenuLabel className="truncate text-xs font-medium text-muted-foreground">{c.name}</DropdownMenuLabel>
-            <DropdownMenuSeparator/>
-            <DropdownMenuItem asChild className={`${popupItem} gap-2.5`}><Link href={`/customers/all/${c.id}`}><ExternalLink/>Open profile</Link></DropdownMenuItem>
-            <DropdownMenuItem className={`${popupItem} gap-2.5`} onSelect={()=>{menuButton.current=document.getElementById(`customer-actions-${c.id}`) as HTMLButtonElement|null;setQuickView(c);}}><Eye/>Quick view</DropdownMenuItem>
-            {!restricted&&!c.archived_at&&<DropdownMenuItem asChild className={`${popupItem} gap-2.5`}><Link href={`/customers/all/${c.id}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>}
-          </DropdownMenuContent>
-        </DropdownMenu>])}/>
+    <div className="flex justify-end">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><Button variant="outline" aria-label="Customer columns"><Columns3/>Columns</Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className={`${popupSurface} w-52`}>
+          <DropdownMenuLabel>Visible columns</DropdownMenuLabel>
+          <DropdownMenuSeparator/>
+          {customerColumnKeys.map(key=><DropdownMenuCheckboxItem key={key} checked={visibleColumns.includes(key)}
+            className={popupItem} onSelect={event=>event.preventDefault()} onCheckedChange={checked=>{
+              const next=checked ? [...visibleColumns,key] : visibleColumns.filter(column=>column!==key);
+              localStorage.setItem(preferenceKey,next.join(","));
+              window.dispatchEvent(new Event(preferenceKey));
+            }}>{customerColumns[key]}</DropdownMenuCheckboxItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+    <LedgerTable title="Customer directory" mobileCards columns={["Name",...visibleColumns.map(key=>customerColumns[key]),"Actions"]}
+      rows={rows.slice(page*25,(page+1)*25).map(customer=>{
+        const cells=customerCells(customer);
+        const profile=`/customers/all/${customer.id}`;
+        const actionId=`customer-actions-${customer.id}`;
+        return [
+          <Link key="profile" className="inline-flex min-w-0 items-center gap-3 font-semibold text-primary underline-offset-4 hover:underline focus-visible:underline" href={profile}>
+            <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg border border-primary/20 bg-primary/10 text-xs">{customer.name.slice(0,2).toUpperCase()}</span>
+            <span className="break-words">{customer.name}</span>
+          </Link>,
+          ...visibleColumns.map(key=>cells[key]),
+          <DropdownMenu key={customer.id} modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon" variant="ghost" id={actionId} className={tableTheme.trigger} aria-label={`Actions for ${customer.name}`}><Ellipsis/></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={8} collisionPadding={12}
+              className={`${popupSurface} z-[60] w-56 max-w-[calc(100vw-1.5rem)] border-primary/15 shadow-2xl`}>
+              <DropdownMenuLabel className="mb-1 rounded-lg bg-muted/55 px-2.5 py-2.5">
+                <span className="block truncate">{customer.name}</span>
+                {customer.customer_code&&<span className="mt-0.5 block truncate font-mono text-xs font-normal text-muted-foreground">{customer.customer_code}</span>}
+              </DropdownMenuLabel>
+              <DropdownMenuItem asChild className={actionItem}><Link href={profile}><ExternalLink/>Open profile</Link></DropdownMenuItem>
+              <DropdownMenuItem className={actionItem} onSelect={()=>{
+                menuButton.current=document.getElementById(actionId) as HTMLButtonElement|null;
+                setQuickView(customer);
+              }}><Eye/>Quick view</DropdownMenuItem>
+              {!restricted&&!customer.archived_at&&<>
+                <DropdownMenuSeparator/>
+                <DropdownMenuItem asChild className={actionItem}><Link href={`${profile}/edit`}><Pencil/>Edit customer</Link></DropdownMenuItem>
+              </>}
+            </DropdownMenuContent>
+          </DropdownMenu>,
+        ];
+      })}/>
     <nav aria-label="Customer directory pages" className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-sm text-muted-foreground" aria-live="polite">{rows.length? `${page*25+1}–${Math.min(rows.length,(page+1)*25)} of ${rows.length} customers` : "No matching customers"}</p>
       {rows.length>25&&<div className="flex gap-2"><Button type="button" variant="outline" disabled={page===0} onClick={()=>setPage(page-1)}>Previous</Button>
