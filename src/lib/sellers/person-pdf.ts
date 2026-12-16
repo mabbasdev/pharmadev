@@ -1,5 +1,6 @@
 import "server-only";
 import { jsPDF } from "jspdf";
+import { pdfPalette, pdfText, wrapPdfText } from "../pdf/design";
 
 type Detail={label:string;value:string|null|undefined};
 type ProfileDocument={
@@ -7,71 +8,82 @@ type ProfileDocument={
   photo?:string; detailGroups:{title:string;fields:Detail[]}[]; stats?:Detail[];
 };
 
-const ink="#10382d",primary="#225946",muted="#50645b",canvas="#f0f5f2",bright="#d6ed9b";
+const palette=pdfPalette();
 
 export function personProfilePdf({id,type,name,status,photo,detailGroups,stats}:ProfileDocument){
   const doc=new jsPDF({unit:"mm",format:"a4"});
   const margin=15,width=180;
   doc.setProperties({title:`${type} profile · ${name}`,author:"PharmaDev"});
-  doc.setFillColor(ink).roundedRect(margin,15,width,57,4,4,"F");
-  doc.setFillColor(bright).rect(22,22,12,1.1,"F");
-  doc.setTextColor(bright).setFont("helvetica","bold").setFontSize(9).text(`PHARMADEV  /  ${type.toUpperCase()}`,22,29);
+  pdfText(doc,11,palette.ink,true);doc.text("PharmaDev",margin,14);
+  doc.setFillColor(palette.dark).roundedRect(margin,20,width,57,4,4,"F");
+  doc.setFillColor(palette.lime).rect(22,27,12,1.1,"F");
+  doc.setTextColor(palette.lime).setFont("helvetica","bold").setFontSize(9).text(`PHARMADEV  /  ${type.toUpperCase()}`,22,34);
   doc.setTextColor("#ffffff").setFontSize(20);
   const nameLines=doc.splitTextToSize(name,124) as string[];
   const clipped=nameLines.slice(0,2);
   if(nameLines.length>2)clipped[1]=clipped[1].replace(/.{0,3}$/,"")+"...";
-  doc.text(clipped,22,42,{lineHeightFactor:1.15});
-  doc.setFillColor(bright).roundedRect(22,58,55,8,2,2,"F");
-  doc.setTextColor(ink).setFontSize(9).text(status,26,63.2);
+  doc.text(clipped,22,47,{lineHeightFactor:1.15});
+  doc.setFillColor(palette.lime).roundedRect(22,63,55,8,2,2,"F");
+  doc.setTextColor(palette.dark).setFontSize(9).text(status,26,68.2);
 
   let pictured=false;
   if(photo){
     try{
       const {width:w,height:h,fileType}=doc.getImageProperties(photo);
       const ratio=Math.min(33/w,36/h);
-      doc.addImage(photo,fileType,153+(33-w*ratio)/2,24+(36-h*ratio)/2,w*ratio,h*ratio);
+      doc.addImage(photo,fileType,153+(33-w*ratio)/2,29+(36-h*ratio)/2,w*ratio,h*ratio);
       pictured=true;
     }catch{/* Fall back to initials if JPEG, PNG or WebP decoding fails. */}
   }
   if(!pictured){
-    doc.setFillColor(primary).roundedRect(153,24,33,36,4,4,"F");
-    doc.setTextColor(bright).setFontSize(22).text(name.trim().slice(0,2).toUpperCase(),169.5,45,{align:"center"});
+    doc.setFillColor("#225946").roundedRect(153,29,33,36,4,4,"F");
+    doc.setTextColor(palette.lime).setFontSize(22).text(name.trim().slice(0,2).toUpperCase(),169.5,50,{align:"center"});
   }
 
-  let y=81;
+  let y=86;
   if(stats?.length){
     const tileWidth=(width-(stats.length-1)*3)/stats.length;
     stats.forEach(({label,value},i)=>{
       const x=margin+i*(tileWidth+3);
-      doc.setFillColor(canvas).roundedRect(x,y,tileWidth,18,2,2,"F");
-      doc.setTextColor(muted).setFont("helvetica","normal").setFontSize(8).text(label,x+4,y+6);
-      doc.setTextColor(ink).setFont("helvetica","bold").setFontSize(13).text(value||"–",x+4,y+13);
+      doc.setFillColor(palette.pale).roundedRect(x,y,tileWidth,18,2,2,"F");
+      doc.setTextColor(palette.muted).setFont("helvetica","normal").setFontSize(8).text(label,x+4,y+6);
+      doc.setTextColor(palette.dark).setFont("helvetica","bold").setFontSize(13).text(value||"–",x+4,y+13);
     });
     y+=25;
   }
 
   for(const group of detailGroups){
     if(y>245){doc.addPage();y=20;}
-    doc.setFont("helvetica","bold").setTextColor(ink).setFontSize(12).text(group.title,margin,y);
+    doc.setFont("helvetica","bold").setTextColor(palette.dark).setFontSize(12).text(group.title,margin,y);
     y+=6;
-    for(const {label,value} of group.fields){
-      doc.setFont("helvetica","normal").setFontSize(10);
-      const lines=doc.splitTextToSize(value||"–",111) as string[];
-      const height=Math.max(12,lines.length*5+5);
-      if(y+height>270){doc.addPage();y=20;}
-      doc.setFillColor(canvas).roundedRect(margin,y,width,height,1.5,1.5,"F");
-      doc.setFont("helvetica","bold").setFontSize(9).setTextColor(muted).text(label,margin+5,y+7);
-      doc.setFont("helvetica","normal").setFontSize(10).setTextColor(ink).text(lines,76,y+7,{lineHeightFactor:1.35});
-      y+=height+2;
+    const gap=4,cardWidth=(width-gap)/2;
+    for(let offset=0;offset<group.fields.length;offset+=2){
+      pdfText(doc,10,palette.ink);
+      const cards=group.fields.slice(offset,offset+2).map(({label,value})=>({label,lines:wrapPdfText(doc,value||"—",cardWidth-8)}));
+      const height=Math.max(...cards.map(card=>card.lines.length))*4.8+12;
+      if(y+height>270){
+        doc.addPage();
+        y=20;
+        pdfText(doc,11,palette.ink,true);
+        doc.text(group.title,margin,y);
+        y+=6;
+      }
+      cards.forEach(({label,lines},index)=>{
+        const x=margin+index*(cardWidth+gap);
+        doc.setFillColor(palette.pale).roundedRect(x,y,cardWidth,height,2,2,"F");
+        pdfText(doc,8,palette.muted,true);doc.text(label,x+4,y+5);
+        pdfText(doc,10,palette.ink);doc.text(lines,x+4,y+11,{lineHeightFactor:1.3});
+      });
+      y+=height+3;
     }
     y+=7;
   }
   for(let page=1;page<=doc.getNumberOfPages();page++){
     doc.setPage(page);
     doc.setDrawColor("#d8e5dd").line(margin,278,195,278);
-    doc.setTextColor(muted).setFont("helvetica","normal").setFontSize(8)
+    doc.setTextColor(palette.muted).setFont("helvetica","normal").setFontSize(8)
       .text(`PharmaDev  /  ${type} profile  /  ${id.slice(0,8).toUpperCase()}`,margin,285)
-      .text(String(page),195,285,{align:"right"});
+      .text(`Page ${page} of ${doc.getNumberOfPages()}`,195,285,{align:"right"});
   }
   return new Response(doc.output("arraybuffer"),{headers:{
     "Content-Type":"application/pdf","Content-Disposition":`attachment; filename="${type==="Seller"?"seller":"rider"}-${id.slice(0,8)}.pdf"`,

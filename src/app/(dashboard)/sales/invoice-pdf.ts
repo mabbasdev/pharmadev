@@ -2,10 +2,10 @@ import { invoiceRoundingAdjustment, invoiceUnits } from "@/lib/inventory/invoice
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { invoiceItemName, type InvoiceData } from "@/lib/inventory/invoices";
 
-export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number) {
+export async function buildInvoicePdf(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number, monochrome=false) {
   if((data.salesInvoice||data.purchaseDocument)&&format==="modern"){
-    const {downloadSalesInvoice}=await import("./sales-invoice-pdf");
-    return downloadSalesInvoice(data);
+    const {buildSalesInvoicePdf}=await import("./sales-invoice-pdf");
+    return buildSalesInvoicePdf(data,monochrome);
   }
   const { jsPDF } = await import("jspdf");
   const purchase=data.purchaseOrder===true;
@@ -16,9 +16,9 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   const margin=modern?16:3;
   const usable=width-margin*2;
   const step=modern?5:3.8;
-  const ink=modern?"#003032":"#000000";
-  const surface="#eff4f4";
-  const detailColor=modern?"#536572":ink;
+  const ink=monochrome?"#000000":"#10392e";
+  const surface=monochrome?"#ffffff":"#f2f7f3";
+  const detailColor=monochrome?"#000000":"#49625a";
   const size=modern?10:8;
   const money=(amount:string)=>formatCurrency(amount,data.currency);
   const settings=data.settings;
@@ -100,7 +100,13 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     }
     y+=Math.max(4,panelHeight-5-(names.length+group.length+warehouses.length)*step);
   }else{
-    font(12,true);wrap(settings.merchant,usable,true);
+    if(!monochrome){
+      font(12,true);
+      const height=lines(settings.merchant,usable-7).length*step+6;
+      box(margin,y-4,usable,height,ink);
+      font(12,true,"#ffffff");wrap(settings.merchant,usable-7,true);
+      y+=4;
+    }else{font(12,true);wrap(settings.merchant,usable,true);}
     font(8);for(const fact of facts)wrap(fact,usable,true);
     y+=2;divider();
     font(9,true);wrap((data.documentLabel||"Sales receipt").toUpperCase(),usable,true);
@@ -114,7 +120,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
   const right=width-margin;
   function tableHeader() {
     fit(step*2);
-    if(modern){box(margin,y-4.5,usable,7,ink);font(8,true,"#fff");}
+    if(modern&&!monochrome){box(margin,y-4.5,usable,7,ink);font(8,true,"#fff");}
     else font(8,true);
     text("Medicine / item",margin+(modern?3:0));
     if(modern){text("Qty",right-58,"right");text(receipt?"Unit cost":"Unit price",right-32,"right");}
@@ -154,7 +160,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     text(label,start+(modern?4:0));text(value,right-(modern?4:0),"right");
     y+=step;
   }
-  if(modern&&!purchase){
+  if(modern&&!purchase&&!monochrome){
     fit(23);y+=5;box(margin,y-4,usable,13,ink);
     font(10,true,"#c9f15a");text("PAYMENT STATUS",margin+4);
     font(11,true,"#fff");text(data.status,right-4,"right");y+=15;
@@ -162,6 +168,7 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     divider();font(8,true);text(data.status,width/2,"center");y+=step;
   }
   font(modern?9:8,false,detailColor);
+  if(modern&&monochrome&&!purchase)wrap(data.status,usable,true);
   if(data.documentNote)wrap(data.documentNote,usable,true);
   wrap(settings.footer,usable,true);
   if(qr&&data.shareUrl){
@@ -175,5 +182,10 @@ export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal
     font(modern?9:8,true);
     if(!data.salesInvoice)doc.textWithLink("Open read-only document",width/2,y,{url:data.shareUrl,align:"center"});
   }
-  doc.save(`${data.reference}.pdf`);
+  return doc;
+}
+
+export async function downloadInvoice(data:InvoiceData, format:"modern"|"thermal", thermalWidth:number, monochrome=false) {
+  const doc=await buildInvoicePdf(data,format,thermalWidth,monochrome);
+  doc.save(`${data.reference}${monochrome?"-print":""}.pdf`);
 }

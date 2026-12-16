@@ -7,7 +7,7 @@ export const warrantyInvoiceLabel="WARRANTY - LICENSED SALE";
 export const pharmaDevUrl="https://pharmadev.net";
 const pakistan="Asia/Karachi";
 const dateFormat=new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:pakistan});
-const expiryFormat=new Intl.DateTimeFormat("en-GB",{month:"short",year:"numeric",timeZone:"UTC"});
+const expiryFormat=new Intl.DateTimeFormat("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"});
 const states:Record<string,string>={walk_in:"Walk-in",collection:"Customer collection",pending:"Pending shipment",dispatched:"Dispatched",picked_up:"Picked up",delivered:"Delivered"};
 
 function invoiceItemText(line:InvoiceLine){
@@ -24,6 +24,8 @@ export function salesInvoiceDisplay(data:InvoiceData){
   const date=dateFormat.format(new Date(data.date)).replace(/ (\d{4})$/,", $1");
   const credit=Boolean(data.originalReference);
   const hasLineTax=data.lines.some(line=>line.tax!==undefined);
+  const number=new Intl.NumberFormat("en",{minimumFractionDigits:data.currency==="JPY"?0:2,maximumFractionDigits:4});
+  const lineMoney=(value:string)=>number.format(Number(value));
   const terms=[["Payment terms",data.settings.paymentTerms],
     ...(data.pricingTier==="warranty"?[["Coverage terms",data.settings.warranty]]:[])].filter(([,value])=>value);
   const rounding=invoiceRoundingAdjustment(invoiceUnits(data.subtotal),data.net);
@@ -47,21 +49,19 @@ export function salesInvoiceDisplay(data:InvoiceData){
     reverseNote:data.settings.reverseNote||invoiceDefaults.reverseNote,
     statusDetail:!credit&&Number(data.balance)>0
       ? `Received ${money(data.recordedPayments)} · Due ${money(data.balance)}` : "",
-    title:credit?"Credit Note":"Sales Invoice",
+    title:credit?"Credit Note":data.pricingTier==="warranty"?"Warranty Sales Invoice":"Sales Invoice",
     counterpartyTitle:"Customer",
     contextTitle:"Delivery",
     invoice:[[credit?"Credit note #":"Invoice #",data.reference],["Invoice date",date],["Issued by",data.issuer||"—"],
-      ["Payment status",data.status],...(data.saleState?[["Sale status",data.saleState]]:[]),
       ...(data.originalReference?[["Original invoice",data.originalReference]]:[])],
     customer:[["Customer",data.customer],["Customer ID",data.customerId||"—"],["Phone",data.customerPhone||"—"],
       ["Address",data.customerAddress||"—"],["License #",data.customerLicense||"—"]],
     delivery:[["Delivery status",shipmentLabel(data.shipmentStatus)],["Delivery man",data.riderName||"—"],["Phone #",data.riderPhone||"—"]],
-    headlines:["No.","Item SKU","Item name","Batch no.","Expiry","Qty","Rate","Discount",...(hasLineTax?["Tax"]:[]),"Subtotal"],
-    lines:data.lines.map((line,index)=>[String(index+1),line.sku||"—",invoiceItemText(line),line.lot||"—",
-      formatExpiry(line.expiry),String(line.quantity),money(line.unitPrice),
-      Number(line.discount)>0?money(line.discount):"—",
-      ...(hasLineTax?[line.tax===undefined?"—":`${money(line.tax)}
-${Number(line.taxRate??0)}%`]:[]),money(line.amount)]),
+    headlines:["No.","SKU","Item / company","Batch / expiry","Qty","Unit rate","Discount","Tax","Line net"],
+    lines:data.lines.map((line,index)=>[String(index+1),line.sku||"—",invoiceItemText(line),
+      [line.lot||"—",formatExpiry(line.expiry)].join("\n"),String(line.quantity),lineMoney(line.unitPrice),
+      Number(line.discount)>0?lineMoney(line.discount!):"—",
+      line.tax===undefined?"—":[lineMoney(line.tax),`${Number(line.taxRate??0)}%`].join("\n"),lineMoney(line.amount)]),
     moneyRows,terms,
   };
 }

@@ -27,13 +27,13 @@ export async function readReviewRows(kind:ReviewKind,{q="",status="",sale,id,off
   if(kind==="purchase-returns"){
     const rows=await readPurchaseReturns(id??null,null,q,offset,status,limit);
     return rows.map(r=>({id:r.id,href:`/purchases/returns/${r.id}`,reason:r.reason,outstanding:Number(r.balance)>0,
-      cells:[r.reference,r.purchase_reference,r.supplier,formatDateTime(r.posted_at),r.reason,r.currency,Number(r.amount),Number(r.paid),Number(r.balance),r.status]}));
+      cells:[r.reference,r.purchase_reference,r.supplier,formatDateTime(r.posted_at,businessZone),r.reason,r.currency,Number(r.amount),Number(r.paid),Number(r.balance),r.status]}));
   }
   if(kind==="sales"){
     const rows=await readInventoryDocuments("sale",id,offset,{query:q,status,limit,seller,ids,history,range,pricing});
     return rows.map(r=>({id:r.id,href:`/sales/all/${r.id}`,customerId:r.customer_id,
       cells:[r.reference,...(Object.keys(saleColumns) as SaleColumn[]).map(key=>{
-        if(key==="posted_at")return formatDateTime(r.posted_at);
+        if(key==="posted_at")return formatDateTime(r.posted_at,businessZone);
         if(key==="customer")return r.customer||"Walk-in";
         if(key==="regular_pricing")return r.pricing_tier==="warranty"?null:"Regular pricing";
         if(key==="warranty_pricing")return r.pricing_tier==="warranty"?"Warranty pricing":null;
@@ -79,7 +79,7 @@ export async function readReviewRows(kind:ReviewKind,{q="",status="",sale,id,off
       AND (${status}='' OR status=${status})
     ORDER BY posted_at DESC,id DESC LIMIT ${limit} OFFSET ${offset}`;
   return rows.map(r=>({id:r.id,customerId:r.customer_id,href:r.status==="Item refund"?`/sales/returns/${r.id}`:`/sales/all/${r.sale_id}`,
-    cells:[r.reference,r.invoice_number,r.customer||"Walk-in",r.seller_name,r.processed_by,formatDateTime(r.posted_at),r.reason,r.sold,r.returned,r.net_units,r.currency,Number(r.credit),Number(r.payout),r.status]}));
+    cells:[r.reference,r.invoice_number,r.customer||"Walk-in",r.seller_name,r.processed_by,formatDateTime(r.posted_at,businessZone),r.reason,r.sold,r.returned,r.net_units,r.currency,Number(r.credit),Number(r.payout),r.status]}));
 }
 
 export function reviewColumns(kind:ReviewKind){

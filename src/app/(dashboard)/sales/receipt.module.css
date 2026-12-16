@@ -9,7 +9,7 @@
   overflow-wrap: anywhere;
 }
 .modern { width: 190mm; padding: clamp(1rem, 4vw, 2.5rem); border: 1px solid var(--rule); border-radius: 1rem; font-size: .875rem; }
-.paper { --ink: #000; --rule: #222; width: 80mm; padding: 4mm 3mm; font: 10px/1.45 ui-monospace, monospace; }
+.paper { --ink: #10392e; --rule: #d8e3dd; width: 80mm; padding: 4mm 3mm; font: 10px/1.45 ui-monospace, monospace; }
 .narrow { width: 58mm; }
 .heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 1rem; border-bottom: 2px solid var(--ink); padding-bottom: 1rem; }
 .heading h1 { font-weight: 800; font-size: 1.55rem; margin-top: .25rem; }
@@ -33,7 +33,7 @@
 .confirmation { display: flex; align-items: center; gap: .65rem; padding: .65rem; border-radius: .65rem; background: var(--ink); color: #fff; }
 .confirmation svg { color: #c9f15a; flex: none; }
 .footer { border-top: 1px solid var(--rule); text-align: center; margin-top: .85rem; padding-top: .6rem; }
-.paper .heading { display: block; text-align: center; padding-bottom: .4rem; }
+.paper .heading { display: block; text-align: center; padding: .5rem; color: white; background: var(--ink); border: 0; border-radius: .4rem; }
 .paper .heading > div:last-child { text-align: center; margin-top: .35rem; }
 .paper .heading h1, .paper .heading strong { font-size: 1.05rem; }
 .paper .logo, .paper .confirmation svg { display: none; }
@@ -45,6 +45,7 @@
 .paper .totals { width: 100%; }
 .paper .confirmation { justify-content: center; text-align: center; border-block: 1px solid var(--rule); border-radius: 0; background: none; color: inherit; }
 @media print {
+  .paper,.paper * { color: #000!important; background: transparent!important; border-color: #000!important; }
   .modern, .paper { border: 0; border-radius: 0; margin: 0; print-color-adjust: exact; }
   .modern { width: 100%; max-width: none; padding: 0; }
   .items thead { display: table-header-group; }

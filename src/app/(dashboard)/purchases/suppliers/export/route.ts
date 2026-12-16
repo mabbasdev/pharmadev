@@ -1,3 +1,4 @@
+import { businessZone } from "@/lib/business-period";
 import { z } from "zod";
 import { requireStaff } from "@/lib/auth/access";
 import { deliveryAccess } from "@/lib/inventory/delivery-directory";
@@ -22,7 +23,7 @@ export async function GET(request:Request){
   const supplier=await readSupplierProfile(id);
   if(!supplier)return new Response(null,{status:404});
   const url=supplierShareUrl(supplier.share_token,supplier.share_expires_at)??undefined;
-  const caption=supplier.name+(url&&supplier.share_expires_at?` · Link expires ${formatDateTime(supplier.share_expires_at)}`:"");
+  const caption=supplier.name+(url&&supplier.share_expires_at?` · Link expires ${formatDateTime(supplier.share_expires_at,businessZone)}`:"");
   const profile=params.get("section")==="profile";
   const rows=profile?[]:await readSupplierItems(id,q,5001);
   if(rows.length>5000)return new Response("Filter to 5,000 lot records or fewer.",{status:422});
@@ -31,7 +32,7 @@ export async function GET(request:Request){
     rows:[["Supplier",supplier.name],["Contact",supplier.contact_name],["Email",supplier.email],["Phone",supplier.phone],["Address",supplier.address],
       ["Drug license",supplier.drug_license],["License expiry",supplier.license_expires_on],["Tax registration",supplier.tax_number]],
   }:{
-    columns:["Receipt","Posted","Medicine","SKU","Lot","Expiry","Originally received"],
-    rows:rows.map(r=>[r.reference,formatDateTime(r.posted_at),r.name,r.sku,r.lot,r.expiry,r.units]),
+    columns:["Receipt","Posted (PKT)","Medicine","SKU","Lot","Expiry","Originally received"],
+    rows:rows.map(r=>[r.reference,formatDateTime(r.posted_at,businessZone),r.name,r.sku,r.lot,r.expiry,r.units]),
   },[],false,"a4",url);
 }
